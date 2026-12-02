@@ -1,0 +1,9 @@
+{
+  "name": "lounge",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "build": "bun build --compile ./src/cli.ts --outfile ./dist/lounge",
+    "test": "bun test"
+  }
+}

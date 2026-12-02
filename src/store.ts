@@ -1,0 +1,147 @@
+import { Database } from "bun:sqlite";
+import { LoungeError, validate } from "./protocol";
+
+type Value = string | number | null;
+type Room = { id: string; status: "active" | "closed" };
+type Task = { id: string; status: string; owner: string | null };
+
+export function openStore(path: string) {
+  const db = new Database(path);
+  try {
+    db.exec(`
+      PRAGMA foreign_keys = ON;
+      PRAGMA journal_mode = WAL;
+      PRAGMA busy_timeout = 3000;
+      CREATE TABLE IF NOT EXISTS rooms (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, goal TEXT NOT NULL,
+        context TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'active'
+      );
+      CREATE TABLE IF NOT EXISTS members (
+        room TEXT NOT NULL REFERENCES rooms(id), actor TEXT NOT NULL, name TEXT NOT NULL,
+        PRIMARY KEY (room, actor)
+      );
+      CREATE TABLE IF NOT EXISTS tasks (
+        id TEXT PRIMARY KEY, room TEXT NOT NULL REFERENCES rooms(id),
+        title TEXT NOT NULL, description TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open',
+        owner TEXT, FOREIGN KEY (room, owner) REFERENCES members(room, actor)
+      );
+      CREATE TABLE IF NOT EXISTS activity (
+        id INTEGER PRIMARY KEY, room TEXT NOT NULL REFERENCES rooms(id),
+        task TEXT REFERENCES tasks(id), actor TEXT, kind TEXT NOT NULL,
+        message TEXT, created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS tasks_room ON tasks(room);
+      CREATE INDEX IF NOT EXISTS activity_room ON activity(room, id);
+      CREATE INDEX IF NOT EXISTS activity_task ON activity(task, id);
+    `);
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+
+  const run = (sql: string, ...args: Value[]) => db.query(sql).run(...args);
+  const get = <T>(sql: string, ...args: Value[]) => db.query<T, Value[]>(sql).get(...args);
+  const all = (sql: string, ...args: Value[]) => db.query(sql).all(...args);
+
+  function event(room: string, task: string | null, actor: string | null, kind: string, message: string | null = null) {
+    const created_at = new Date().toISOString();
+    const { lastInsertRowid: id } = run(
+      "INSERT INTO activity (room, task, actor, kind, message, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+      room, task, actor, kind, message, created_at,
+    );
+    return { id, room, task, actor, kind, message, created_at };
+  }
+
+  function execute(method: string, input: unknown) {
+    const a = validate(method, input);
+    const { room, actor, task, name, goal, context, status, title, description, message } = a;
+    if (method === "room_list") {
+      return all("SELECT id, name, goal, status FROM rooms WHERE status = 'active' OR ? ORDER BY id", a.all === true ? 1 : 0);
+    }
+    const currentRoom = get<Room>("SELECT * FROM rooms WHERE id = ?", room);
+    if (method === "room_create") {
+      if (currentRoom) throw new LoungeError("conflict", `Room ${room} already exists`);
+      run("INSERT INTO rooms (id, name, goal, context) VALUES (?, ?, ?, ?)", room, name, goal, context ?? "");
+      return get("SELECT * FROM rooms WHERE id = ?", room);
+    }
+    if (!currentRoom) throw new LoungeError("not_found", `Room ${room} was not found`);
+    const currentTask = task ? get<Task>("SELECT * FROM tasks WHERE room = ? AND id = ?", room, task) : null;
+    if (task && !currentTask) throw new LoungeError("not_found", `Task ${task} was not found in ${room}`);
+    switch (method) {
+      case "room_show":
+        return {
+          ...currentRoom,
+          members: all("SELECT actor, name FROM members WHERE room = ? ORDER BY actor", room),
+          recent_activity: all("SELECT * FROM (SELECT * FROM activity WHERE room = ? ORDER BY id DESC LIMIT 20) ORDER BY id", room),
+        };
+      case "room_journal":
+        return all("SELECT * FROM activity WHERE room = ? ORDER BY id", room);
+      case "task_list":
+        return all("SELECT * FROM tasks WHERE room = ? ORDER BY rowid", room);
+      case "task_show":
+        return { ...currentTask, activity: all("SELECT * FROM activity WHERE task = ? ORDER BY id", task) };
+      case "room_update":
+        if ([name, goal, context, status].every(value => value === undefined)) {
+          throw new LoungeError("invalid_request", "Supply a room field to update");
+        }
+        if (status === "closed" && get("SELECT id FROM tasks WHERE room = ? AND owner IS NOT NULL", room)) {
+          throw new LoungeError("conflict", "Release or complete all claimed tasks before closing the room");
+        }
+        run("UPDATE rooms SET name = coalesce(?, name), goal = coalesce(?, goal), context = coalesce(?, context), status = coalesce(?, status) WHERE id = ?",
+          name ?? null, goal ?? null, context ?? null, status ?? null, room);
+        return get("SELECT * FROM rooms WHERE id = ?", room);
+    }
+
+    if (currentRoom.status === "closed") throw new LoungeError("conflict", `Room ${room} is closed`);
+    const member = get("SELECT actor FROM members WHERE room = ? AND actor = ?", room, actor);
+    if (method === "room_join") {
+      if (!member) {
+        run("INSERT INTO members (room, actor, name) VALUES (?, ?, ?)", room, actor, name ?? actor);
+        event(room, null, actor, "room_joined");
+      } else if (name) {
+        run("UPDATE members SET name = ? WHERE room = ? AND actor = ?", name, room, actor);
+      }
+      return get("SELECT * FROM members WHERE room = ? AND actor = ?", room, actor);
+    }
+    if (!member) throw new LoungeError("membership_required", `Join room ${room} as ${actor} first`);
+
+    switch (method) {
+      case "room_leave":
+        if (get("SELECT id FROM tasks WHERE room = ? AND owner = ?", room, actor)) {
+          throw new LoungeError("conflict", "Release or complete your claimed tasks before leaving");
+        }
+        run("DELETE FROM members WHERE room = ? AND actor = ?", room, actor);
+        return event(room, null, actor, "room_left");
+      case "room_log":
+        return event(room, null, actor, "room_note", message);
+      case "task_create": {
+        const id = crypto.randomUUID();
+        run("INSERT INTO tasks (id, room, title, description) VALUES (?, ?, ?, ?)", id, room, title, description ?? "");
+        event(room, id, actor, "task_created", title);
+        return get("SELECT * FROM tasks WHERE id = ?", id);
+      }
+      case "task_log":
+        return event(room, task, actor, "task_note", message);
+      case "task_claim": {
+        const result = run("UPDATE tasks SET owner = ?, status = 'in_progress' WHERE id = ? AND owner IS NULL AND status IN ('open', 'blocked')", actor, task);
+        if (!result.changes) throw new LoungeError("conflict", "Task is already claimed or complete");
+        event(room, task, actor, "task_claimed");
+        break;
+      }
+      case "task_release":
+      case "task_status": {
+        if (currentTask?.owner !== actor) throw new LoungeError("conflict", "You must own the task");
+        const next = method === "task_release" ? (currentTask.status === "blocked" ? "blocked" : "open") : status;
+        const owner = method === "task_release" || next === "complete" ? null : actor;
+        run("UPDATE tasks SET status = ?, owner = ? WHERE id = ?", next, owner, task);
+        event(room, task, actor, method === "task_release" ? "task_released" : `task_${next}`, message ?? null);
+        break;
+      }
+      default:
+        throw new LoungeError("invalid_request", "Unknown operation");
+    }
+    return get("SELECT * FROM tasks WHERE id = ?", task);
+  }
+
+  return { execute: db.transaction(execute).immediate, close: () => db.close() };
+}

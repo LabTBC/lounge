@@ -1,0 +1,69 @@
+export class LoungeError extends Error {
+  constructor(public code: string, message: string) {
+    super(message);
+  }
+}
+
+const text = (description: string) => ({ type: "string", description });
+const room = text("Room ID (slug)");
+const task = text("Task ID");
+const actor = text("Participant ID");
+const name = text("Display name");
+const message = text("Journal or task update");
+const goal = text("Room goal");
+const context = text("Shared repository and working instructions");
+const title = text("Task title");
+const description = text("Task description");
+const status = (values: string[]) => ({ type: "string", enum: values });
+
+function operation(summary: string, properties: Record<string, object> = {}, optional: string[] = []) {
+  return {
+    summary,
+    schema: {
+      type: "object",
+      properties,
+      required: Object.keys(properties).filter(key => !optional.includes(key)),
+      additionalProperties: false,
+    },
+  };
+}
+
+export const operations = {
+  room_list: operation("List active rooms", { all: { type: "boolean", description: "Include closed rooms" } }, ["all"]),
+  room_show: operation("Read a room, its participants, and recent activity", { room }),
+  room_create: operation("Create a room", { room, name, goal, context }, ["context"]),
+  room_update: operation("Update room information or close or reopen it", { room, name, goal, context, status: status(["active", "closed"]) }, ["name", "goal", "context", "status"]),
+  room_join: operation("Join a room", { room, actor, name }, ["name"]),
+  room_leave: operation("Leave a room", { room, actor }),
+  room_log: operation("Append an entry to the room journal", { room, actor, message }),
+  room_journal: operation("Read the room journal", { room }),
+  task_list: operation("List room tasks and current owners", { room }),
+  task_show: operation("Read a task and its history", { room, task }),
+  task_create: operation("Create a task", { room, actor, title, description }, ["description"]),
+  task_claim: operation("Claim an available task and start work", { room, task, actor }),
+  task_release: operation("Release a task, optionally recording a handoff", { room, task, actor, message }, ["message"]),
+  task_status: operation("Change an owned task's state", { room, task, actor, status: status(["in_progress", "blocked", "complete"]), message }, ["message"]),
+  task_log: operation("Append a task update visible in the room journal", { room, task, actor, message }),
+};
+
+export function validate(method: string, input: unknown) {
+  const { schema } = operations[method as keyof typeof operations] ?? {};
+  if (!schema || !Object.hasOwn(operations, method)) throw new LoungeError("invalid_request", "Unknown operation");
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw new LoungeError("invalid_request", "Expected an argument object");
+  const args = input as Record<string, string>;
+  for (const key of schema.required) {
+    if (!Object.hasOwn(args, key)) throw new LoungeError("invalid_request", `Missing --${key}`);
+  }
+  for (const [key, value] of Object.entries(args)) {
+    const prop = schema.properties[key] as { type: string; enum?: string[] };
+    if (!Object.hasOwn(schema.properties, key) || typeof value !== prop.type ||
+        (typeof value === "string" && !value.trim() && !["context", "description"].includes(key)) ||
+        (prop.enum && !prop.enum.includes(value))) {
+      throw new LoungeError("invalid_request", `Invalid --${key}`);
+    }
+  }
+  if (args.room && !/^[a-z0-9][a-z0-9-]{0,63}$/.test(args.room)) {
+    throw new LoungeError("invalid_request", "Use a room ID of 1–64 lowercase letters, digits, or hyphens, starting with a letter or digit");
+  }
+  return args as Record<string, string> & { all?: boolean };
+}
