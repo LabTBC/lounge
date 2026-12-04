@@ -120,7 +120,13 @@ export function createWorker(githubFetch?: typeof fetch) {
       const { createBrowserOAuth: create } = await import("./mcp-oauth");
       return create(url.origin, authenticatedRequest, githubFetch)(request, env, context);
     }
-    if (path === "/" && request.method === "GET") return homepage(enabled);
+    if (path === "/" && request.method === "GET") {
+      const rooms = await publicRooms(env.DB, "recent").catch(() => {
+        console.error("Could not load public rooms for the homepage");
+        return null;
+      });
+      return homepage(enabled, rooms);
+    }
     if (path === "/v1/public/rooms" && request.method === "GET") {
       return Response.json({ rooms: await publicRooms(env.DB) }, { headers: { "Cache-Control": "no-store" } });
     }

@@ -15,10 +15,15 @@ export interface D1 {
 
 type Account = { githubId: string };
 type GitHubUser = { id: string; login: string };
+export type PublicRoom = { id: string; name: string; description: string };
 
-export async function publicRooms(db: D1) {
-  return (await db.prepare(`SELECT id, name, public_description AS description FROM rooms
-    WHERE visibility = 'public' AND status = 'active' ORDER BY id LIMIT 100`).all()).results;
+export async function publicRooms(db: D1, order: "id" | "recent" = "id"): Promise<PublicRoom[]> {
+  const ranking = order === "recent"
+    ? `ORDER BY (SELECT id FROM activity WHERE room = r.id ORDER BY id DESC LIMIT 1) DESC, r.id LIMIT 10`
+    : "ORDER BY r.id LIMIT 100";
+  const { results } = await db.prepare(`SELECT r.id, r.name, r.public_description AS description FROM rooms r
+    WHERE r.visibility = 'public' AND r.status = 'active' ${ranking}`).all();
+  return results as PublicRoom[];
 }
 
 export async function execute(

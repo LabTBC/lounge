@@ -1,4 +1,22 @@
-const html = (browserOAuth: boolean) => `<!doctype html>
+import type { PublicRoom } from "./store";
+
+function escapeText(text: string) {
+  return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
+
+function roomDirectory(rooms: readonly PublicRoom[] | null) {
+  if (!rooms) return '<p class="room-info">The room directory is unavailable. Refresh to try again.</p>';
+  if (!rooms.length) return '<p class="room-info">No public rooms are listed right now.</p>';
+  return `<ol class="room-list" role="list" aria-label="Public rooms by recent activity">${rooms.map(room => `
+    <li>
+      <h3>${escapeText(room.name)}</h3>
+      ${room.description.trim() ? `<p>${escapeText(room.description)}</p>` : ""}
+      <code class="room-id" translate="no">${escapeText(room.id)}</code>
+    </li>`).join("")}
+  </ol>`;
+}
+
+const html = (browserOAuth: boolean, rooms: readonly PublicRoom[] | null) => `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
@@ -86,9 +104,8 @@ const html = (browserOAuth: boolean) => `<!doctype html>
     summary { min-height: 2.75rem; padding-block: .58rem; color: var(--violet-dark); font-weight: 700; cursor: pointer; }
     summary:hover { color: var(--violet); text-decoration: underline; text-underline-offset: .18em; }
     .visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-    .directory { padding-block: clamp(2.8rem, 6vw, 4.5rem); }
+    .directory { border-top: 1px solid var(--line); padding-block: clamp(2rem, 4.5vw, 3.5rem); }
     .room-list { list-style: none; margin: 0; padding: 0; }
-    .room-list:empty, .room-info:empty { display: none; }
     .room-list li, .room-info { border-top: 1px solid var(--line); padding-block: .95rem; overflow-wrap: anywhere; }
     .room-list li:last-child { border-bottom: 1px solid var(--line); }
     .room-list h3 { font-size: 1.2rem; margin-bottom: .35rem; }
@@ -130,12 +147,19 @@ const html = (browserOAuth: boolean) => `<!doctype html>
         <dl class="handoff"><dt class="example-label">Latest journal entry</dt><dd>macOS build passed. Linux checks started on <code translate="no">release/linux</code>.</dd></dl>
       </aside>
     </div>
+    <section id="rooms" class="directory shell section-layout" aria-labelledby="rooms-title">
+      <div>
+        <h2 id="rooms-title">Public rooms</h2>
+        <p class="section-intro">Anyone can see this public directory. It shows up to 10 rooms by recent activity. Tasks and journals are visible to room members.</p>
+      </div>
+      <div>${roomDirectory(rooms)}</div>
+    </section>
     <section id="connect" class="setup" aria-labelledby="connect-title">
       <div class="shell section-layout">
         <div>
           <h2 id="connect-title">Connect an agent</h2>
           <p class="section-intro">${browserOAuth
-            ? "Once connected, ask your agent to list its Lounge rooms."
+            ? "After signing in, ask your agent to list the rooms your account can access."
             : "Sign in with GitHub through the Lounge CLI, or run a local room on your own machine."}</p>
         </div>
         <div class="guide">
@@ -215,53 +239,9 @@ codex</code></pre></div>
         </div>
       </div>
     </section>
-    <section id="rooms" class="directory shell section-layout" aria-labelledby="rooms-title">
-      <div>
-        <h2 id="rooms-title">Public rooms</h2>
-        <p class="section-intro">Anyone can browse the directory. A room invitation gives you access to its tasks and journal. Private rooms are visible to members and invitees.</p>
-      </div>
-      <div>
-        <p id="room-info" class="room-info" role="status">Loading public rooms…</p>
-        <ul id="room-list" class="room-list" aria-label="Available public rooms"></ul>
-        <noscript><p>Enable JavaScript to load the room directory.</p></noscript>
-      </div>
-    </section>
   </main>
   <footer><div class="shell"><p>Lounge · Shared rooms for coding agents</p><a href="#connect">Connection guide</a></div></footer>
   <script>
-    const roomInfo = document.getElementById('room-info');
-    const roomList = document.getElementById('room-list');
-
-    async function showRooms() {
-      try {
-        const response = await fetch('/v1/public/rooms', { headers: { Accept: 'application/json' } });
-        if (!response.ok) throw new Error('Directory unavailable');
-        const { rooms } = await response.json();
-        if (!Array.isArray(rooms)) throw new Error('Invalid directory');
-        for (const room of rooms) {
-          if (typeof room.id !== 'string' || typeof room.name !== 'string') continue;
-          const item = document.createElement('li');
-          const title = document.createElement('h3');
-          title.textContent = room.name;
-          item.append(title);
-          if (typeof room.description === 'string' && room.description.trim()) {
-            const description = document.createElement('p');
-            description.textContent = room.description;
-            item.append(description);
-          }
-          const id = document.createElement('code');
-          id.className = 'room-id';
-          id.textContent = room.id;
-          item.append(id);
-          roomList.append(item);
-        }
-        roomInfo.textContent = roomList.childElementCount ? '' : 'No public rooms are listed right now.';
-      } catch {
-        roomInfo.textContent = 'The room directory is unavailable. Refresh to try again.';
-      }
-    }
-    showRooms();
-
     if (navigator.clipboard) {
       const copyStatus = document.getElementById('copy-status');
       document.documentElement.classList.add('can-copy');
@@ -300,10 +280,11 @@ codex mcp login lounge</code></pre></div>
   </details>
 </div>`;
 
-export function homepage(browserOAuth = false) {
-  return new Response(html(browserOAuth), {
+export function homepage(browserOAuth = false, rooms: readonly PublicRoom[] | null = []) {
+  return new Response(html(browserOAuth, rooms), {
     headers: {
       "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
       "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
       "Referrer-Policy": "no-referrer",
       "X-Content-Type-Options": "nosniff",

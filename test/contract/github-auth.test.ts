@@ -178,3 +178,40 @@ test("CLI writes a GitHub-backed token privately and can revoke it", async () =>
     rmSync(home, { recursive: true, force: true });
   }
 }, 15000);
+
+test("homepage lists only the ten active public rooms with the latest journal events", async () => {
+  const { db, worker, env } = fixtures();
+  try {
+    const insert = db.query(
+      "INSERT INTO rooms (id, name, goal, status, visibility) VALUES (?, ?, 'PRIVATE GOAL', ?, ?)",
+    );
+    const event = db.query(
+      "INSERT INTO activity (room, actor, kind, message) VALUES (?, 'private-actor', 'room_note', 'PRIVATE JOURNAL')",
+    );
+    for (let i = 1; i <= 12; i++) {
+      const id = "ranked-" + String(i).padStart(2, "0");
+      insert.run(id, id, "active", "public");
+      event.run(id);
+    }
+    event.run("ranked-01");
+    insert.run("closed", "Closed room", "closed", "public");
+    insert.run("private", "Private room", "active", "private");
+    event.run("closed");
+    event.run("private");
+
+    const html = await (await worker.fetch(new Request("https://lounge.example/"), env)).text();
+    const ids = [...html.matchAll(/class="room-id" translate="no">([^<]+)</g)].map(match => match[1]);
+    expect(ids).toEqual([
+      "ranked-01", "ranked-12", "ranked-11", "ranked-10", "ranked-09",
+      "ranked-08", "ranked-07", "ranked-06", "ranked-05", "ranked-04",
+    ]);
+    expect(html).not.toMatch(/PRIVATE GOAL|PRIVATE JOURNAL|private-actor/);
+
+    const directory = await worker.fetch(new Request("https://lounge.example/v1/public/rooms"), env);
+    const { rooms } = await directory.json();
+    expect(rooms).toHaveLength(13);
+    expect(rooms[0]).toMatchObject({ id: "demo" });
+  } finally {
+    db.close();
+  }
+});

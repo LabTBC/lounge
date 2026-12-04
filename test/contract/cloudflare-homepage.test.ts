@@ -1,45 +1,5 @@
 import { expect, test } from "bun:test";
-import { runInNewContext } from "node:vm";
 import { homepage } from "../../apps/cloudflare/homepage";
-
-class Element {
-  className = "";
-  textContent = "";
-  readonly children: Element[] = [];
-
-  constructor(readonly tag: string) {}
-  append(node: Element) {
-    this.children.push(node);
-  }
-  get childElementCount() {
-    return this.children.length;
-  }
-}
-
-async function renderDirectory(fetchDirectory: () => Promise<Response>) {
-  const output = await homepage().text();
-  const script = output.match(/<script>([\s\S]*?)<\/script>/)?.[1];
-  if (!script) throw new Error("Homepage directory script is missing");
-  const status = new Element("p");
-  const list = new Element("ul");
-  const calls: string[] = [];
-
-  await runInNewContext(script + "\nshowRoomsResult()", {
-    document: {
-      getElementById: (id: string) => id === "room-info" ? status : list,
-      createElement: (tag: string) => new Element(tag),
-    },
-    navigator: {},
-    fetch: (url: string) => {
-      calls.push(url);
-      return fetchDirectory();
-    },
-    showRoomsResult: () => new Promise(resolve => setTimeout(resolve, 0)),
-  });
-
-  expect(calls).toEqual(["/v1/public/rooms"]);
-  return { status, list };
-}
 
 test("homepage describes local setup and token-backed hosted MCP", async () => {
   const response = homepage();
@@ -51,22 +11,22 @@ test("homepage describes local setup and token-backed hosted MCP", async () => {
   expect(html).toContain('Bearer $' + '{LOUNGE_TOKEN}');
 });
 
-test("public directory renders remote values as text and shows empty and unavailable states", async () => {
-  const name = "<img src=x onerror=alert(1)>";
-  const description = "Use <public> details";
-  const { status, list } = await renderDirectory(async () => Response.json({
-    rooms: [{ id: "demo", name, description }],
-  }));
-  expect(status.textContent).toBe("");
-  expect(list.children[0]?.children.map(node => [node.tag, node.textContent])).toEqual([
-    ["h3", name], ["p", description], ["code", "demo"],
-  ]);
-
-  const empty = await renderDirectory(async () => Response.json({ rooms: [] }));
-  expect(empty.status.textContent).toContain("No public rooms");
-  expect(empty.list.childElementCount).toBe(0);
-
-  const failed = await renderDirectory(async () => new Response(null, { status: 503 }));
-  expect(failed.status.textContent).toContain("unavailable");
-  expect(failed.list.childElementCount).toBe(0);
+test("homepage includes escaped public rooms in its initial HTML", async () => {
+  const response = homepage(true, [{
+    id: "demo",
+    name: "<img src=x onerror=alert(1)>",
+    description: "Use <public> & curated details",
+  }]);
+  expect(response.headers.get("Cache-Control")).toBe("no-store");
+  const html = await response.text();
+  expect(html).toContain("Anyone can see this public directory.");
+  expect(html).toContain("Tasks and journals are visible to room members.");
+  expect(html).toContain("After signing in, ask your agent to list the rooms your account can access.");
+  expect(html).toContain("<h3>&lt;img src=x onerror=alert(1)&gt;</h3>");
+  expect(html).toContain("<p>Use &lt;public&gt; &amp; curated details</p>");
+  expect(html).toContain('translate="no">demo</code>');
+  expect(html).not.toContain("<img src=x");
+  expect(html.indexOf('id="rooms"')).toBeLessThan(html.indexOf('id="connect"'));
+  expect(await homepage().text()).toContain("No public rooms are listed right now.");
+  expect(await homepage(false, null).text()).toContain("The room directory is unavailable.");
 });
