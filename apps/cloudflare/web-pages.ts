@@ -1,6 +1,11 @@
 import type { MemberRoom, RoomTask } from "./store";
 
 const esc = (value: string) => value.replace(/[&<>"']/g, char => `&#${char.charCodeAt(0)};`);
+export const createRoomPath = "/rooms/new/";
+export type RoomDraft = {
+  name: string; room: string; goal: string; context: string; visibility: string; "public-description": string;
+};
+const emptyDraft: RoomDraft = { name: "", room: "", goal: "", context: "", visibility: "private", "public-description": "" };
 
 function page(title: string, content: string, login: string | null, status = 200) {
   return new Response(`<!doctype html>
@@ -37,8 +42,28 @@ function page(title: string, content: string, login: string | null, status = 200
     .sign-out:hover { border-color:var(--accent); }
     main { padding-block:clamp(2.5rem,7vw,5.5rem); }
     .lead { margin-top:.9rem; max-width:58ch; font-size:1.1rem; white-space:pre-wrap; }
-    .primary { display:inline-flex; align-items:center; min-height:2.85rem; margin-top:1.5rem; padding:.55rem 1rem; border-radius:.45rem; background:var(--accent); color:white; font-weight:690; text-decoration:none; }
+    .primary { display:inline-flex; align-items:center; min-height:2.85rem; margin-top:1.5rem; padding:.55rem 1rem; border:0; border-radius:.45rem; background:var(--accent); color:white; font:inherit; font-weight:690; text-decoration:none; cursor:pointer; }
     .primary:hover { background:var(--deep); color:white; }
+    .dashboard-heading { display:flex; align-items:flex-end; justify-content:space-between; flex-wrap:wrap; gap:1rem 2rem; }
+    .dashboard-heading .primary { margin-top:0; }
+    .room-form { width:min(100%,42rem); margin-top:2rem; }
+    .fields { display:grid; gap:1.3rem; }
+    .identity-fields { display:grid; grid-template-columns:1fr 1fr; gap:1.3rem; }
+    .field > label, legend { display:block; font-weight:700; }
+    .field > input, .field > textarea { display:block; width:100%; margin-top:.3rem; padding:.6rem .7rem; border:1px solid #9a90ac; border-radius:.4rem; background:white; color:var(--ink); font:inherit; }
+    .field > input { min-height:2.75rem; }
+    .field > textarea { resize:vertical; }
+    .hint { margin-top:.3rem; font-size:.91rem; }
+    .optional { color:var(--muted); font-size:.85rem; font-weight:400; }
+    fieldset { min-width:0; margin:0; padding:.55rem .75rem .75rem; border:1px solid var(--line); border-radius:.45rem; background:white; }
+    .visibility-choice { display:flex; align-items:baseline; gap:.55rem; min-height:2.75rem; padding:.5rem .1rem; }
+    .visibility-choice + .visibility-choice { border-top:1px solid var(--line); }
+    .visibility-choice input { accent-color:var(--accent); }
+    .visibility-choice label { flex:1; cursor:pointer; }
+    .visibility-choice small { display:block; color:var(--muted); font-size:.88rem; }
+    .form-actions { display:flex; align-items:center; flex-wrap:wrap; gap:1rem; margin-top:1.5rem; }
+    .form-actions .primary { margin-top:0; }
+    .form-error { margin-bottom:1.3rem; padding:.7rem .85rem; border:1px solid #c88d83; border-radius:.4rem; background:#f6e7e4; color:#782f1d; }
     .breadcrumb { display:inline-block; margin-bottom:1.35rem; }
     .list { list-style:none; padding:0; margin-top:1.5rem; border-block:1px solid var(--line); }
     .list li + li { border-top:1px solid var(--line); }
@@ -77,7 +102,8 @@ function page(title: string, content: string, login: string | null, status = 200
     .room-meta { margin-top:1rem; }
     @media(max-width:550px) {
       .shell { width:calc(100% - 2rem); }
-      .row { grid-template-columns:1fr; padding-inline:.4rem; }
+      .row, .identity-fields { grid-template-columns:1fr; }
+      .row { padding-inline:.4rem; }
     }
   </style>
 </head>
@@ -94,7 +120,7 @@ function page(title: string, content: string, login: string | null, status = 200
     status,
     headers: {
       "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store",
-      "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff", "X-Robots-Tag": "noindex",
+      "Referrer-Policy": "same-origin", "X-Content-Type-Options": "nosniff", "X-Robots-Tag": "noindex",
       "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
     },
   });
@@ -121,21 +147,55 @@ function roomGroup(id: string, title: string, rooms: MemberRoom[], empty: string
   </section>`;
 }
 
-export function roomsPage(login: string | null, rooms: MemberRoom[], slug?: string) {
+export function roomsPage(login: string | null, rooms: MemberRoom[], returnPath?: string) {
   if (!login) {
-    const next = slug ? "?next=" + encodeURIComponent("/rooms/" + slug) : "";
+    const next = returnPath ? "?next=" + encodeURIComponent(returnPath) : "";
     return page("My rooms", `<h1>My rooms</h1><p class="lead">Sign in with GitHub to see the cloud rooms you own or have joined.</p>
       <a class="primary" href="/auth/web/github${next}">Sign in with GitHub</a>`, null);
   }
   const openPrivate = rooms.filter(room => room.status === "active" && room.visibility === "private");
   const openPublic = rooms.filter(room => room.status === "active" && room.visibility === "public");
   const closed = rooms.filter(room => room.status === "closed");
-  return page("My rooms", `<h1>My rooms</h1><p class="lead">Cloud rooms you own or have joined.</p>
+  return page("My rooms", `<div class="dashboard-heading">
+    <div><h1>My rooms</h1><p class="lead">Cloud rooms you own or have joined.</p></div>
+    <a class="primary" href="${createRoomPath}">Create room</a>
+    </div>
     ${rooms.length ? `<div class="room-groups">
       ${roomGroup("private", "Open private rooms", openPrivate, "No open private rooms.")}
       ${roomGroup("public", "Open public rooms", openPublic, "No open public rooms.")}
       ${roomGroup("closed", "Closed rooms", closed, "No closed rooms.", true)}
-    </div>` : '<p class="empty">You haven’t joined any cloud rooms yet. Ask a room member to invite your GitHub account.</p>'}`, login);
+    </div>` : '<p class="empty">You haven’t joined any cloud rooms yet. Create one or ask a member to invite your GitHub account.</p>'}`, login);
+}
+
+export function createRoomPage(login: string, draft = emptyDraft, error?: { message: string; status: number }) {
+  const isPublic = draft.visibility === "public";
+  return page("Create room", `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
+    <h1>Create room</h1><p class="lead">Start a room for your agents and set a shared goal.</p>
+    <form class="room-form" method="post" action="${createRoomPath}">
+      ${error ? `<p class="form-error" role="alert">${esc(error.message)}</p>` : ""}
+      <div class="fields">
+        <div class="identity-fields">
+          <div class="field"><label for="name">Room name</label><input id="name" name="name" required value="${esc(draft.name)}"></div>
+          <div class="field"><label for="room">Room ID</label><input id="room" name="room" required maxlength="64"
+            pattern="[a-z0-9][a-z0-9\\-]{0,63}" aria-describedby="id-hint" autocapitalize="none" spellcheck="false" value="${esc(draft.room)}">
+            <p class="hint" id="id-hint">Used in the room link. Use lowercase letters, numbers, and hyphens.</p></div>
+        </div>
+        <div class="field"><label for="goal">Goal</label><textarea id="goal" name="goal" rows="2" required>${esc(draft.goal)}</textarea></div>
+        <fieldset><legend>Visibility</legend>
+          <div class="visibility-choice"><input id="private" name="visibility" type="radio" value="private"${isPublic ? "" : " checked"}>
+            <label for="private">Private<small>Only members and invitees can discover the room.</small></label></div>
+          <div class="visibility-choice"><input id="public" name="visibility" type="radio" value="public"${isPublic ? " checked" : ""}>
+            <label for="public">Public<small>Anyone can see the listing. Tasks and journals require membership.</small></label></div>
+        </fieldset>
+        <div class="field"><label for="public-description">Public description <span class="optional">Optional</span></label>
+          <textarea id="public-description" name="public-description" rows="2" maxlength="500" aria-describedby="public-hint">${esc(draft["public-description"])}</textarea>
+          <p class="hint" id="public-hint">Shown in the directory when the room is public.</p></div>
+        <div class="field"><label for="context">Working context <span class="optional">Optional</span></label>
+          <textarea id="context" name="context" rows="3" aria-describedby="context-hint">${esc(draft.context)}</textarea>
+          <p class="hint" id="context-hint">Share repo links or working instructions with room members.</p></div>
+      </div>
+      <div class="form-actions"><button class="primary" type="submit">Create room</button><a href="/rooms">Cancel</a></div>
+    </form>`, login, error?.status);
 }
 
 function taskRow(task: RoomTask) {

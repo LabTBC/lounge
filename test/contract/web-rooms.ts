@@ -13,6 +13,8 @@ export async function verifyWebRooms(origin: string) {
   const locked = await call("/rooms/web-owned");
   assert.match(await locked.text(), /Sign in with GitHub/);
   assert.equal(locked.headers.get("Cache-Control"), "no-store");
+  const newRoomPath = "/rooms/new/";
+  assert.match(await (await call(newRoomPath)).text(), /next=%2Frooms%2Fnew%2F/);
 
   const authorize = await call("/auth/web/github?next=%2Frooms%2Fweb-owned");
   assert.equal(authorize.status, 303);
@@ -49,6 +51,7 @@ export async function verifyWebRooms(origin: string) {
     assert.match(group[2], /class="group-count">1 room</);
   }
   assert.doesNotMatch(rooms, /Invited room|Unrelated room|Lounge demo/);
+  assert.match(rooms, /href="\/rooms\/new\/">Create room/);
 
   const room = await callWith("/rooms/web-owned", cookie);
   const roomHtml = await room.text();
@@ -60,6 +63,35 @@ export async function verifyWebRooms(origin: string) {
   for (const id of ["web-invited", "web-unrelated", "demo", "does-not-exist"]) {
     assert.equal((await callWith("/rooms/" + id, cookie)).status, 404);
   }
+
+  const form = await callWith(newRoomPath, cookie);
+  assert.equal(form.status, 200);
+  assert.equal(form.headers.get("Referrer-Policy"), "same-origin");
+  assert.match(await form.text(), /value="private" checked/);
+  const post = (details: Record<string, string>, credential?: string, source = origin) => call(newRoomPath, {
+    method: "POST", headers: { Origin: source, ...(credential ? { Cookie: credential } : {}) },
+    body: new URLSearchParams(details),
+  });
+  const draft = { room: "web-created-private", name: "Web-created private room", goal: "Plan the release", context: "Member-only instructions" };
+  assert.equal((await post(draft)).status, 401);
+  assert.equal((await post(draft, cookie, "https://example.com")).status, 403);
+  const invalid = await post({ ...draft, room: "bad slug", name: "<Draft>" }, cookie);
+  assert.equal(invalid.status, 400);
+  assert.match(await invalid.text(), /value="&#60;Draft&#62;"/);
+  const created = await post(draft, cookie);
+  assert.equal(created.status, 303);
+  assert.equal(created.headers.get("Location"), "/rooms/web-created-private");
+  const createdRoom = await callWith(created.headers.get("Location")!, cookie);
+  assert.equal(createdRoom.status, 200);
+  assert.match(await createdRoom.text(), /Web-created private room[\s\S]*Owner[\s\S]*Private[\s\S]*No tasks/);
+  assert.equal((await post(draft, cookie)).status, 409);
+  const publicRoom = await post({ ...draft, room: "web-created-public", name: "Web-created public room", visibility: "public", "public-description": "Public summary" }, cookie);
+  assert.equal(publicRoom.status, 303);
+  assert.equal(publicRoom.headers.get("Location"), "/rooms/web-created-public");
+  const directory = (await (await call("/v1/public/rooms")).json()).rooms;
+  assert.ok(directory.some((room: { id: string; description: string }) => room.id === "web-created-public" && room.description === "Public summary"));
+  assert.doesNotMatch(JSON.stringify(directory), /web-created-private|Member-only instructions|Plan the release/);
+
   const mcp = await call("/mcp", {
     method: "POST", headers: { Cookie: cookie, "Content-Type": "application/json" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
@@ -70,5 +102,5 @@ export async function verifyWebRooms(origin: string) {
   const signedOut = await call("/auth/web/sign-out", { method: "POST", headers: { Cookie: cookie, Origin: origin } });
   assert.equal(signedOut.status, 303);
   assert.match(await (await callWith("/rooms", cookie)).text(), /Sign in with GitHub/);
-  console.log("Web rooms passed: GitHub callback, session isolation, owner and member access, task rendering, and sign-out.");
+  console.log("Web rooms passed: GitHub sign-in, membership, task rendering, private and public creation, and sign-out.");
 }

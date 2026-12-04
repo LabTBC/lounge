@@ -77,6 +77,8 @@ The creator becomes a member immediately and controls room settings. Invitees si
 
 Open **My rooms** at `/rooms` and sign in with GitHub. The dashboard lists cloud rooms you own or have joined, including closed rooms, and shows each room’s goal and tasks. Accept pending invitations through the CLI or MCP before opening those rooms on the web.
 
+Select **Create room** to start an open cloud room. Supply a name, room ID, and goal, plus any working context. Visibility defaults to private. Public rooms can include a description in the public directory, and their tasks and journals still require membership.
+
 The dashboard reuses `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `MCP_OAUTH_ORIGIN`, and the existing `/auth/github/callback` URL. Apply migration `0005_web_sessions.sql` before deploying. D1 stores hashed browser session tokens and single-use sign-in requests. Web sessions expire after seven days and signing out revokes the session. CLI and MCP credentials use their existing flows.
 
 ## Deploy and operate the pilot
