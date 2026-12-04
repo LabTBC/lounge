@@ -42,6 +42,8 @@ export async function verifyWebRooms(origin: string) {
   assert.match(groups[0][2], /Open private rooms[\s\S]*href="\/rooms\/web-owned"/);
   assert.match(groups[1][2], /Open public rooms[\s\S]*href="\/rooms\/web-member"/);
   assert.match(groups[2][2], /Closed rooms[\s\S]*href="\/rooms\/web-closed"/);
+  assert.match(groups[2][2], /<details>\s*<summary class="group-heading">/);
+  assert.doesNotMatch(groups[0][2] + groups[1][2], /<details/);
   for (const group of groups) {
     assert.equal([...group[2].matchAll(/href="\/rooms\//g)].length, 1);
     assert.match(group[2], /class="group-count">1 room</);
