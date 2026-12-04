@@ -25,7 +25,7 @@ export async function verifyWorkflow(cli: Client) {
     goal: "Ship safely", context: "Use a separate worktree",
     members: [{ actor: "agent-a", name: "Agent A" }, { actor: "agent-b", name: "agent-b" }],
   });
-  expect(info.recent_activity.map(x => x.kind)).toEqual(["room_joined", "room_joined"]);
+  expect(info.recent_activity.filter(x => x.kind === "room_joined").map(x => x.actor)).toEqual(["agent-a", "agent-b"]);
 
   const task = await ok("task", "create", "--room", build, "--actor", "agent-a", "--title", "Fix tests", "--description", "Run the suite");
   expect(task).toMatchObject({ status: "open", owner: null, description: "Run the suite" });

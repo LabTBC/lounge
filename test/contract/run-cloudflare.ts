@@ -135,11 +135,16 @@ try {
       ('web-closed', 'Closed workshop', 'Review the last release', 'closed', 'public'),
       ('web-invited', 'Invited room', 'Private goal', 'active', 'private'),
       ('web-unrelated', 'Unrelated room', 'Private goal', 'active', 'private');
-    INSERT INTO room_access VALUES
+    INSERT INTO room_access (room, github_id, role) VALUES
       ('web-owned','501','owner'), ('web-member','501','member'), ('web-closed','501','owner'),
       ('web-invited','501','invited');
     INSERT INTO tasks (id, room, title, description, status)
       VALUES ('web-task', 'web-owned', 'Confirm <release>', 'Verify the release build', 'in_progress');
+    INSERT INTO room_access (room, github_id, github_login, role) VALUES
+      ('web-owned','502','teammate','member'), ('web-owned','503','pending-invitee','invited');
+    WITH RECURSIVE old_events(n) AS (VALUES (1) UNION ALL SELECT n + 1 FROM old_events WHERE n < 31)
+    INSERT INTO activity (room, actor, kind, message)
+      SELECT 'web-closed', 'legacy-agent', 'room_note', 'Archived entry ' || n FROM old_events;
   `], { cwd, env: localEnv });
   worker = start(true, true);
   await ready(worker, null);

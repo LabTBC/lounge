@@ -13,11 +13,18 @@ export interface D1 {
   batch(statements: Statement[]): Promise<Result[]>;
 }
 
-type Account = { githubId: string };
+type Account = { githubId: string; login?: string; actor?: string };
 type GitHubUser = { id: string; login: string };
+type ActivitySource = "web" | "mcp" | "api";
 export type PublicRoom = { id: string; name: string; description: string };
 export type MemberRoom = { id: string; name: string; goal: string; status: string; visibility: string; role: string };
 export type RoomTask = { title: string; description: string; status: string; owner: string | null };
+type RoomPerson = { github_id: string; github_login: string | null; role: string };
+type RoomParticipant = { actor: string; name: string };
+type RoomEvent = {
+  id: number; actor: string; actor_login: string | null; participant_name: string | null; kind: string; message: string | null;
+  created_at: string; source: ActivitySource | null; task: string | null; task_title: string | null;
+};
 
 const joinedRooms = `FROM rooms r JOIN room_access a ON a.room = r.id
   WHERE a.github_id = ? AND a.role IN ('owner', 'member')`;
@@ -29,16 +36,34 @@ export async function memberRooms(db: D1, githubId: string): Promise<MemberRoom[
   return results as MemberRoom[];
 }
 
-export async function memberRoomTasks(db: D1, githubId: string, roomId: string) {
-  const [room, tasks] = await db.batch([
+export async function memberRoomDetail(db: D1, githubId: string, roomId: string, before: number | null) {
+  const allowedRoom = `SELECT r.id ${joinedRooms} AND r.id = ?`;
+  const pageSize = 30;
+  const [room, tasks, people, participants, events] = await db.batch([
     db.prepare(`SELECT ${memberFields} ${joinedRooms} AND r.id = ?`).bind(githubId, roomId),
-    db.prepare(`SELECT title, description, status, owner FROM tasks WHERE room IN (
-      SELECT r.id ${joinedRooms} AND r.id = ?
-    ) ORDER BY rowid`).bind(githubId, roomId),
+    db.prepare(`SELECT title, description, status, owner FROM tasks WHERE room IN (${allowedRoom})
+      ORDER BY rowid`).bind(githubId, roomId),
+    db.prepare(`SELECT github_id, github_login, role FROM room_access WHERE room IN (${allowedRoom})
+      AND role IN ('owner', 'member') ORDER BY role = 'owner' DESC, github_login COLLATE NOCASE, github_id`).bind(githubId, roomId),
+    db.prepare(`SELECT actor, name FROM members WHERE room IN (${allowedRoom}) ORDER BY name COLLATE NOCASE, actor`).bind(githubId, roomId),
+    db.prepare(`SELECT activity.id, activity.actor, activity.actor_login, members.name AS participant_name, activity.kind, activity.message,
+      activity.created_at, activity.source, activity.task, tasks.title AS task_title
+      FROM activity LEFT JOIN tasks ON tasks.room = activity.room AND tasks.id = activity.task
+      LEFT JOIN members ON members.room = activity.room AND members.actor = activity.actor
+      WHERE activity.room IN (${allowedRoom}) AND activity.id < coalesce(?, 9223372036854775807)
+      ORDER BY activity.id DESC LIMIT ?`).bind(githubId, roomId, before, pageSize + 1),
   ]);
   const details = room.results[0] as MemberRoom | undefined;
-  return details ? { room: details, tasks: tasks.results as RoomTask[] } : null;
+  if (!details) return null;
+  const history = events.results.slice(0, pageSize) as RoomEvent[];
+  return {
+    room: details, tasks: tasks.results as RoomTask[], people: people.results as RoomPerson[],
+    participants: participants.results as RoomParticipant[], history,
+    older: events.results.length > pageSize ? history.at(-1)!.id : null,
+  };
 }
+
+export type MemberRoomDetail = NonNullable<Awaited<ReturnType<typeof memberRoomDetail>>>;
 
 export async function publicRooms(db: D1, order: "id" | "recent" = "id"): Promise<PublicRoom[]> {
   const ranking = order === "recent"
@@ -51,7 +76,7 @@ export async function publicRooms(db: D1, order: "id" | "recent" = "id"): Promis
 
 export async function execute(
   db: D1, method: string, input: unknown, account?: Account,
-  findGitHubUser?: (username: string) => Promise<GitHubUser>,
+  findGitHubUser?: (username: string) => Promise<GitHubUser>, source: ActivitySource = "api",
 ) {
   if (method === "ping") return { backend: "cloudflare-d1", prototype: true };
   const a = validate(method, input);
@@ -67,9 +92,12 @@ export async function execute(
   const missing = (message: string) => new LoungeError("not_found", message);
   const active = "EXISTS (SELECT 1 FROM rooms WHERE id = ? AND status = 'active')";
   const member = "EXISTS (SELECT 1 FROM members WHERE room = ? AND actor = ?)";
+  const eventActor = actor ?? account?.actor ?? "demo";
+  const eventLogin = account?.login ?? null;
   const eventSql = (kind: string, id: string | null, note: string | null) => sql(
-    "INSERT INTO activity (room, task, actor, kind, message) SELECT ?, ?, ?, ?, ? WHERE changes() > 0 RETURNING *",
-    room, id, actor, kind, note,
+    `INSERT INTO activity (room, task, actor, kind, message, source, actor_login)
+     SELECT ?, ?, ?, ?, ?, ?, ? WHERE changes() > 0 RETURNING *`,
+    room, id, eventActor, kind, note, source, eventLogin,
   );
 
   if (method === "room_list") {
@@ -87,13 +115,11 @@ export async function execute(
     const insert = sql(`INSERT INTO rooms (id, name, goal, context, visibility, public_description)
       VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING RETURNING *`,
       room, name, goal, context ?? "", visibility ?? "private", publicDescription ?? "");
-    const created = account
-      ? (await db.batch([
-          insert,
-          sql("INSERT INTO room_access (room, github_id, role) SELECT ?, ?, 'owner' WHERE changes() > 0",
-            room, account.githubId),
-        ]))[0].results[0]
-      : await insert.first();
+    const statements = [insert];
+    if (account) statements.push(sql(`INSERT INTO room_access (room, github_id, role, github_login)
+      SELECT ?, ?, 'owner', ? WHERE changes() > 0`, room, account.githubId, eventLogin));
+    statements.push(eventSql("room_created", null, `${visibility ?? "private"} room`));
+    const created = (await db.batch(statements))[0].results[0];
     if (!created) throw conflict("Room ID is unavailable");
     return created;
   }
@@ -116,8 +142,11 @@ export async function execute(
     if (!account || !findGitHubUser) throw new LoungeError("invalid_request", "Invitations require hosted GitHub sign-in");
     if (currentRoom.status !== "active") throw conflict(`Room ${room} is closed`);
     const invitee = await findGitHubUser(a.github);
-    await sql(`INSERT INTO room_access (room, github_id, role) SELECT ?, ?, 'invited' WHERE ${active}
-      ON CONFLICT(room, github_id) DO NOTHING`, room, invitee.id, room).all();
+    await db.batch([
+      sql(`INSERT INTO room_access (room, github_id, role, github_login) SELECT ?, ?, 'invited', ? WHERE ${active}
+        ON CONFLICT(room, github_id) DO NOTHING`, room, invitee.id, invitee.login, room),
+      eventSql("room_invited", null, `Invited @${invitee.login}`),
+    ]);
     const invited = await sql("SELECT role FROM room_access WHERE room = ? AND github_id = ?", room, invitee.id).first();
     if (!invited) throw conflict(`Room ${room} is closed`);
     return { room, github: invitee.login, access: invited.role };
@@ -143,16 +172,19 @@ export async function execute(
       if ([name, goal, context, status, visibility, publicDescription].every(value => value === undefined)) {
         throw new LoungeError("invalid_request", "Supply a room field to update");
       }
-      const updated = await sql(`UPDATE rooms SET name = coalesce(?, name), goal = coalesce(?, goal),
+      const changes = [name !== undefined ? "name" : null, goal !== undefined ? "goal" : null,
+        context !== undefined ? "working context" : null, status ? `status to ${status === "active" ? "open" : status}` : null,
+        visibility ? `visibility to ${visibility}` : null, publicDescription !== undefined ? "public description" : null];
+      const [updated] = await db.batch([sql(`UPDATE rooms SET name = coalesce(?, name), goal = coalesce(?, goal),
         context = coalesce(?, context), status = coalesce(?, status),
         visibility = coalesce(?, visibility), public_description = coalesce(?, public_description)
         WHERE id = ? AND (? IS NOT 'closed' OR NOT EXISTS
           (SELECT 1 FROM tasks WHERE room = rooms.id AND owner IS NOT NULL)) RETURNING *`,
         name ?? null, goal ?? null, context ?? null, status ?? null, visibility ?? null,
         publicDescription ?? null, room, status ?? null,
-      ).first();
-      if (!updated) throw conflict("Release or complete all claimed tasks before closing the room");
-      return updated;
+      ), eventSql("room_updated", null, `Changed ${changes.filter(Boolean).join(", ")}.`)]);
+      if (!updated.results[0]) throw conflict("Release or complete all claimed tasks before closing the room");
+      return updated.results[0];
     }
   }
 
@@ -177,6 +209,8 @@ export async function execute(
       statements.unshift(sql(`UPDATE room_access SET role = 'member'
         WHERE room = ? AND github_id = ? AND role = 'invited' AND ${active}`, room, account.githubId, room));
     }
+    if (account?.login) statements.unshift(sql(`UPDATE room_access SET github_login = ?
+      WHERE room = ? AND github_id = ? AND github_login IS NOT ?`, account.login, room, account.githubId, account.login));
     const joined = (await db.batch(statements)).at(-1)!;
     if (!joined.results[0]) throw closed();
     return joined.results[0];
@@ -194,9 +228,9 @@ export async function execute(
     }
     case "room_log":
     case "task_log": {
-      const entry = await sql(`INSERT INTO activity (room, task, actor, kind, message)
-        SELECT ?, ?, ?, ?, ? WHERE ${active} AND ${member} RETURNING *`,
-        room, task ?? null, actor, task ? "task_note" : "room_note", message, room, room, actor).first();
+      const entry = await sql(`INSERT INTO activity (room, task, actor, kind, message, source, actor_login)
+        SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${active} AND ${member} RETURNING *`,
+        room, task ?? null, actor, task ? "task_note" : "room_note", message, source, eventLogin, room, room, actor).first();
       return entry ?? rejected("Room changed before the log could be written");
     }
     case "task_create": {
@@ -209,10 +243,15 @@ export async function execute(
       return created.results[0] ?? rejected("Room changed before the task could be created");
     }
     case "task_claim": {
-      const updated = await sql(`UPDATE tasks SET owner = ?, status = 'in_progress'
+      const [updated] = await db.batch([sql(`UPDATE tasks SET owner = ?, status = 'in_progress'
         WHERE room = ? AND id = ? AND owner IS NULL AND status IN ('open', 'blocked')
-        AND ${active} AND ${member} RETURNING *`, actor, room, task, room, room, actor).first();
-      return updated ?? rejected("Task is already claimed or complete");
+        AND ${active} AND ${member} RETURNING *`, actor, room, task, room, room, actor),
+        // The existing trigger records the claim. Tag that entry in the same transaction.
+        sql(`UPDATE activity SET source = ?, actor_login = ? WHERE changes() > 0 AND id = (
+          SELECT id FROM activity WHERE room = ? AND task = ? AND kind = 'task_claimed' ORDER BY id DESC LIMIT 1
+        )`, source, eventLogin, room, task),
+      ]);
+      return updated.results[0] ?? rejected("Task is already claimed or complete");
     }
     case "task_release":
     case "task_status": {

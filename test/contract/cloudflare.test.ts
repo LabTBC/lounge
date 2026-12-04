@@ -86,6 +86,7 @@ test.skipIf(!url || !token)("Cloudflare CLI and MCP share one D1 task claim and 
     expect((await tool("task_log", { room, task, actor: mcpActor, message })).failed).toBe(false);
     const entries = (await ok("room", "journal", "--room", room)).filter(x => x.task === task);
     expect(entries.map(x => x.kind)).toEqual(["task_created", "task_claimed", "task_note"]);
+    expect(entries.map(x => x.source)).toEqual(["api", owner === cliActor ? "api" : "mcp", "mcp"]);
     expect(entries[1].actor).toBe(owner);
     expect(entries[2].message).toBe(message);
     await ok("task", "status", "--room", room, "--task", task, "--actor", owner, "--status", "complete");

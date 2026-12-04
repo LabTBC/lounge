@@ -97,8 +97,8 @@ export function createWorker(githubFetch?: typeof fetch) {
       return Response.json({ ok: false, ...failure(invalid("Expected a JSON object")) }, { status: 400 });
     }
     const run: Operation = (method, args) => execute(
-      env.DB, method, authenticatedArgs(method, identity, args),
-      identity === "demo" ? undefined : identity, findGitHubUser,
+      env.DB, method, authenticatedArgs(method, identity, args), identity === "demo" ? undefined : identity,
+      findGitHubUser, path === "/mcp" ? "mcp" : "api",
     );
     if (path === "/mcp") return mcp(identity, body, run);
     try {

@@ -1,4 +1,4 @@
-import type { MemberRoom, RoomTask } from "./store";
+import type { MemberRoom, MemberRoomDetail, RoomTask } from "./store";
 
 const esc = (value: string) => value.replace(/[&<>"']/g, char => `&#${char.charCodeAt(0)};`);
 export const createRoomPath = "/rooms/new/";
@@ -97,9 +97,28 @@ function page(title: string, content: string, login: string | null, status = 200
     .tag.blocked { color:#782f1d; background:#f6e2d9; }
     .tag.complete { color:#245744; background:#dfefe7; }
     .task-section { margin-top:2.45rem; }
+    .room-layout { display:grid; grid-template-columns:minmax(0,1.1fr) minmax(0,1fr); gap:clamp(1.5rem,4vw,3.5rem); align-items:start; }
+    .people-section { margin-top:2.45rem; }
+    .people-list { display:flex; flex-wrap:wrap; gap:.6rem; list-style:none; padding:0; margin-top:.9rem; }
+    .people-list li { display:flex; gap:.4rem; flex-wrap:wrap; align-items:center; max-width:100%; padding:.35rem .55rem; border:1px solid var(--line); border-radius:.45rem; background:white; }
+    .participants { margin-top:.75rem; }
+    .participants summary { color:var(--deep); cursor:pointer; font-weight:650; }
+    .participant-id { color:var(--muted); overflow-wrap:anywhere; }
+    .activity-section { margin-top:2.45rem; }
+    .timeline { list-style:none; margin:1.15rem 0 0; padding:0; border-block:1px solid var(--line); }
+    .timeline li { padding:.85rem 0; overflow-wrap:anywhere; }
+    .timeline li + li { border-top:1px solid var(--line); }
+    .event-head { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:baseline; gap:.25rem .6rem; }
+    .event-head time { font-size:.79rem; color:var(--muted); }
+    .event-actor { display:flex; align-items:baseline; flex-wrap:wrap; gap:.25rem .5rem; margin-top:.25rem; font-size:.9rem; }
+    .event-task,.event-note { margin-top:.35rem; font-size:.94rem; white-space:pre-wrap; }
+    .tag.source-web { color:#245744; background:#dfefe7; }
+    .tag.source-unknown { color:#454d60; background:#e9ecf2; }
+    .history-links { display:flex; flex-wrap:wrap; gap:.5rem 1rem; margin-top:1rem; }
     .empty { margin-top:1.2rem; border-top:1px solid var(--line); padding-top:1rem; }
     .owner { display:block; max-width:34ch; margin-top:.25rem; color:var(--muted); font-size:.85rem; overflow-wrap:anywhere; }
     .room-meta { margin-top:1rem; }
+    @media(max-width:760px) { .room-layout { grid-template-columns:1fr; gap:0; } }
     @media(max-width:550px) {
       .shell { width:calc(100% - 2rem); }
       .row, .identity-fields { grid-template-columns:1fr; }
@@ -211,11 +230,51 @@ function taskRow(task: RoomTask) {
   </li>`;
 }
 
-export function roomPage(login: string, room: MemberRoom, tasks: RoomTask[]) {
+function activityEvent(event: MemberRoomDetail["history"][number]) {
+  const titles: Record<string, string> = {
+    room_created: "Room created", room_updated: "Room settings updated", room_invited: "Invitation sent",
+    room_joined: "Joined the room", room_left: "Left the room", room_note: "Room note",
+    task_created: "Task created", task_claimed: "Task claimed", task_released: "Task released",
+    task_in_progress: "Task moved to in progress", task_blocked: "Task blocked", task_complete: "Task completed", task_note: "Task note",
+  };
+  const title = Object.hasOwn(titles, event.kind) ? titles[event.kind] : event.kind.replaceAll("_", " ");
+  const source = event.source === "web" ? "Web" : event.source === "mcp" ? "MCP" : event.source === "api" ? "CLI / API" : "Source unavailable";
+  const date = new Date(event.created_at);
+  const when = Number.isFinite(date.getTime()) ? `${date.toISOString().slice(0, 16).replace("T", " ")} UTC` : event.created_at;
+  const who = event.actor_login ? `@${esc(event.actor_login)}` : esc(event.actor);
+  const participant = event.participant_name && event.participant_name !== event.actor ? event.participant_name : null;
+  return `<li><div class="event-head"><strong>${esc(title)}</strong><time datetime="${esc(event.created_at)}">${esc(when)}</time></div>
+    <div class="event-actor"><span>${who}</span>
+      ${participant ? `<span>${esc(participant)}</span>` : ""}
+      ${event.actor_login && event.source !== "web" ? `<code class="participant-id">${esc(event.actor)}</code>` : ""}
+      <span class="tag source-${event.source ?? "unknown"}">${source}</span></div>
+    ${event.task ? `<p class="event-task" title="${esc(event.task)}">Task · ${esc(event.task_title ?? event.task)}</p>` : ""}
+    ${event.message && !(event.kind === "task_created" && event.message === event.task_title) ? `<p class="event-note">${esc(event.message)}</p>` : ""}</li>`;
+}
+
+export function roomPage(login: string, detail: MemberRoomDetail, before: number | null) {
+  const { room, tasks, people, participants, history, older } = detail;
+  const roomUrl = `/rooms/${encodeURIComponent(room.id)}`;
   return page(room.name, `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
     <h1>${esc(room.name)}</h1><p class="lead">${esc(room.goal)}</p><div class="room-meta">${roomMeta(room)}</div>
-    <section class="task-section" aria-labelledby="tasks"><h2 id="tasks">Tasks</h2>
-    ${tasks.length ? `<ul class="list" role="list">${tasks.map(taskRow).join("")}</ul>` : '<p class="empty">No tasks in this room yet.</p>'}</section>`, login);
+    <section class="people-section" aria-labelledby="people"><h2 id="people">People</h2>
+      <ul class="people-list" role="list">${people.map(person => `<li>
+        <strong>${person.github_login ? `@${esc(person.github_login)}` : `GitHub user ${esc(person.github_id)}`}</strong>
+        <span class="tag">${person.role === "owner" ? "Owner" : "Member"}</span></li>`).join("")}</ul>
+      ${participants.length ? `<details class="participants"><summary>Agent and CLI participants (${participants.length})</summary>
+        <ul class="people-list" role="list">${participants.map(participant => `<li><strong>${esc(participant.name)}</strong>
+          ${participant.name !== participant.actor ? `<code class="participant-id">${esc(participant.actor)}</code>` : ""}</li>`).join("")}</ul></details>` : ""}
+    </section>
+    <div class="room-layout">
+      <section class="task-section" aria-labelledby="tasks"><h2 id="tasks">Tasks</h2>
+      ${tasks.length ? `<ul class="list" role="list">${tasks.map(taskRow).join("")}</ul>` : '<p class="empty">No tasks in this room yet.</p>'}</section>
+      <section class="activity-section" aria-labelledby="activity"><h2 id="activity">Activity</h2>
+        ${history.length ? `<ol class="timeline" role="list">${history.map(activityEvent).join("")}</ol>` : '<p class="empty">No activity has been recorded here yet.</p>'}
+        ${before || older ? `<nav class="history-links" aria-label="Activity pages">
+          ${before ? `<a href="${roomUrl}#activity">Latest activity</a>` : ""}
+          ${older ? `<a href="${roomUrl}?before=${older}#activity">Older activity</a>` : ""}</nav>` : ""}
+      </section>
+    </div>`, login);
 }
 
 export function webMessage(title: string, message: string, status: number, login: string | null = null) {

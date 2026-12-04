@@ -2,7 +2,7 @@ import { LoungeError } from "../../packages/protocol";
 import { hash } from "./auth";
 import { githubAuthorizeUrl, githubCallbackPath, githubIdentity } from "./github-browser";
 import type { OAuthEnv } from "./mcp-oauth";
-import { execute, memberRooms, memberRoomTasks, type D1 } from "./store";
+import { execute, memberRooms, memberRoomDetail, type D1 } from "./store";
 import { createRoomPage, createRoomPath, roomPage, roomsPage, webMessage, type RoomDraft } from "./web-pages";
 
 const sessionCookie = "__Host-lounge-session";
@@ -45,7 +45,7 @@ async function createRoom(request: Request, db: D1, githubId: string, login: str
     return createRoomPage(login, draft, { message: "Enter a room name, room ID, and goal.", status: 400 });
   }
   try {
-    await execute(db, "room_create", draft, { githubId });
+    await execute(db, "room_create", draft, { githubId, login, actor: `github:${githubId}:web` }, undefined, "web");
   } catch (error) {
     if (!(error instanceof LoungeError)) throw error;
     if (error.code === "conflict") {
@@ -116,6 +116,8 @@ export async function handleWeb(
         db.prepare("DELETE FROM web_sessions WHERE expires_at <= ? OR token_hash = ?").bind(now(), sessionHash),
         db.prepare("INSERT INTO web_sessions VALUES (?, ?, ?, ?)").bind(
           await hash(token), account.githubId, account.login, now() + sessionLifetime),
+        db.prepare("UPDATE room_access SET github_login = ? WHERE github_id = ? AND github_login IS NOT ?")
+          .bind(account.login, account.githubId, account.login),
       ]);
       return redirect(pending.return_path, [...cookies, setCookie(sessionCookie, token, sessionLifetime)]);
     }
@@ -137,8 +139,10 @@ export async function handleWeb(
     const githubId = String(user.github_id);
     if (newRoom) return request.method === "POST" ? await createRoom(request, db, githubId, login) : createRoomPage(login);
     if (!slug) return roomsPage(login, await memberRooms(db, githubId));
-    const detail = await memberRoomTasks(db, githubId, slug);
-    return detail ? roomPage(login, detail.room, detail.tasks)
+    const cursor = Number(url.searchParams.get("before"));
+    const before = Number.isSafeInteger(cursor) && cursor > 0 ? cursor : null;
+    const detail = await memberRoomDetail(db, githubId, slug, before);
+    return detail ? roomPage(login, detail, before)
       : webMessage("Room not found", "This room may be unavailable to your GitHub account.", 404, login);
   } catch (error) {
     console.error("Lounge web request failed", error instanceof Error ? error.name : "Unknown error");

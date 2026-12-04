@@ -58,8 +58,20 @@ export async function verifyWebRooms(origin: string) {
   assert.equal(room.status, 200);
   assert.match(roomHtml, /Confirm &\#60;release&\#62;/);
   assert.match(roomHtml, /In progress/);
+  assert.match(roomHtml, /@teammate/);
+  assert.doesNotMatch(roomHtml, /pending-invitee/);
+  assert.match(roomHtml, /Agent and CLI participants \(1\)/);
+  assert.match(roomHtml, /Verification agent[\s\S]*source-mcp[\s\S]*MCP verification note &\#60;safe&\#62;/);
   assert.match(await (await callWith("/rooms/web-member", cookie)).text(), /No tasks in this room yet/);
-  assert.equal((await callWith("/rooms/web-closed", cookie)).status, 200);
+  const closed = await callWith("/rooms/web-closed", cookie);
+  assert.equal(closed.status, 200);
+  const closedHtml = await closed.text();
+  assert.match(closedHtml, /Source unavailable/);
+  const older = /href="(\/rooms\/web-closed\?before=\d+)#activity">Older activity/.exec(closedHtml)?.[1];
+  assert.ok(older);
+  const olderHtml = await (await callWith(older, cookie)).text();
+  assert.match(olderHtml, /Archived entry 1</);
+  assert.doesNotMatch(olderHtml, /Archived entry 2</);
   for (const id of ["web-invited", "web-unrelated", "demo", "does-not-exist"]) {
     assert.equal((await callWith("/rooms/" + id, cookie)).status, 404);
   }
@@ -83,7 +95,9 @@ export async function verifyWebRooms(origin: string) {
   assert.equal(created.headers.get("Location"), "/rooms/web-created-private");
   const createdRoom = await callWith(created.headers.get("Location")!, cookie);
   assert.equal(createdRoom.status, 200);
-  assert.match(await createdRoom.text(), /Web-created private room[\s\S]*Owner[\s\S]*Private[\s\S]*No tasks/);
+  const createdHtml = await createdRoom.text();
+  assert.match(createdHtml, /Web-created private room[\s\S]*Owner[\s\S]*Private[\s\S]*No tasks/);
+  assert.match(createdHtml, /Room created[\s\S]*@oauth-test[\s\S]*source-web/);
   assert.equal((await post(draft, cookie)).status, 409);
   const publicRoom = await post({ ...draft, room: "web-created-public", name: "Web-created public room", visibility: "public", "public-description": "Public summary" }, cookie);
   assert.equal(publicRoom.status, 303);

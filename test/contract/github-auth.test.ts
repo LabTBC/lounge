@@ -7,7 +7,8 @@ import { createWorker } from "../../apps/cloudflare/worker";
 function fixtures() {
   const db = new Database(":memory:");
   db.exec("PRAGMA foreign_keys = ON");
-  for (const migration of ["0001_demo.sql", "0002_workflow.sql", "0003_auth.sql", "0004_room_access.sql"]) {
+  for (const migration of ["0001_demo.sql", "0002_workflow.sql", "0003_auth.sql", "0004_room_access.sql",
+    "0005_web_sessions.sql", "0006_room_activity_attribution.sql"]) {
     db.exec(readFileSync(join("apps/cloudflare/migrations", migration), "utf8"));
   }
   function prepare(sql: string) {
@@ -87,7 +88,7 @@ test("GitHub device sign-in issues scoped participant tokens and enforces revoca
     expect(f.db.query("SELECT token_hash FROM lounge_tokens").get()).not.toEqual({ token_hash: a.token });
     expect((await poll(first)).status).toBe(400);
     expect((await api("legacy-demo", "room_list")).status).toBe(401);
-    f.db.exec("INSERT INTO room_access VALUES ('demo','101','owner')");
+    f.db.exec("INSERT INTO room_access (room, github_id, role) VALUES ('demo','101','owner')");
     expect((await api(a.token, "room_join", { room: "demo", actor: "someone-else" })).status).toBe(403);
     expect((await api(a.token, "room_join", { room: "demo" })).status).toBe(200);
     const task = (await (await api(a.token, "task_create", { room: "demo", title: "Verify identity" })).json()).result.id;
@@ -112,6 +113,8 @@ test("GitHub device sign-in issues scoped participant tokens and enforces revoca
     expect((await api(a.token, "task_status", { room: "demo", task, status: "blocked" })).status).toBe(200);
     const history = (await (await api(b.token, "room_journal", { room: "demo" })).json()).result;
     expect(history.at(-1)).toMatchObject({ kind: "task_blocked", actor: a.actor });
+    expect(history).toContainEqual(expect.objectContaining({ kind: "room_invited", actor: a.actor, source: "api", message: "Invited @user-102" }));
+    expect(history).toContainEqual(expect.objectContaining({ kind: "room_joined", actor: b.actor, source: "mcp" }));
 
     f.userId = 103;
     const uninvited = await start("unknown");
@@ -150,7 +153,7 @@ test("GitHub device sign-in issues scoped participant tokens and enforces revoca
 test("CLI writes a GitHub-backed token privately and can revoke it", async () => {
   const f = fixtures();
   f.approveImmediately();
-  f.db.exec("INSERT INTO room_access VALUES ('demo','101','owner')");
+  f.db.exec("INSERT INTO room_access (room, github_id, role) VALUES ('demo','101','owner')");
   const home = mkdtempSync("/tmp/lounge-github-test-");
   const tokenFile = join(home, "token");
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: request => f.worker.fetch(request, f.env) });

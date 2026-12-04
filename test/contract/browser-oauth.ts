@@ -108,6 +108,15 @@ export async function verifyBrowserOAuth(origin: string) {
   const renewed = (await refreshed.json()).access_token;
   assert.ok(renewed && renewed !== access_token);
   assert.equal((await rpc(renewed)).status, 200);
+  for (const [name, args] of [
+    ["room_join", { name: "Verification agent" }],
+    ["room_log", { message: "MCP verification note <safe>" }],
+  ] as const) {
+    const { result: action } = await (await rpc(renewed, "tools/call", {
+      name, arguments: { room: "web-owned", ...args },
+    })).json();
+    assert.equal(action.isError, undefined);
+  }
 
   const cancelConsent = await call("/authorize?" + params);
   const cancelHandle = /name="handle" value="([^"]+)"/.exec(await cancelConsent.text())?.[1];
