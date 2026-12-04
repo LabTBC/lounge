@@ -37,8 +37,15 @@ export async function verifyWebRooms(origin: string) {
   const rooms = await dashboard.text();
   assert.equal(dashboard.status, 200);
   assert.match(rooms, /@oauth-test/);
-  assert.match(rooms, /Owned room/);
-  assert.match(rooms, /Joined room/);
+  const groups = [...rooms.matchAll(/<section class="room-group (private|public|closed)"[^>]*>([\s\S]*?)<\/section>/g)];
+  assert.deepEqual(groups.map(group => group[1]), ["private", "public", "closed"]);
+  assert.match(groups[0][2], /Open private rooms[\s\S]*href="\/rooms\/web-owned"/);
+  assert.match(groups[1][2], /Open public rooms[\s\S]*href="\/rooms\/web-member"/);
+  assert.match(groups[2][2], /Closed rooms[\s\S]*href="\/rooms\/web-closed"/);
+  for (const group of groups) {
+    assert.equal([...group[2].matchAll(/href="\/rooms\//g)].length, 1);
+    assert.match(group[2], /class="group-count">1 room</);
+  }
   assert.doesNotMatch(rooms, /Invited room|Unrelated room|Lounge demo/);
 
   const room = await callWith("/rooms/web-owned", cookie);
@@ -47,6 +54,7 @@ export async function verifyWebRooms(origin: string) {
   assert.match(roomHtml, /Confirm &\#60;release&\#62;/);
   assert.match(roomHtml, /In progress/);
   assert.match(await (await callWith("/rooms/web-member", cookie)).text(), /No tasks in this room yet/);
+  assert.equal((await callWith("/rooms/web-closed", cookie)).status, 200);
   for (const id of ["web-invited", "web-unrelated", "demo", "does-not-exist"]) {
     assert.equal((await callWith("/rooms/" + id, cookie)).status, 404);
   }

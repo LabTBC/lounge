@@ -129,13 +129,15 @@ try {
   console.log("D1 resolved and revoked an individual token and rejected the demo token in GitHub mode");
   await stop(worker);
   await checked([...wrangler, "d1", "execute", "lounge-prototype", "--local", "--persist-to", dir, "--command", `
-    INSERT INTO rooms (id, name, goal) VALUES
-      ('web-owned', 'Owned room', 'Get the build ready'),
-      ('web-member', 'Joined room', 'Review the guide'),
-      ('web-invited', 'Invited room', 'Private goal'),
-      ('web-unrelated', 'Unrelated room', 'Private goal');
+    INSERT INTO rooms (id, name, goal, status, visibility) VALUES
+      ('web-owned', 'Owned room', 'Get the build ready', 'active', 'private'),
+      ('web-member', 'Joined room', 'Review the guide', 'active', 'public'),
+      ('web-closed', 'Closed workshop', 'Review the last release', 'closed', 'public'),
+      ('web-invited', 'Invited room', 'Private goal', 'active', 'private'),
+      ('web-unrelated', 'Unrelated room', 'Private goal', 'active', 'private');
     INSERT INTO room_access VALUES
-      ('web-owned','501','owner'), ('web-member','501','member'), ('web-invited','501','invited');
+      ('web-owned','501','owner'), ('web-member','501','member'), ('web-closed','501','owner'),
+      ('web-invited','501','invited');
     INSERT INTO tasks (id, room, title, description, status)
       VALUES ('web-task', 'web-owned', 'Confirm <release>', 'Verify the release build', 'in_progress');
   `], { cwd, env: localEnv });

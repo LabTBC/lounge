@@ -42,6 +42,18 @@ function page(title: string, content: string, login: string | null, status = 200
     .breadcrumb { display:inline-block; margin-bottom:1.35rem; }
     .list { list-style:none; padding:0; margin-top:1.5rem; border-block:1px solid var(--line); }
     .list li + li { border-top:1px solid var(--line); }
+    .room-groups { display:grid; gap:1.5rem; margin-top:2rem; }
+    .room-group { border:1px solid var(--line); border-radius:.65rem; background:white; }
+    .room-group.private { --group-ink:#245543; --group-wash:#e4f1e9; }
+    .room-group.public { --group-ink:#473384; --group-wash:#eee8fa; }
+    .room-group.closed { --group-ink:#454d60; --group-wash:#e9ecf2; }
+    .group-heading { display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:.35rem .75rem; padding:.85rem 1rem; border-radius:.6rem .6rem 0 0; color:var(--group-ink); background:var(--group-wash); }
+    .group-heading h2 { font-size:1.2rem; letter-spacing:-.02em; }
+    .group-count { font-size:.88rem; font-variant-numeric:tabular-nums; }
+    .room-group .list { margin-top:0; border-bottom:0; }
+    .room-group .room-link { padding-inline:1rem; }
+    .room-group .room-link:hover { background:var(--group-wash); }
+    .group-empty { padding:.9rem 1rem; }
     .row { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:.5rem 1.25rem; align-items:start; padding:1.1rem .75rem; }
     .room-link { color:var(--ink); text-decoration:none; }
     .room-link:hover { background:#ebe5fb; }
@@ -87,17 +99,32 @@ function roomMeta(room: MemberRoom) {
     ${room.status === "closed" ? '<span class="tag">Closed</span>' : ""}</span>`;
 }
 
+function roomGroup(id: string, title: string, rooms: MemberRoom[], empty: string) {
+  return `<section class="room-group ${id}" aria-labelledby="${id}-rooms">
+    <div class="group-heading"><h2 id="${id}-rooms">${title}</h2>
+      <span class="group-count">${rooms.length} ${rooms.length === 1 ? "room" : "rooms"}</span></div>
+    ${rooms.length ? `<ul class="list" role="list">${rooms.map(room => `
+      <li><a class="row room-link" href="/rooms/${encodeURIComponent(room.id)}">
+        <div><strong>${esc(room.name)}</strong><p>${esc(room.goal)}</p></div>${roomMeta(room)}
+      </a></li>`).join("")}</ul>` : `<p class="group-empty">${empty}</p>`}
+  </section>`;
+}
+
 export function roomsPage(login: string | null, rooms: MemberRoom[], slug?: string) {
   if (!login) {
     const next = slug ? "?next=" + encodeURIComponent("/rooms/" + slug) : "";
     return page("My rooms", `<h1>My rooms</h1><p class="lead">Sign in with GitHub to see the cloud rooms you own or have joined.</p>
       <a class="primary" href="/auth/web/github${next}">Sign in with GitHub</a>`, null);
   }
+  const openPrivate = rooms.filter(room => room.status === "active" && room.visibility === "private");
+  const openPublic = rooms.filter(room => room.status === "active" && room.visibility === "public");
+  const closed = rooms.filter(room => room.status === "closed");
   return page("My rooms", `<h1>My rooms</h1><p class="lead">Cloud rooms you own or have joined.</p>
-    ${rooms.length ? `<ul class="list" role="list">${rooms.map(room => `
-      <li><a class="row room-link" href="/rooms/${encodeURIComponent(room.id)}">
-        <div><strong>${esc(room.name)}</strong><p>${esc(room.goal)}</p></div>${roomMeta(room)}
-      </a></li>`).join("")}</ul>` : '<p class="empty">You haven’t joined any cloud rooms yet. Ask a room member to invite your GitHub account.</p>'}`, login);
+    ${rooms.length ? `<div class="room-groups">
+      ${roomGroup("private", "Open private rooms", openPrivate, "No open private rooms.")}
+      ${roomGroup("public", "Open public rooms", openPublic, "No open public rooms.")}
+      ${roomGroup("closed", "Closed rooms", closed, "No closed rooms.")}
+    </div>` : '<p class="empty">You haven’t joined any cloud rooms yet. Ask a room member to invite your GitHub account.</p>'}`, login);
 }
 
 function taskRow(task: RoomTask) {
