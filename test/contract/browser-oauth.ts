@@ -6,6 +6,20 @@ function cookie(response: Response, prefix: string) {
   return pair;
 }
 
+async function browserDestination(response: Response) {
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("Location"), null);
+  const policy = response.headers.get("Content-Security-Policy") ?? "";
+  assert.match(policy, /form-action 'none'/);
+  const nonce = /script-src 'nonce-([^']+)'/.exec(policy)?.[1];
+  assert.ok(nonce);
+  const html = await response.text();
+  assert.ok(html.includes(`<script nonce="${nonce}">`));
+  const href = /id="continue" href="([^"]+)"/.exec(html)?.[1];
+  assert.ok(href);
+  return new URL(href.replace(/&#(\d+);/g, (_, code) => String.fromCharCode(Number(code))));
+}
+
 export async function verifyBrowserOAuth(origin: string) {
   const mcp = origin + "/mcp";
   const call = (path: string, init?: RequestInit) => fetch(origin + path, { ...init, redirect: "manual" });
@@ -45,6 +59,7 @@ export async function verifyBrowserOAuth(origin: string) {
   });
   const consent = await call("/authorize?" + params);
   assert.equal(consent.status, 200);
+  assert.match(consent.headers.get("Content-Security-Policy") ?? "", /form-action 'self';/);
   const consentBody = await consent.text();
   assert.match(consentBody, /Continue with GitHub/);
   assert.doesNotMatch(consentBody, /Test <Agent>/);
@@ -54,8 +69,7 @@ export async function verifyBrowserOAuth(origin: string) {
     method: "POST", headers: { Cookie: cookie(consent, "__Host-oauth-consent-") },
     body: new URLSearchParams({ handle, decision: "approve" }),
   });
-  assert.equal(approved.status, 302);
-  const upstream = new URL(approved.headers.get("Location")!);
+  const upstream = await browserDestination(approved);
   assert.equal(upstream.origin, "https://github.com");
   assert.equal(upstream.searchParams.get("redirect_uri"), origin + "/auth/github/callback");
   assert.equal(upstream.searchParams.get("code_challenge_method"), "S256");
@@ -94,5 +108,17 @@ export async function verifyBrowserOAuth(origin: string) {
   const renewed = (await refreshed.json()).access_token;
   assert.ok(renewed && renewed !== access_token);
   assert.equal((await rpc(renewed)).status, 200);
+
+  const cancelConsent = await call("/authorize?" + params);
+  const cancelHandle = /name="handle" value="([^"]+)"/.exec(await cancelConsent.text())?.[1];
+  assert.ok(cancelHandle);
+  const denied = await call("/authorize", {
+    method: "POST", headers: { Cookie: cookie(cancelConsent, "__Host-oauth-consent-") },
+    body: new URLSearchParams({ handle: cancelHandle, decision: "deny" }),
+  });
+  const deniedClient = await browserDestination(denied);
+  assert.equal(deniedClient.origin + deniedClient.pathname, redirect_uri);
+  assert.equal(deniedClient.searchParams.get("error"), "access_denied");
+  assert.equal(deniedClient.searchParams.get("state"), "agent-state");
   console.log("Browser OAuth passed: discovery, registration, consent, GitHub callback, client return, token audience, MCP access, and refresh.");
 }

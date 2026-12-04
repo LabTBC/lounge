@@ -22,12 +22,13 @@ class GitHubSignInError extends Error {
   }
 }
 
-function render(title: string, content: string, headers = new Headers(), status = 200) {
+function render(title: string, content: string, headers = new Headers(), status = 200, scriptNonce?: string) {
   headers.set("Content-Type", "text/html; charset=utf-8");
   headers.set("Cache-Control", "no-store");
   headers.set("Referrer-Policy", "no-referrer");
   headers.set("X-Frame-Options", "DENY");
-  headers.set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://github.com; frame-ancestors 'none'; base-uri 'none'");
+  const navigation = scriptNonce ? `form-action 'none'; script-src 'nonce-${scriptNonce}'` : "form-action 'self'";
+  headers.set("Content-Security-Policy", `default-src 'none'; style-src 'unsafe-inline'; ${navigation}; frame-ancestors 'none'; base-uri 'none'`);
   return new Response(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
     <title>${encode(title)} · Lounge</title>
     <style>html{color-scheme:dark}body{margin:0;background:#101719;color:#eef4ed;font:1rem/1.6 system-ui,sans-serif}main{width:min(29rem,calc(100% - 4rem));margin:clamp(3rem,14vh,9rem) auto;padding:1.5rem;background:#172124;border:1px solid #344449;border-radius:.9rem}h1{line-height:1.15;overflow-wrap:anywhere}p{color:#b6c5c4;overflow-wrap:anywhere}strong,a{color:#adf1ca}form{display:flex;gap:.7rem;flex-wrap:wrap;margin-top:1.4rem}button{font:inherit;font-weight:650;cursor:pointer;padding:.6rem 1rem;border-radius:.5rem;border:1px solid #344449}button[value=approve]{background:#adf1ca;color:#10231a}button[value=deny]{background:transparent;color:#eef4ed}a:focus-visible,button:focus-visible{outline:2px solid #adf1ca;outline-offset:3px}</style>
@@ -47,6 +48,14 @@ function consentPage(details: ConsentDescription, handle: string, headers: Heade
       <button type="submit" name="decision" value="approve">Continue with GitHub</button>
       <button type="submit" name="decision" value="deny">Cancel</button>
     </form>`, headers);
+}
+
+// End the form navigation before following a provider or client redirect.
+function continueInBrowser(location: string, title: string, label: string, headers = new Headers()) {
+  const nonce = crypto.randomUUID();
+  headers.delete("Location");
+  return render(title, `<p><a id="continue" href="${encode(location)}">${label}</a></p>
+    <script nonce="${nonce}">window.location.replace(document.getElementById("continue").href);</script>`, headers, 200, nonce);
 }
 
 function redirect(location: string, headers = new Headers()) {
@@ -128,7 +137,7 @@ export function createBrowserOAuth(
         const handle = String(form.get("handle") ?? "");
         if (form.get("decision") !== "approve") {
           const denied = await oauth.denyConsent(request, handle);
-          return new Response(null, { status: 302, headers: denied.headers });
+          return continueInBrowser(denied.redirectTo, "Connection canceled", "Return to your agent", denied.headers);
         }
         const approved = await oauth.approveConsent(request, handle);
         const verifier = crypto.randomUUID() + crypto.randomUUID();
@@ -138,7 +147,7 @@ export function createBrowserOAuth(
           client_id: env.GITHUB_CLIENT_ID!, redirect_uri: callback, state: upstream.state,
           code_challenge: await pkceChallenge(verifier), code_challenge_method: "S256",
         }).toString();
-        return redirect(github.href, upstream.headers);
+        return continueInBrowser(github.href, "Continue to GitHub", "Open GitHub", upstream.headers);
       }
       if (url.pathname === callbackPath && request.method === "GET") {
         step = "browser_session";
@@ -158,7 +167,11 @@ export function createBrowserOAuth(
       }
       return new Response(null, { status: 405 });
     } catch (error) {
-      if (error instanceof AuthorizationError && error.redirectTo) return redirect(error.redirectTo);
+      if (error instanceof AuthorizationError && error.redirectTo) {
+        return request.method === "POST"
+          ? continueInBrowser(error.redirectTo, "Could not connect Lounge", "Return to your agent")
+          : redirect(error.redirectTo);
+      }
       const reason = error instanceof GitHubSignInError ? error.reason : error instanceof AuthorizationError ? error.code : error instanceof Error ? error.name : "unknown";
       console.error("MCP browser sign-in failed", url.pathname, step, reason, error instanceof GitHubSignInError ? error.status : "");
       const message = error instanceof AuthorizationError && step === "browser_session"
