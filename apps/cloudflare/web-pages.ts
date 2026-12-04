@@ -98,9 +98,11 @@ function page(title: string, content: string, login: string | null, status = 200
     .tag.complete { color:#245744; background:#dfefe7; }
     .task-section { margin-top:2.45rem; }
     .room-layout { display:grid; grid-template-columns:minmax(0,1.1fr) minmax(0,1fr); gap:clamp(1.5rem,4vw,3.5rem); align-items:start; }
-    .people-section { margin-top:2.45rem; }
+    .people-section,.projects-section { margin-top:2.45rem; }
     .people-list { display:flex; flex-wrap:wrap; gap:.6rem; list-style:none; padding:0; margin-top:.9rem; }
     .people-list li { display:flex; gap:.4rem; flex-wrap:wrap; align-items:center; max-width:100%; padding:.35rem .55rem; border:1px solid var(--line); border-radius:.45rem; background:white; }
+    .project-links li { padding:0; }
+    .project-links a { display:inline-flex; align-items:center; min-height:2.75rem; padding:.4rem .65rem; font-weight:650; }
     .participants { margin-top:.75rem; }
     .participants summary { color:var(--deep); cursor:pointer; font-weight:650; }
     .participant-id { color:var(--muted); overflow-wrap:anywhere; }
@@ -360,7 +362,7 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
 }
 
 export function roomPage(login: string, detail: MemberRoomDetail, before: number | null) {
-  const { room, tasks, people, participants, history, older } = detail;
+  const { room, tasks, projects, people, participants, history, older } = detail;
   const roomUrl = `/rooms/${encodeURIComponent(room.id)}`;
   return page(room.name, `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
     <h1>${esc(room.name)}</h1><p class="lead">${esc(room.goal)}</p><div class="room-meta">${roomMeta(room)}</div>${roomTabs(room.id, "overview")}
@@ -372,6 +374,11 @@ export function roomPage(login: string, detail: MemberRoomDetail, before: number
         <ul class="people-list" role="list">${participants.map(participant => `<li><strong>${esc(participant.name)}</strong>
           ${participant.name !== participant.actor ? `<code class="participant-id">${esc(participant.actor)}</code>` : ""}</li>`).join("")}</ul></details>` : ""}
     </section>
+    ${projects.length > 1 ? `<section class="projects-section" aria-labelledby="projects"><h2 id="projects">Projects</h2>
+      <ul class="people-list project-links" role="list">${projects.map(project =>
+        `<li><a href="${esc(roomBoardUrl(room.id, project.id))}">${esc(project.name)}</a></li>`,
+      ).join("")}</ul>
+    </section>` : ""}
     <div class="room-layout">
       <section class="task-section" aria-labelledby="tasks"><h2 id="tasks">Tasks</h2>
       ${tasks.length ? `<ul class="list" role="list">${tasks.map(taskRow).join("")}</ul>` : '<p class="empty">No tasks in this room yet.</p>'}</section>

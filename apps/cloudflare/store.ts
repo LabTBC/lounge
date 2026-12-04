@@ -30,6 +30,12 @@ type RoomEvent = {
 const joinedRooms = `FROM rooms r JOIN room_access a ON a.room = r.id
   WHERE a.github_id = ? AND a.role IN ('owner', 'member')`;
 const memberFields = "r.id, r.name, r.goal, r.status, r.visibility, a.role";
+const allowedRoom = `SELECT r.id ${joinedRooms} AND r.id = ?`;
+
+function memberProjects(db: D1, githubId: string, roomId: string) {
+  return db.prepare(`SELECT id, name FROM room_projects WHERE room IN (${allowedRoom}) ORDER BY name`)
+    .bind(githubId, roomId);
+}
 
 export async function memberRooms(db: D1, githubId: string): Promise<MemberRoom[]> {
   const { results } = await db.prepare(`SELECT ${memberFields} ${joinedRooms}
@@ -38,12 +44,12 @@ export async function memberRooms(db: D1, githubId: string): Promise<MemberRoom[
 }
 
 export async function memberRoomDetail(db: D1, githubId: string, roomId: string, before: number | null) {
-  const allowedRoom = `SELECT r.id ${joinedRooms} AND r.id = ?`;
   const pageSize = 30;
-  const [room, tasks, people, participants, events] = await db.batch([
+  const [room, tasks, projects, people, participants, events] = await db.batch([
     db.prepare(`SELECT ${memberFields} ${joinedRooms} AND r.id = ?`).bind(githubId, roomId),
     db.prepare(`SELECT title, description, status, owner FROM tasks WHERE room IN (${allowedRoom})
       ORDER BY rowid`).bind(githubId, roomId),
+    memberProjects(db, githubId, roomId),
     db.prepare(`SELECT github_id, github_login, role FROM room_access WHERE room IN (${allowedRoom})
       AND role IN ('owner', 'member') ORDER BY role = 'owner' DESC, github_login COLLATE NOCASE, github_id`).bind(githubId, roomId),
     db.prepare(`SELECT actor, name FROM members WHERE room IN (${allowedRoom}) ORDER BY name COLLATE NOCASE, actor`).bind(githubId, roomId),
@@ -58,7 +64,7 @@ export async function memberRoomDetail(db: D1, githubId: string, roomId: string,
   if (!details) return null;
   const history = events.results.slice(0, pageSize) as RoomEvent[];
   return {
-    room: details, tasks: tasks.results as RoomTask[], people: people.results as RoomPerson[],
+    room: details, tasks: tasks.results as RoomTask[], projects: projects.results as RoomProject[], people: people.results as RoomPerson[],
     participants: participants.results as RoomParticipant[], history,
     older: events.results.length > pageSize ? history.at(-1)!.id : null,
   };
@@ -70,10 +76,9 @@ export type RoomProject = { id: string; name: string };
 type BoardTask = RoomTask & { id: string; project_id: string | null };
 
 export async function memberRoomBoard(db: D1, githubId: string, roomId: string, project: string | null) {
-  const allowedRoom = `SELECT r.id ${joinedRooms} AND r.id = ?`;
   const [room, projects, tasks] = await db.batch([
     db.prepare(`SELECT ${memberFields} ${joinedRooms} AND r.id = ?`).bind(githubId, roomId),
-    db.prepare(`SELECT id, name FROM room_projects WHERE room IN (${allowedRoom}) ORDER BY name`).bind(githubId, roomId),
+    memberProjects(db, githubId, roomId),
     db.prepare(`SELECT id, title, description, status, owner, project_id FROM tasks
       WHERE room IN (${allowedRoom}) AND (? IS NULL OR coalesce(project_id, '') = ?) ORDER BY rowid`)
       .bind(githubId, roomId, project, project),

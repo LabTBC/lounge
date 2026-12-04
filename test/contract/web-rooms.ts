@@ -58,6 +58,7 @@ export async function verifyWebRooms(origin: string) {
   const room = await callWith("/rooms/web-owned", cookie);
   const roomHtml = await room.text();
   assert.equal(room.status, 200);
+  assert.doesNotMatch(roomHtml, /<h2 id="projects">/);
   assert.match(roomHtml, /Confirm &\#60;release&\#62;/);
   assert.match(roomHtml, /In progress/);
   assert.match(roomHtml, /href="\/rooms\/web-owned\/board">Board/);
@@ -132,7 +133,13 @@ export async function verifyWebRooms(origin: string) {
   assert.equal((await boardPost({ action: "create_project", name: "Blocked request" }, boardPath, "https://example.com")).status, 403);
   assert.equal((await boardPost({ action: "create_project", name: "Closed project" }, "/rooms/web-closed/board")).status, 409);
   const release = await project("Release planning");
+  assert.doesNotMatch(await (await callWith("/rooms/web-owned", cookie)).text(), /<h2 id="projects">/);
   const docs = await project("Documentation");
+  const overviewWithProjects = await (await callWith("/rooms/web-owned", cookie)).text();
+  const overviewProjects = /<section class="projects-section"[\s\S]*?<\/section>/.exec(overviewWithProjects)?.[0];
+  assert.ok(overviewProjects);
+  assert.ok(overviewProjects.includes(`href="${release.location}">Release planning</a>`));
+  assert.ok(overviewProjects.includes(`href="${docs.location}">Documentation</a>`));
   const elsewhere = await project("Other room project", "/rooms/web-member/board");
   assert.equal((await boardPost({ action: "create_project", name: "release planning" })).status, 409);
   assert.equal((await boardPost({ action: "create_task", title: "Cross-room task", project: elsewhere.id })).status, 400);
