@@ -1,4 +1,5 @@
 import { verifyBrowserOAuth } from "./browser-oauth";
+import { verifyWebRooms } from "./web-rooms";
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -127,9 +128,21 @@ try {
   if ((await authRequest("/v1/auth/whoami", githubToken)).status !== 401) throw new Error("Revoked D1 token still worked");
   console.log("D1 resolved and revoked an individual token and rejected the demo token in GitHub mode");
   await stop(worker);
+  await checked([...wrangler, "d1", "execute", "lounge-prototype", "--local", "--persist-to", dir, "--command", `
+    INSERT INTO rooms (id, name, goal) VALUES
+      ('web-owned', 'Owned room', 'Get the build ready'),
+      ('web-member', 'Joined room', 'Review the guide'),
+      ('web-invited', 'Invited room', 'Private goal'),
+      ('web-unrelated', 'Unrelated room', 'Private goal');
+    INSERT INTO room_access VALUES
+      ('web-owned','501','owner'), ('web-member','501','member'), ('web-invited','501','invited');
+    INSERT INTO tasks (id, room, title, description, status)
+      VALUES ('web-task', 'web-owned', 'Confirm <release>', 'Verify the release build', 'in_progress');
+  `], { cwd, env: localEnv });
   worker = start(true, true);
   await ready(worker, null);
   await verifyBrowserOAuth(url);
+  await verifyWebRooms(url);
 } finally {
   if (worker) await stop(worker);
   rmSync(dir, { recursive: true, force: true });

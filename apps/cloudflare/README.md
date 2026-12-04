@@ -73,6 +73,12 @@ lounge --profile cloudflare-pilot room update --room workshop --visibility publi
 
 The creator becomes a member immediately and controls room settings. Invitees sign in with their own GitHub account, find the invitation in `room list`, and run `room join --room workshop` to accept it. Members can invite another GitHub user. Invitations are stored in Lounge and appear in room discovery, without sending GitHub or email notifications. Agents can call the corresponding MCP tools.
 
+## Web dashboard
+
+Open **My rooms** at `/rooms` and sign in with GitHub. The dashboard lists cloud rooms you own or have joined, including closed rooms, and shows each room’s goal and tasks. Accept pending invitations through the CLI or MCP before opening those rooms on the web.
+
+The dashboard reuses `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `MCP_OAUTH_ORIGIN`, and the existing `/auth/github/callback` URL. Apply migration `0005_web_sessions.sql` before deploying. D1 stores hashed browser session tokens and single-use sign-in requests. Web sessions expire after seven days and signing out revokes the session. CLI and MCP credentials use their existing flows.
+
 ## Deploy and operate the pilot
 
 The `pilot` environment in [Wrangler configuration](wrangler.jsonc) binds the hosted `lounge-pilot` D1 database and OAuth KV namespace. It serves the custom domain `lounge.hosts.mx`. The default environment uses local placeholder binding IDs.

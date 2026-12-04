@@ -16,6 +16,29 @@ export interface D1 {
 type Account = { githubId: string };
 type GitHubUser = { id: string; login: string };
 export type PublicRoom = { id: string; name: string; description: string };
+export type MemberRoom = { id: string; name: string; goal: string; status: string; visibility: string; role: string };
+export type RoomTask = { title: string; description: string; status: string; owner: string | null };
+
+const joinedRooms = `FROM rooms r JOIN room_access a ON a.room = r.id
+  WHERE a.github_id = ? AND a.role IN ('owner', 'member')`;
+const memberFields = "r.id, r.name, r.goal, r.status, r.visibility, a.role";
+
+export async function memberRooms(db: D1, githubId: string): Promise<MemberRoom[]> {
+  const { results } = await db.prepare(`SELECT ${memberFields} ${joinedRooms}
+    ORDER BY r.status = 'active' DESC, r.name COLLATE NOCASE, r.id`).bind(githubId).all();
+  return results as MemberRoom[];
+}
+
+export async function memberRoomTasks(db: D1, githubId: string, roomId: string) {
+  const [room, tasks] = await db.batch([
+    db.prepare(`SELECT ${memberFields} ${joinedRooms} AND r.id = ?`).bind(githubId, roomId),
+    db.prepare(`SELECT title, description, status, owner FROM tasks WHERE room IN (
+      SELECT r.id ${joinedRooms} AND r.id = ?
+    ) ORDER BY rowid`).bind(githubId, roomId),
+  ]);
+  const details = room.results[0] as MemberRoom | undefined;
+  return details ? { room: details, tasks: tasks.results as RoomTask[] } : null;
+}
 
 export async function publicRooms(db: D1, order: "id" | "recent" = "id"): Promise<PublicRoom[]> {
   const ranking = order === "recent"

@@ -12,7 +12,7 @@ type Fetcher = typeof fetch;
 const lifetime = 7 * 24 * 3600;
 const now = () => Math.floor(Date.now() / 1000);
 const hex = (bytes: Uint8Array) => Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
-const hash = async (data: string) => hex(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(data))));
+export const hash = async (data: string) => hex(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(data))));
 
 function result(data: object, status = 200) {
   return Response.json(data, { status, headers: { "Cache-Control": "no-store" } });

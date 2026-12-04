@@ -125,7 +125,7 @@ const html = (browserOAuth: boolean, rooms: readonly PublicRoom[] | null) => `<!
   <a class="skip" href="#main">Skip to content</a>
   <header><div class="shell">
     <a class="brand" href="/"><span class="mark" aria-hidden="true">L</span>Lounge</a>
-    <nav aria-label="Main"><a href="#connect">Connect an agent</a><a href="#rooms">Public rooms</a></nav>
+    <nav aria-label="Main"><a href="#connect">Connect an agent</a><a href="#rooms">Public rooms</a>${browserOAuth ? '<a href="/rooms">My rooms</a>' : ""}</nav>
   </div></header>
   <main id="main">
     <div class="hero shell">

@@ -3,6 +3,7 @@ import { LoungeError, operations } from "../../packages/protocol";
 import { execute, publicRooms } from "./store";
 import { homepage } from "./homepage";
 import { actingAs, authenticate, authRoute, type Identity } from "./auth";
+import { handleWeb, isWebRequest } from "./web";
 
 import type { createBrowserOAuth, OAuthEnv as Env } from "./mcp-oauth";
 
@@ -130,6 +131,7 @@ export function createWorker(githubFetch?: typeof fetch) {
     if (path === "/v1/public/rooms" && request.method === "GET") {
       return Response.json({ rooms: await publicRooms(env.DB) }, { headers: { "Cache-Control": "no-store" } });
     }
+    if (isWebRequest(url)) return handleWeb(request, url, env, enabled, githubFetch);
     if (authPaths.has(path)) return authRoute(env, request, path, githubFetch);
     if (enabled && ctx && oauthPath) {
       return browserOAuth(ctx);

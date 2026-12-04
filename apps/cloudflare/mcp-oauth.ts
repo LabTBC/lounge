@@ -3,6 +3,7 @@ import {
   authorizationErrorRedirect, insufficientScope, type ConsentDescription,
 } from "@cloudflare/workers-oauth-provider";
 import type { AuthEnv, Identity } from "./auth";
+import { githubCallbackPath, githubIdentity, githubAuthorizeUrl, GitHubSignInError } from "./github-browser";
 
 export interface OAuthEnv extends AuthEnv {
   MCP_OAUTH_ORIGIN?: string;
@@ -11,17 +12,7 @@ export interface OAuthEnv extends AuthEnv {
 }
 
 const access = "mcp:access";
-const callbackPath = "/auth/github/callback";
 const encode = (value: string) => value.replace(/[&<>"']/g, char => `&#${char.charCodeAt(0)};`);
-const publicFetch: typeof fetch = (input, init) => globalThis.fetch(input, init);
-const githubErrors = new Set(["incorrect_client_credentials", "redirect_uri_mismatch", "bad_verification_code", "invalid_grant", "invalid_request"]);
-
-class GitHubSignInError extends Error {
-  constructor(readonly reason: string, readonly status: number) {
-    super("GitHub sign-in failed");
-  }
-}
-
 function render(title: string, content: string, headers = new Headers(), status = 200, scriptNonce?: string) {
   headers.set("Content-Type", "text/html; charset=utf-8");
   headers.set("Cache-Control", "no-store");
@@ -65,43 +56,12 @@ function redirect(location: string, headers = new Headers()) {
   return new Response(null, { status: 302, headers });
 }
 
-async function pkceChallenge(verifier: string) {
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
-  return btoa(String.fromCharCode(...digest)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
-}
-
-async function githubIdentity(fetcher: typeof fetch, env: OAuthEnv, redirect_uri: string, code: string, code_verifier: string): Promise<Identity> {
-  const response = await fetcher("https://github.com/login/oauth/access_token", {
-    method: "POST", headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded", "User-Agent": "Lounge" },
-    body: new URLSearchParams({
-      client_id: env.GITHUB_CLIENT_ID!, client_secret: env.GITHUB_CLIENT_SECRET!, redirect_uri, code, code_verifier,
-    }),
-    signal: AbortSignal.timeout(8000), redirect: "manual",
-  });
-  const tokenResult = await response.json().catch(() => null);
-  const reported = tokenResult?.error;
-  if (!response.ok || typeof tokenResult?.access_token !== "string" || !tokenResult.access_token) {
-    const reason = typeof reported === "string" && githubErrors.has(reported) ? reported : "github_exchange_failed";
-    throw new GitHubSignInError(reason, response.status);
-  }
-  const { access_token } = tokenResult;
-  const profile = await fetcher("https://api.github.com/user", {
-    headers: { Authorization: `Bearer ${access_token}`, Accept: "application/vnd.github+json", "User-Agent": "Lounge" },
-    signal: AbortSignal.timeout(8000), redirect: "manual",
-  });
-  if (!profile.ok) throw new GitHubSignInError("github_profile_failed", profile.status);
-  const user = await profile.json();
-  if (!Number.isSafeInteger(user.id) || typeof user.login !== "string") throw new GitHubSignInError("github_profile_invalid", profile.status);
-  const githubId = String(user.id);
-  return { githubId, login: user.login, actor: `github:${githubId}:mcp-${crypto.randomUUID().slice(0, 12)}` };
-}
-
 export function createBrowserOAuth(
   origin: string, handleMcp: (request: Request, env: OAuthEnv, identity: Identity) => Promise<Response>,
-  fetcher = publicFetch,
+  fetcher: typeof fetch = (input, init) => globalThis.fetch(input, init),
 ) {
   const resource = `${origin}/mcp`;
-  const callback = origin + callbackPath;
+  const callback = origin + githubCallbackPath;
   const issuer = new OAuthAuthorizationServer<OAuthEnv>({
     issuer: origin, resources: [resource], clientRegistrationEndpoint: "/oauth/register",
     clientIdMetadataDocumentEnabled: true, scopesSupported: [access], accessTokenTTL: 3600,
@@ -121,7 +81,7 @@ export function createBrowserOAuth(
     if (url.pathname === "/mcp" || url.pathname.startsWith("/.well-known/oauth-protected-resource")) {
       return mcp.fetch(request, env, ctx);
     }
-    if (url.pathname !== "/authorize" && url.pathname !== callbackPath) return issuer.fetch(request, env, ctx);
+    if (url.pathname !== "/authorize" && url.pathname !== githubCallbackPath) return issuer.fetch(request, env, ctx);
 
     const oauth = issuer.getOAuthApi(env);
     let step = "request";
@@ -142,14 +102,10 @@ export function createBrowserOAuth(
         const approved = await oauth.approveConsent(request, handle);
         const verifier = crypto.randomUUID() + crypto.randomUUID();
         const upstream = await oauth.beginUpstream(approved.request, { data: { verifier }, headers: approved.headers });
-        const github = new URL("https://github.com/login/oauth/authorize");
-        github.search = new URLSearchParams({
-          client_id: env.GITHUB_CLIENT_ID!, redirect_uri: callback, state: upstream.state,
-          code_challenge: await pkceChallenge(verifier), code_challenge_method: "S256",
-        }).toString();
-        return continueInBrowser(github.href, "Continue to GitHub", "Open GitHub", upstream.headers);
+        const github = await githubAuthorizeUrl(env, callback, upstream.state, verifier);
+        return continueInBrowser(github, "Continue to GitHub", "Open GitHub", upstream.headers);
       }
-      if (url.pathname === callbackPath && request.method === "GET") {
+      if (url.pathname === githubCallbackPath && request.method === "GET") {
         step = "browser_session";
         const upstream = await oauth.finishUpstream<{ verifier: string }>(request);
         const code = url.searchParams.get("code");
@@ -157,7 +113,8 @@ export function createBrowserOAuth(
           return redirect(authorizationErrorRedirect(upstream.request, "access_denied"), upstream.headers);
         }
         step = "github_identity";
-        const identity = await githubIdentity(fetcher, env, callback, code, upstream.data.verifier);
+        const user = await githubIdentity(fetcher, env, callback, code, upstream.data.verifier);
+        const identity: Identity = { ...user, actor: `github:${user.githubId}:mcp-${crypto.randomUUID().slice(0, 12)}` };
         step = "client_grant";
         const granted = await oauth.completeAuthorization({
           request: upstream.request, userId: identity.githubId, scope: [access], metadata: {},

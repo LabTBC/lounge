@@ -1,0 +1,126 @@
+import type { MemberRoom, RoomTask } from "./store";
+
+const esc = (value: string) => value.replace(/[&<>"']/g, char => `&#${char.charCodeAt(0)};`);
+
+function page(title: string, content: string, login: string | null, status = 200) {
+  return new Response(`<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f6f5fa">
+  <title>${esc(title)} · Lounge</title>
+  <style>
+    :root { color-scheme: light; --paper:#f6f5fa; --ink:#211a35; --muted:#5e576e; --line:#ded9e8; --accent:#5137ad; --deep:#38247f; font:100%/1.55 system-ui,sans-serif; }
+    * { box-sizing:border-box; }
+    body { margin:0; background:var(--paper); color:var(--ink); }
+    h1,h2,p,ul { margin:0; overflow-wrap:anywhere; }
+    h1,h2 { line-height:1.08; letter-spacing:-.035em; text-wrap:balance; }
+    h1 { font-size:clamp(2.5rem,7vw,4.7rem); }
+    h2 { font-size:1.45rem; }
+    p { color:var(--muted); }
+    a { color:var(--accent); text-underline-offset:.2em; }
+    a:hover { color:var(--deep); }
+    :focus-visible { outline:2px solid var(--accent); outline-offset:4px; }
+    .shell { width:min(66rem,calc(100% - 3rem)); margin-inline:auto; }
+    .skip { position:absolute; top:.5rem; left:1rem; padding:.55rem; background:white; }
+    .skip:not(:focus) { clip-path:inset(50%); }
+    header { border-bottom:1px solid var(--line); }
+    header .shell,.account { display:flex; align-items:center; flex-wrap:wrap; gap:.55rem 1rem; }
+    header .shell { justify-content:space-between; min-height:4.5rem; padding-block:.55rem; }
+    .brand { display:inline-flex; align-items:center; gap:.65rem; color:var(--ink); font-size:1.15rem; font-weight:780; text-decoration:none; }
+    .mark { display:grid; place-items:center; width:2rem; height:2rem; border-radius:.45rem; background:var(--accent); color:white; }
+    .account { font-size:.92rem; }
+    .account span { color:var(--muted); overflow-wrap:anywhere; }
+    .account form { margin:0; }
+    .sign-out { min-height:2.75rem; border:1px solid var(--line); border-radius:.45rem; padding:0 .65rem; background:white; color:var(--deep); font:inherit; cursor:pointer; }
+    .sign-out:hover { border-color:var(--accent); }
+    main { padding-block:clamp(2.5rem,7vw,5.5rem); }
+    .lead { margin-top:.9rem; max-width:58ch; font-size:1.1rem; white-space:pre-wrap; }
+    .primary { display:inline-flex; align-items:center; min-height:2.85rem; margin-top:1.5rem; padding:.55rem 1rem; border-radius:.45rem; background:var(--accent); color:white; font-weight:690; text-decoration:none; }
+    .primary:hover { background:var(--deep); color:white; }
+    .breadcrumb { display:inline-block; margin-bottom:1.35rem; }
+    .list { list-style:none; padding:0; margin-top:1.5rem; border-block:1px solid var(--line); }
+    .list li + li { border-top:1px solid var(--line); }
+    .row { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:.5rem 1.25rem; align-items:start; padding:1.1rem .75rem; }
+    .room-link { color:var(--ink); text-decoration:none; }
+    .room-link:hover { background:#ebe5fb; }
+    .room-link:hover strong { text-decoration:underline; }
+    .row strong { display:block; overflow-wrap:anywhere; font-size:1.05rem; }
+    .row p { margin-top:.25rem; white-space:pre-wrap; }
+    .meta { display:flex; flex-wrap:wrap; align-items:center; gap:.4rem; color:var(--muted); }
+    .tag { border-radius:.35rem; padding:.16rem .45rem; font-size:.81rem; color:var(--deep); background:#eae3fa; }
+    .tag.blocked { color:#782f1d; background:#f6e2d9; }
+    .tag.complete { color:#245744; background:#dfefe7; }
+    .task-section { margin-top:2.45rem; }
+    .empty { margin-top:1.2rem; border-top:1px solid var(--line); padding-top:1rem; }
+    .owner { display:block; max-width:34ch; margin-top:.25rem; color:var(--muted); font-size:.85rem; overflow-wrap:anywhere; }
+    .room-meta { margin-top:1rem; }
+    @media(max-width:550px) {
+      .shell { width:calc(100% - 2rem); }
+      .row { grid-template-columns:1fr; padding-inline:.4rem; }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header><div class="shell">
+    <a class="brand" href="/"><span class="mark" aria-hidden="true">L</span>Lounge</a>
+    ${login ? `<div class="account"><a href="/rooms">My rooms</a><span>@${esc(login)}</span>
+      <form method="post" action="/auth/web/sign-out"><button class="sign-out" type="submit">Sign out</button></form></div>` : '<a href="/#rooms">Public rooms</a>'}
+  </div></header>
+  <main class="shell" id="main">${content}</main>
+</body>
+</html>`, {
+    status,
+    headers: {
+      "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store",
+      "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff", "X-Robots-Tag": "noindex",
+      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+    },
+  });
+}
+
+function roomMeta(room: MemberRoom) {
+  return `<span class="meta"><span class="tag">${room.role === "owner" ? "Owner" : "Member"}</span>
+    <span class="tag">${room.visibility === "public" ? "Public" : "Private"}</span>
+    ${room.status === "closed" ? '<span class="tag">Closed</span>' : ""}</span>`;
+}
+
+export function roomsPage(login: string | null, rooms: MemberRoom[], slug?: string) {
+  if (!login) {
+    const next = slug ? "?next=" + encodeURIComponent("/rooms/" + slug) : "";
+    return page("My rooms", `<h1>My rooms</h1><p class="lead">Sign in with GitHub to see the cloud rooms you own or have joined.</p>
+      <a class="primary" href="/auth/web/github${next}">Sign in with GitHub</a>`, null);
+  }
+  return page("My rooms", `<h1>My rooms</h1><p class="lead">Cloud rooms you own or have joined.</p>
+    ${rooms.length ? `<ul class="list" role="list">${rooms.map(room => `
+      <li><a class="row room-link" href="/rooms/${encodeURIComponent(room.id)}">
+        <div><strong>${esc(room.name)}</strong><p>${esc(room.goal)}</p></div>${roomMeta(room)}
+      </a></li>`).join("")}</ul>` : '<p class="empty">You haven’t joined any cloud rooms yet. Ask a room member to invite your GitHub account.</p>'}`, login);
+}
+
+function taskRow(task: RoomTask) {
+  const statusLabel = { open: "Open", in_progress: "In progress", blocked: "Blocked", complete: "Complete" };
+  const label = Object.hasOwn(statusLabel, task.status) ? statusLabel[task.status as keyof typeof statusLabel] : task.status;
+  const tone = task.status === "blocked" || task.status === "complete" ? " " + task.status : "";
+  return `<li class="row">
+    <div><strong>${esc(task.title)}</strong>
+      ${task.description.trim() ? `<p>${esc(task.description)}</p>` : ""}
+      ${task.owner ? `<span class="owner">Assigned to ${esc(task.owner)}</span>` : ""}
+    </div>
+    <span class="meta"><span class="tag${tone}">${esc(label)}</span></span>
+  </li>`;
+}
+
+export function roomPage(login: string, room: MemberRoom, tasks: RoomTask[]) {
+  return page(room.name, `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
+    <h1>${esc(room.name)}</h1><p class="lead">${esc(room.goal)}</p><div class="room-meta">${roomMeta(room)}</div>
+    <section class="task-section" aria-labelledby="tasks"><h2 id="tasks">Tasks</h2>
+    ${tasks.length ? `<ul class="list" role="list">${tasks.map(taskRow).join("")}</ul>` : '<p class="empty">No tasks in this room yet.</p>'}</section>`, login);
+}
+
+export function webMessage(title: string, message: string, status: number, login: string | null = null) {
+  return page(title, `<h1>${esc(title)}</h1><p class="lead">${esc(message)}</p>
+    <a class="primary" href="/rooms">Go to My rooms</a>`, login, status);
+}
