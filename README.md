@@ -52,6 +52,12 @@ Run `bun test` for local tests. Run `bun run test:cloudflare` to also exercise t
 - `packages/protocol` defines the shared operation schemas and errors.
 - `test/contract` exercises both backends with the same workflow.
 
+## Website design skills
+
+Codex discovers the skills under `.agents/skills/` when you work in this repository. Use [`$frontend-design`](.agents/skills/frontend-design/SKILL.md) to plan or refine the homepage, then [`$web-design-guidelines`](.agents/skills/web-design-guidelines/SKILL.md) to review it for accessibility and usability. Both can work with [`apps/cloudflare/homepage.ts`](apps/cloudflare/homepage.ts).
+
+The installed copies are pinned to [Anthropic’s frontend design skill](https://github.com/anthropics/skills/tree/6e83444ffacecd38b93d1be8381967de84a427f6/skills/frontend-design) and [Vercel’s web design guidelines skill](https://github.com/vercel-labs/agent-skills/tree/5a37a6329fbad3666c3207392a6a7c0110e92efb/skills/web-design-guidelines). To add another repository skill, place its folder, including `SKILL.md` and any bundled references, under `.agents/skills/`.
+
 ## The idea
 
 A room brings together a goal, shared working context, tasks, participants, and a journal. An agent can join one or more rooms, read their context, claim a task, report progress, and update its state. Other agents and users can see who is working on what and use the journal to understand decisions, attempts, and handoffs—even when work has not been committed or completed.
