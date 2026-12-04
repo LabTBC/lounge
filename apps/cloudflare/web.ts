@@ -2,8 +2,8 @@ import { LoungeError } from "../../packages/protocol";
 import { hash } from "./auth";
 import { githubAuthorizeUrl, githubCallbackPath, githubIdentity } from "./github-browser";
 import type { OAuthEnv } from "./mcp-oauth";
-import { execute, memberRooms, memberRoomDetail, type D1 } from "./store";
-import { createRoomPage, createRoomPath, roomPage, roomsPage, webMessage, type RoomDraft } from "./web-pages";
+import { createBoardTask, createRoomProject, execute, memberRooms, memberRoomBoard, memberRoomDetail, moveBoardTask, type D1 } from "./store";
+import { createRoomPage, createRoomPath, roomBoardPage, roomBoardUrl, roomPage, roomsPage, webMessage, type RoomDraft } from "./web-pages";
 
 const sessionCookie = "__Host-lounge-session";
 const loginCookie = "__Host-lounge-web-login";
@@ -11,6 +11,7 @@ const statePrefix = "lounge-web-";
 const loginLifetime = 600;
 const sessionLifetime = 7 * 86400;
 const roomPath = /^\/rooms\/([a-z0-9][a-z0-9-]{0,63})$/;
+const boardPath = /^\/rooms\/([a-z0-9][a-z0-9-]{0,63})\/board$/;
 const random = () => (crypto.randomUUID() + crypto.randomUUID()).replaceAll("-", "");
 const now = () => Math.floor(Date.now() / 1000);
 
@@ -30,13 +31,15 @@ function redirect(location: string, cookies: string[] = []) {
   return new Response(null, { status: 303, headers });
 }
 
+function formText(form: FormData, name: string) {
+  const value = form.get(name);
+  return typeof value === "string" ? value.trim() : "";
+}
+
 async function createRoom(request: Request, db: D1, githubId: string, login: string) {
   const form = await request.formData().catch(() => null);
   if (!form) return createRoomPage(login, undefined, { message: "Enter the room details and try again.", status: 400 });
-  const field = (name: keyof RoomDraft) => {
-    const value = form.get(name);
-    return typeof value === "string" ? value.trim() : "";
-  };
+  const field = (name: keyof RoomDraft) => formText(form, name);
   const draft: RoomDraft = {
     name: field("name"), room: field("room"), goal: field("goal"), context: field("context"),
     visibility: field("visibility") || "private", "public-description": field("public-description"),
@@ -60,6 +63,48 @@ async function createRoom(request: Request, db: D1, githubId: string, login: str
   return redirect("/rooms/" + encodeURIComponent(draft.room));
 }
 
+async function handleBoard(request: Request, url: URL, db: D1, room: string, githubId: string, login: string) {
+  const filter = url.searchParams.get("project");
+  const project = filter === "all" ? null : filter;
+  const board = await memberRoomBoard(db, githubId, room, project);
+  if (!board) return webMessage("Room not found", "This room may be unavailable to your GitHub account.", 404, login);
+  if (project && !board.projects.some(item => item.id === project)) {
+    return roomBoardPage(login, board, null, { message: "That project is unavailable. Choose a project from the list.", status: 404 });
+  }
+  if (request.method === "GET") return roomBoardPage(login, board, project);
+  if (board.room.status === "closed") return roomBoardPage(login, board, project, { message: "This room is closed.", status: 409 });
+
+  const form = await request.formData().catch(() => null);
+  if (!form) return roomBoardPage(login, board, project, { message: "Enter the board details and try again.", status: 400 });
+  const action = formText(form, "action");
+  const draft = { action, name: formText(form, "name"), title: formText(form, "title"),
+    description: formText(form, "description"), project: formText(form, "project") };
+  const fail = (message: string, status: number) => roomBoardPage(login, board, project, { ...draft, message, status });
+  if (action === "create_project") {
+    if (!draft.name || draft.name.length > 100) return fail("Enter a project name with 1 to 100 characters.", 400);
+    const id = await createRoomProject(db, room, githubId, login, draft.name);
+    return id ? redirect(roomBoardUrl(room, id)) : fail("The project could not be created. Try a different project name.", 409);
+  }
+  const assignedProject = board.projects.find(item => item.id === draft.project) ?? null;
+  if (draft.project && !assignedProject) return fail("Choose a project in this room.", 400);
+  if (action === "create_task") {
+    if (!draft.title) return fail("Enter a task title.", 400);
+    const created = await createBoardTask(db, room, githubId, login, draft.title, draft.description, assignedProject?.id ?? null);
+    return created ? redirect(roomBoardUrl(room, project === null ? null : draft.project))
+      : fail("The room or project changed. Refresh the board and try again.", 409);
+  }
+  if (action === "move_task") {
+    const task = formText(form, "task");
+    if (!task) return fail("Choose a task to move.", 400);
+    const alreadyAssigned = board.tasks.some(item => item.id === task && item.project_id === (assignedProject?.id ?? null));
+    if (alreadyAssigned || await moveBoardTask(db, room, githubId, login, task, assignedProject)) {
+      return redirect(roomBoardUrl(room, project));
+    }
+    return fail("The task could not be moved. Refresh the board and try again.", 409);
+  }
+  return fail("Choose a board action.", 400);
+}
+
 export function isWebRequest(url: URL) {
   return url.pathname === "/rooms" || url.pathname.startsWith("/rooms/") ||
     url.pathname === "/auth/web/github" || url.pathname === "/auth/web/sign-out" ||
@@ -73,7 +118,8 @@ export async function handleWeb(
   const path = url.pathname;
   const signOut = path === "/auth/web/sign-out";
   const newRoom = path === createRoomPath;
-  const methods = signOut ? ["POST"] : newRoom ? ["GET", "POST"] : ["GET"];
+  const boardRoom = boardPath.exec(path)?.[1];
+  const methods = signOut ? ["POST"] : newRoom || boardRoom ? ["GET", "POST"] : ["GET"];
   if (!methods.includes(request.method)) return new Response(null, { status: 405, headers: { Allow: methods.join(", ") } });
   if (!enabled) return webMessage("Web sign-in is unavailable", "Try again later or return to the Lounge homepage.", 503);
   if (request.method === "POST" && request.headers.get("Origin") !== url.origin) {
@@ -87,7 +133,7 @@ export async function handleWeb(
   try {
     if (path === "/auth/web/github") {
       const next = url.searchParams.get("next") ?? "";
-      const returnPath = roomPath.test(next) || next === createRoomPath ? next : "/rooms";
+      const returnPath = roomPath.test(next) || boardPath.test(next) || next === createRoomPath ? next : "/rooms";
       const verifier = random();
       const state = statePrefix + random();
       await db.batch([
@@ -128,16 +174,17 @@ export async function handleWeb(
     }
 
     const slug = roomPath.exec(path)?.[1];
-    if (!slug && !newRoom && path !== "/rooms") return webMessage("Room not found", "Check the room address and try again.", 404);
+    if (!slug && !boardRoom && !newRoom && path !== "/rooms") return webMessage("Room not found", "Check the room address and try again.", 404);
     const user = sessionHash && await db.prepare(
       "SELECT github_id, github_login FROM web_sessions WHERE token_hash = ? AND expires_at > ?",
     ).bind(sessionHash, now()).first();
-    if (!user) return newRoom && request.method === "POST"
-      ? webMessage("Sign in to create a room", "Your session may have expired. Go to My rooms and sign in again.", 401)
-      : roomsPage(null, [], slug || newRoom ? path : undefined);
+    if (!user) return request.method === "POST"
+      ? webMessage("Sign in to continue", "Your session may have expired. Go to My rooms and sign in again.", 401)
+      : roomsPage(null, [], slug || boardRoom || newRoom ? path : undefined);
     const login = String(user.github_login);
     const githubId = String(user.github_id);
     if (newRoom) return request.method === "POST" ? await createRoom(request, db, githubId, login) : createRoomPage(login);
+    if (boardRoom) return await handleBoard(request, url, db, boardRoom, githubId, login);
     if (!slug) return roomsPage(login, await memberRooms(db, githubId));
     const cursor = Number(url.searchParams.get("before"));
     const before = Number.isSafeInteger(cursor) && cursor > 0 ? cursor : null;

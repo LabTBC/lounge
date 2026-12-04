@@ -8,7 +8,7 @@ function fixtures() {
   const db = new Database(":memory:");
   db.exec("PRAGMA foreign_keys = ON");
   for (const migration of ["0001_demo.sql", "0002_workflow.sql", "0003_auth.sql", "0004_room_access.sql",
-    "0005_web_sessions.sql", "0006_room_activity_attribution.sql"]) {
+    "0005_web_sessions.sql", "0006_room_activity_attribution.sql", "0007_room_projects.sql"]) {
     db.exec(readFileSync(join("apps/cloudflare/migrations", migration), "utf8"));
   }
   function prepare(sql: string) {

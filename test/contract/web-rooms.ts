@@ -15,6 +15,8 @@ export async function verifyWebRooms(origin: string) {
   assert.equal(locked.headers.get("Cache-Control"), "no-store");
   const newRoomPath = "/rooms/new/";
   assert.match(await (await call(newRoomPath)).text(), /next=%2Frooms%2Fnew%2F/);
+  const boardPath = "/rooms/web-owned/board";
+  assert.match(await (await call(boardPath)).text(), /next=%2Frooms%2Fweb-owned%2Fboard/);
 
   const authorize = await call("/auth/web/github?next=%2Frooms%2Fweb-owned");
   assert.equal(authorize.status, 303);
@@ -58,6 +60,7 @@ export async function verifyWebRooms(origin: string) {
   assert.equal(room.status, 200);
   assert.match(roomHtml, /Confirm &\#60;release&\#62;/);
   assert.match(roomHtml, /In progress/);
+  assert.match(roomHtml, /href="\/rooms\/web-owned\/board">Board/);
   assert.match(roomHtml, /@teammate/);
   assert.doesNotMatch(roomHtml, /pending-invitee/);
   assert.match(roomHtml, /Agent and CLI participants \(1\)/);
@@ -106,6 +109,49 @@ export async function verifyWebRooms(origin: string) {
   assert.ok(directory.some((room: { id: string; description: string }) => room.id === "web-created-public" && room.description === "Public summary"));
   assert.doesNotMatch(JSON.stringify(directory), /web-created-private|Member-only instructions|Plan the release/);
 
+  const boardPost = (details: Record<string, string>, path = boardPath, source = origin) => call(path, {
+    method: "POST", headers: { Origin: source, Cookie: cookie }, body: new URLSearchParams(details),
+  });
+  const loadBoard = async (path: string) => {
+    const response = await callWith(path, cookie);
+    assert.equal(response.status, 200);
+    return response.text();
+  };
+  const project = async (name: string, path = boardPath) => {
+    const response = await boardPost({ action: "create_project", name }, path);
+    assert.equal(response.status, 303);
+    const location = response.headers.get("Location");
+    assert.ok(location);
+    const id = new URL(location, origin).searchParams.get("project");
+    assert.ok(id);
+    return { id, location };
+  };
+  assert.match(await loadBoard(boardPath), /Unassigned[\s\S]*Confirm &\#60;release&\#62;/);
+  assert.equal((await callWith("/rooms/web-invited/board", cookie)).status, 404);
+  assert.equal((await callWith("/rooms/demo/board", cookie)).status, 404);
+  assert.equal((await boardPost({ action: "create_project", name: "Blocked request" }, boardPath, "https://example.com")).status, 403);
+  assert.equal((await boardPost({ action: "create_project", name: "Closed project" }, "/rooms/web-closed/board")).status, 409);
+  const release = await project("Release planning");
+  const docs = await project("Documentation");
+  const elsewhere = await project("Other room project", "/rooms/web-member/board");
+  assert.equal((await boardPost({ action: "create_project", name: "release planning" })).status, 409);
+  assert.equal((await boardPost({ action: "create_task", title: "Cross-room task", project: elsewhere.id })).status, 400);
+  assert.equal((await boardPost({ action: "create_task", title: "Prepare release", project: release.id })).status, 303);
+  assert.equal((await boardPost({ action: "create_task", title: "Write docs", project: docs.id })).status, 303);
+  const allBoard = await loadBoard(boardPath);
+  assert.match(allBoard, /Prepare release/);
+  assert.match(allBoard, /Write docs/);
+  assert.doesNotMatch(allBoard, /Cross-room task|Other room project/);
+  const releaseBoard = await loadBoard(release.location);
+  assert.match(releaseBoard, /Prepare release/);
+  assert.doesNotMatch(releaseBoard, /Write docs|Confirm &\#60;release&\#62;/);
+  assert.equal((await boardPost({ action: "move_task", task: "web-task", project: release.id })).status, 303);
+  assert.match(await loadBoard(release.location), /id="column-in_progress"[\s\S]*Confirm &\#60;release&\#62;/);
+  assert.doesNotMatch(await loadBoard(boardPath + "?project="), /Confirm &\#60;release&\#62;/);
+  const updatedOverview = await (await callWith("/rooms/web-owned", cookie)).text();
+  assert.match(updatedOverview, /Project created[\s\S]*source-web/);
+  assert.match(updatedOverview, /Task project changed[\s\S]*Moved to Release planning/);
+
   const mcp = await call("/mcp", {
     method: "POST", headers: { Cookie: cookie, "Content-Type": "application/json" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
@@ -116,5 +162,5 @@ export async function verifyWebRooms(origin: string) {
   const signedOut = await call("/auth/web/sign-out", { method: "POST", headers: { Cookie: cookie, Origin: origin } });
   assert.equal(signedOut.status, 303);
   assert.match(await (await callWith("/rooms", cookie)).text(), /Sign in with GitHub/);
-  console.log("Web rooms passed: GitHub sign-in, membership, task rendering, private and public creation, and sign-out.");
+  console.log("Web rooms passed: sign-in, membership, room creation, board projects and tasks, and sign-out.");
 }

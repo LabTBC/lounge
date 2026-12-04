@@ -1,4 +1,4 @@
-import type { MemberRoom, MemberRoomDetail, RoomTask } from "./store";
+import type { MemberRoom, MemberRoomBoard, MemberRoomDetail, RoomProject, RoomTask } from "./store";
 
 const esc = (value: string) => value.replace(/[&<>"']/g, char => `&#${char.charCodeAt(0)};`);
 export const createRoomPath = "/rooms/new/";
@@ -118,10 +118,42 @@ function page(title: string, content: string, login: string | null, status = 200
     .empty { margin-top:1.2rem; border-top:1px solid var(--line); padding-top:1rem; }
     .owner { display:block; max-width:34ch; margin-top:.25rem; color:var(--muted); font-size:.85rem; overflow-wrap:anywhere; }
     .room-meta { margin-top:1rem; }
+    .room-tabs { display:flex; gap:1.2rem; margin-top:1.4rem; border-bottom:1px solid var(--line); }
+    .room-tabs a { display:inline-flex; align-items:center; min-height:2.75rem; padding-inline:.25rem; text-decoration:none; font-weight:650; }
+    .room-tabs a[aria-current] { border-bottom:3px solid var(--accent); color:var(--ink); }
+    .room-tabs a:hover { text-decoration:underline; }
+    .board-tools { display:flex; align-items:start; flex-wrap:wrap; gap:1rem; margin-block:1.2rem; }
+    .board-filter { display:flex; flex-wrap:wrap; gap:.4rem .6rem; align-items:center; }
+    .board-filter label { font-weight:650; }
+    .board-tools select,.board-form select,.board-move select { max-width:100%; min-height:2.75rem; padding:.4rem .6rem; border:1px solid #9a90ac; border-radius:.4rem; background:white; color:var(--ink); font:inherit; }
+    .board-actions { display:flex; flex-wrap:wrap; align-items:start; gap:.6rem; margin-inline-start:auto; }
+    .board-actions details { max-width:100%; }
+    .board-actions summary { padding:.55rem .8rem; border:1px solid var(--accent); border-radius:.45rem; color:var(--deep); font-weight:700; cursor:pointer; }
+    .board-actions summary:hover,.board-move summary:hover { text-decoration:underline; }
+    .board-form { display:grid; gap:.65rem; margin-top:.65rem; min-width:min(16rem,100%); }
+    .board-form .primary { justify-self:start; margin-top:.15rem; }
+    .board-columns { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); align-items:start; gap:1rem; }
+    .board-column { min-width:0; padding:.75rem; border-radius:.6rem; background:#eeebf4; }
+    .column-title { display:flex; justify-content:space-between; align-items:baseline; gap:.5rem; padding:.55rem .25rem .65rem; }
+    .column-title h2 { font-size:1.05rem; }
+    .board-column.in_progress { background:#eae4f5; }
+    .board-column.blocked { background:#f5e8e4; }
+    .board-column.complete { background:#e5efe9; }
+    .board-cards { display:grid; gap:.65rem; padding:0; list-style:none; }
+    .board-card { min-width:0; padding:.75rem; border:1px solid var(--line); border-radius:.5rem; background:white; overflow-wrap:anywhere; }
+    .board-card p { margin-top:.38rem; font-size:.92rem; white-space:pre-wrap; }
+    .board-card .meta { margin-top:.55rem; }
+    .board-empty { padding:.65rem .25rem; font-size:.9rem; }
+    .board-move { margin-top:.55rem; font-size:.88rem; }
+    .board-move summary { color:var(--deep); cursor:pointer; }
+    .board-move form { display:grid; gap:.4rem; margin-top:.45rem; }
+    .board-move button { justify-self:start; }
+    @media(max-width:900px) { .board-columns { grid-template-columns:repeat(2,minmax(0,1fr)); } }
     @media(max-width:760px) { .room-layout { grid-template-columns:1fr; gap:0; } }
     @media(max-width:550px) {
       .shell { width:calc(100% - 2rem); }
       .row, .identity-fields { grid-template-columns:1fr; }
+      .board-columns { grid-template-columns:1fr; }
       .row { padding-inline:.4rem; }
     }
   </style>
@@ -236,6 +268,7 @@ function activityEvent(event: MemberRoomDetail["history"][number]) {
     room_joined: "Joined the room", room_left: "Left the room", room_note: "Room note",
     task_created: "Task created", task_claimed: "Task claimed", task_released: "Task released",
     task_in_progress: "Task moved to in progress", task_blocked: "Task blocked", task_complete: "Task completed", task_note: "Task note",
+    project_created: "Project created", task_project_changed: "Task project changed",
   };
   const title = Object.hasOwn(titles, event.kind) ? titles[event.kind] : event.kind.replaceAll("_", " ");
   const source = event.source === "web" ? "Web" : event.source === "mcp" ? "MCP" : event.source === "api" ? "CLI / API" : "Source unavailable";
@@ -252,11 +285,85 @@ function activityEvent(event: MemberRoomDetail["history"][number]) {
     ${event.message && !(event.kind === "task_created" && event.message === event.task_title) ? `<p class="event-note">${esc(event.message)}</p>` : ""}</li>`;
 }
 
+export function roomBoardUrl(room: string, project: string | null = null) {
+  return `/rooms/${encodeURIComponent(room)}/board${project === null ? "" : `?project=${encodeURIComponent(project)}`}`;
+}
+
+function roomTabs(room: string, view: "overview" | "board") {
+  return `<nav class="room-tabs" aria-label="Room views">
+    <a href="/rooms/${encodeURIComponent(room)}"${view === "overview" ? ' aria-current="page"' : ""}>Overview</a>
+    <a href="${roomBoardUrl(room)}"${view === "board" ? ' aria-current="page"' : ""}>Board</a>
+  </nav>`;
+}
+
+function projectOptions(projects: RoomProject[], selected: string) {
+  return `<option value=""${selected === "" ? " selected" : ""}>Unassigned</option>` + projects.map(project =>
+    `<option value="${esc(project.id)}"${project.id === selected ? " selected" : ""}>${esc(project.name)}</option>`,
+  ).join("");
+}
+
+export type BoardFeedback = {
+  message: string; status: number; action?: string; name?: string; title?: string; description?: string; project?: string;
+};
+
+export function roomBoardPage(login: string, data: MemberRoomBoard, project: string | null, feedback?: BoardFeedback) {
+  const { room, projects, tasks } = data;
+  const closed = room.status === "closed";
+  const formUrl = esc(roomBoardUrl(room.id, project));
+  const options = projectOptions(projects, project ?? "all");
+  const names = new Map(projects.map(item => [item.id, item.name]));
+  const states = [["open", "Open"], ["in_progress", "In progress"], ["blocked", "Blocked"], ["complete", "Complete"]] as const;
+  return page(`${room.name} board`, `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
+    <h1>${esc(room.name)}</h1><div class="room-meta">${roomMeta(room)}</div>${roomTabs(room.id, "board")}
+    <div class="board-tools">
+      <form class="board-filter" method="get" action="${roomBoardUrl(room.id)}">
+        <label for="project-filter">Project</label><select id="project-filter" name="project">
+          <option value="all"${project === null ? " selected" : ""}>All projects</option>${options}</select>
+        <button class="sign-out" type="submit">Filter</button>
+      </form>
+      ${closed ? '<p>This room is closed. You can browse its board.</p>' : `<div class="board-actions">
+        <details${feedback?.action === "create_project" ? " open" : ""}><summary>New project</summary>
+          <form class="board-form" method="post" action="${formUrl}">
+            <input type="hidden" name="action" value="create_project">
+            <div class="field"><label for="project-name">Project name</label><input id="project-name" name="name" maxlength="100" required value="${esc(feedback?.name ?? "")}"></div>
+            <button class="primary" type="submit">Create project</button>
+          </form></details>
+        <details${feedback?.action === "create_task" ? " open" : ""}><summary>New task</summary>
+          <form class="board-form" method="post" action="${formUrl}">
+            <input type="hidden" name="action" value="create_task">
+            <div class="field"><label for="task-title">Task title</label><input id="task-title" name="title" required value="${esc(feedback?.title ?? "")}"></div>
+            <div class="field"><label for="task-description">Description <span class="optional">Optional</span></label>
+              <textarea id="task-description" name="description" rows="2">${esc(feedback?.description ?? "")}</textarea></div>
+            <label for="task-project">Task project</label><select id="task-project" name="project">${projectOptions(projects, feedback?.project ?? project ?? "")}</select>
+            <button class="primary" type="submit">Create task</button>
+          </form></details>
+      </div>`}
+    </div>
+    ${feedback ? `<p class="form-error" role="alert">${esc(feedback.message)}</p>` : ""}
+    <div class="board-columns">${states.map(([state, label]) => {
+      const cards = tasks.filter(task => task.status === state);
+      return `<section class="board-column ${state}" aria-labelledby="column-${state}">
+        <div class="column-title"><h2 id="column-${state}">${label}</h2><span class="group-count">${cards.length}</span></div>
+        ${cards.length ? `<ul class="board-cards" role="list">${cards.map(task => `<li class="board-card">
+          <strong>${esc(task.title)}</strong>${task.description ? `<p>${esc(task.description)}</p>` : ""}
+          ${task.owner ? `<span class="owner">Assigned to ${esc(task.owner)}</span>` : ""}
+          <div class="meta"><span class="tag">${esc(names.get(task.project_id ?? "") ?? "Unassigned")}</span></div>
+          ${!closed && projects.length ? `<details class="board-move"><summary>Change project</summary>
+            <form action="${formUrl}" method="post"><input type="hidden" name="action" value="move_task">
+              <input type="hidden" name="task" value="${esc(task.id)}">
+              <label>Move ${esc(task.title)} to <select name="project">${projectOptions(projects, task.project_id ?? "")}</select></label>
+              <button class="sign-out" type="submit">Move task</button>
+            </form></details>` : ""}
+        </li>`).join("")}</ul>` : '<p class="board-empty">No tasks</p>'}
+      </section>`;
+    }).join("")}</div>`, login, feedback?.status);
+}
+
 export function roomPage(login: string, detail: MemberRoomDetail, before: number | null) {
   const { room, tasks, people, participants, history, older } = detail;
   const roomUrl = `/rooms/${encodeURIComponent(room.id)}`;
   return page(room.name, `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
-    <h1>${esc(room.name)}</h1><p class="lead">${esc(room.goal)}</p><div class="room-meta">${roomMeta(room)}</div>
+    <h1>${esc(room.name)}</h1><p class="lead">${esc(room.goal)}</p><div class="room-meta">${roomMeta(room)}</div>${roomTabs(room.id, "overview")}
     <section class="people-section" aria-labelledby="people"><h2 id="people">People</h2>
       <ul class="people-list" role="list">${people.map(person => `<li>
         <strong>${person.github_login ? `@${esc(person.github_login)}` : `GitHub user ${esc(person.github_id)}`}</strong>

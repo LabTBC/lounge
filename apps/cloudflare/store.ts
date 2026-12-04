@@ -16,6 +16,7 @@ export interface D1 {
 type Account = { githubId: string; login?: string; actor?: string };
 type GitHubUser = { id: string; login: string };
 type ActivitySource = "web" | "mcp" | "api";
+type EventAuthor = { actor: string; source: ActivitySource; login: string | null };
 export type PublicRoom = { id: string; name: string; description: string };
 export type MemberRoom = { id: string; name: string; goal: string; status: string; visibility: string; role: string };
 export type RoomTask = { title: string; description: string; status: string; owner: string | null };
@@ -65,6 +66,73 @@ export async function memberRoomDetail(db: D1, githubId: string, roomId: string,
 
 export type MemberRoomDetail = NonNullable<Awaited<ReturnType<typeof memberRoomDetail>>>;
 
+export type RoomProject = { id: string; name: string };
+type BoardTask = RoomTask & { id: string; project_id: string | null };
+
+export async function memberRoomBoard(db: D1, githubId: string, roomId: string, project: string | null) {
+  const allowedRoom = `SELECT r.id ${joinedRooms} AND r.id = ?`;
+  const [room, projects, tasks] = await db.batch([
+    db.prepare(`SELECT ${memberFields} ${joinedRooms} AND r.id = ?`).bind(githubId, roomId),
+    db.prepare(`SELECT id, name FROM room_projects WHERE room IN (${allowedRoom}) ORDER BY name`).bind(githubId, roomId),
+    db.prepare(`SELECT id, title, description, status, owner, project_id FROM tasks
+      WHERE room IN (${allowedRoom}) AND (? IS NULL OR coalesce(project_id, '') = ?) ORDER BY rowid`)
+      .bind(githubId, roomId, project, project),
+  ]);
+  const details = room.results[0] as MemberRoom | undefined;
+  return details ? { room: details, projects: projects.results as RoomProject[], tasks: tasks.results as BoardTask[] } : null;
+}
+
+export type MemberRoomBoard = NonNullable<Awaited<ReturnType<typeof memberRoomBoard>>>;
+
+function eventStatement(db: D1, room: string, author: EventAuthor, kind: string, task: string | null, note: string | null) {
+  return db.prepare(`INSERT INTO activity (room, task, actor, kind, message, source, actor_login)
+    SELECT ?, ?, ?, ?, ?, ?, ? WHERE changes() > 0 RETURNING *`)
+    .bind(room, task, author.actor, kind, note, author.source, author.login);
+}
+
+const activeRoom = "EXISTS (SELECT 1 FROM rooms WHERE id = ? AND status = 'active')";
+const accountMember = "EXISTS (SELECT 1 FROM room_access WHERE room = ? AND github_id = ? AND role IN ('owner', 'member'))";
+const actorMember = "EXISTS (SELECT 1 FROM members WHERE room = ? AND actor = ?)";
+const projectInRoom = "(? IS NULL OR EXISTS (SELECT 1 FROM room_projects WHERE id = ? AND room = ?))";
+const webAuthor = (githubId: string, login: string): EventAuthor => ({ actor: `github:${githubId}:web`, login, source: "web" });
+
+export async function createRoomProject(db: D1, room: string, githubId: string, login: string, name: string) {
+  const id = crypto.randomUUID();
+  const [created] = await db.batch([
+    db.prepare(`INSERT INTO room_projects (id, room, name) SELECT ?, ?, ? WHERE ${activeRoom} AND ${accountMember}
+      ON CONFLICT(room, name) DO NOTHING RETURNING id`).bind(id, room, name, room, room, githubId),
+    eventStatement(db, room, webAuthor(githubId, login), "project_created", null, name),
+  ]);
+  return created.results[0] ? id : null;
+}
+
+async function insertTask(db: D1, room: string, title: string, description: string, author: EventAuthor,
+  project: string | null = null, githubId?: string) {
+  const id = crypto.randomUUID();
+  const [created] = await db.batch([
+    db.prepare(`INSERT INTO tasks (id, room, title, description, project_id)
+      SELECT ?, ?, ?, ?, ? WHERE ${activeRoom} AND ${githubId ? accountMember : actorMember} AND ${projectInRoom} RETURNING *`)
+      .bind(id, room, title, description, project, room, room, githubId ?? author.actor, project, project, room),
+    eventStatement(db, room, author, "task_created", id, title),
+  ]);
+  return created.results[0];
+}
+
+export function createBoardTask(db: D1, room: string, githubId: string, login: string, title: string, description: string, project: string | null) {
+  return insertTask(db, room, title, description, webAuthor(githubId, login), project, githubId);
+}
+
+export async function moveBoardTask(db: D1, room: string, githubId: string, login: string, task: string, project: RoomProject | null) {
+  const id = project?.id ?? null;
+  const [updated] = await db.batch([
+    db.prepare(`UPDATE tasks SET project_id = ? WHERE room = ? AND id = ? AND project_id IS NOT ?
+      AND ${activeRoom} AND ${accountMember} AND ${projectInRoom} RETURNING id`)
+      .bind(id, room, task, id, room, room, githubId, id, id, room),
+    eventStatement(db, room, webAuthor(githubId, login), "task_project_changed", task, project ? `Moved to ${project.name}` : "Moved to Unassigned"),
+  ]);
+  return Boolean(updated.results[0]);
+}
+
 export async function publicRooms(db: D1, order: "id" | "recent" = "id"): Promise<PublicRoom[]> {
   const ranking = order === "recent"
     ? `ORDER BY (SELECT id FROM activity WHERE room = r.id ORDER BY id DESC LIMIT 1) DESC, r.id LIMIT 10`
@@ -90,15 +158,12 @@ export async function execute(
   const memberRow = () => sql("SELECT room, actor, name FROM members WHERE room = ? AND actor = ?", room, actor).first();
   const conflict = (message: string) => new LoungeError("conflict", message);
   const missing = (message: string) => new LoungeError("not_found", message);
-  const active = "EXISTS (SELECT 1 FROM rooms WHERE id = ? AND status = 'active')";
-  const member = "EXISTS (SELECT 1 FROM members WHERE room = ? AND actor = ?)";
+  const active = activeRoom;
+  const member = actorMember;
   const eventActor = actor ?? account?.actor ?? "demo";
   const eventLogin = account?.login ?? null;
-  const eventSql = (kind: string, id: string | null, note: string | null) => sql(
-    `INSERT INTO activity (room, task, actor, kind, message, source, actor_login)
-     SELECT ?, ?, ?, ?, ?, ?, ? WHERE changes() > 0 RETURNING *`,
-    room, id, eventActor, kind, note, source, eventLogin,
-  );
+  const author = { actor: eventActor, source, login: eventLogin };
+  const eventSql = (kind: string, id: string | null, note: string | null) => eventStatement(db, room, author, kind, id, note);
 
   if (method === "room_list") {
     if (!account) {
@@ -234,13 +299,7 @@ export async function execute(
       return entry ?? rejected("Room changed before the log could be written");
     }
     case "task_create": {
-      const id = crypto.randomUUID();
-      const [created] = await db.batch([
-        sql(`INSERT INTO tasks (id, room, title, description)
-          SELECT ?, ?, ?, ? WHERE ${active} AND ${member} RETURNING *`, id, room, title, description ?? "", room, room, actor),
-        eventSql("task_created", id, title),
-      ]);
-      return created.results[0] ?? rejected("Room changed before the task could be created");
+      return await insertTask(db, room, title, description ?? "", author) ?? rejected("Room changed before the task could be created");
     }
     case "task_claim": {
       const [updated] = await db.batch([sql(`UPDATE tasks SET owner = ?, status = 'in_progress'

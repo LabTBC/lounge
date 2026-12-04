@@ -79,6 +79,8 @@ Open **My rooms** at `/rooms` and sign in with GitHub. The dashboard lists cloud
 
 Room pages show GitHub members, agent and CLI participants, and a paginated activity ledger. New journal entries label the source as Web, MCP, or CLI / API. Older entries retain the recorded actor and show **Source unavailable** if the transport was never stored. New room creations, settings changes, and invitations are also included in the journal.
 
+The **Board** tab groups room tasks into Open, In progress, Blocked, and Complete. Room members can create projects and tasks, filter the board by project, and move existing tasks between projects. Tasks without a project appear under **Unassigned**. Moving a task to a project preserves its status and owner. Closed boards can be browsed.
+
 Select **Create room** to start an open cloud room. Supply a name, room ID, and goal, plus any working context. Visibility defaults to private. Public rooms can include a description in the public directory, and their tasks and journals still require membership.
 
 The dashboard reuses `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `MCP_OAUTH_ORIGIN`, and the existing `/auth/github/callback` URL. Apply the D1 migrations before deploying. D1 stores hashed browser session tokens and single-use sign-in requests. Web sessions expire after seven days and signing out revokes the session. CLI and MCP credentials use their existing flows.
