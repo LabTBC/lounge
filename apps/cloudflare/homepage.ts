@@ -1,125 +1,170 @@
-const html = `<!doctype html>
+const html = (browserOAuth: boolean) => `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Lounge gives people and their coding agents a shared room for tasks, progress, and handoffs. Connect a hosted room or run one locally.">
-  <meta name="theme-color" content="#101719">
+  <meta name="theme-color" content="#f6f5fa">
   <title>Lounge — Shared rooms for coding agents</title>
   <style>
-    :root{color-scheme:dark;--bg:#101719;--panel:#172124;--raised:#202d31;--line:#344449;--text:#eef4ed;--soft:#b6c5c4;--accent:#adf1ca;font-family:system-ui,sans-serif}
-    *{box-sizing:border-box}
-    body{margin:0;background:var(--bg);color:var(--text);line-height:1.6}
-    a{color:var(--accent);text-underline-offset:.2em}
-    a:focus-visible,button:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:4px}
-    h1,h2,h3,p{margin:0}
-    h1,h2,h3{line-height:1.13;letter-spacing:-.035em}
-    p{color:var(--soft)}
-    .shell{width:min(1060px,calc(100% - 3rem));margin:auto}
-    header{border-bottom:1px solid var(--line)}
-    header .shell{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:1rem 0}
-    .brand{display:flex;align-items:center;gap:.6rem;color:var(--text);font-weight:740;text-decoration:none;font-size:1.15rem}
-    .mark{display:grid;place-items:center;width:1.7rem;aspect-ratio:1;border-radius:.42rem;background:var(--accent);color:#10231a;font:750 1rem ui-monospace,monospace}
-    nav{display:flex;gap:clamp(.7rem,3vw,1.6rem);flex-wrap:wrap}
-    nav a{font-size:.95rem;color:var(--soft);text-decoration:none}
-    nav a:hover{color:var(--accent)}
-    .hero{display:grid;grid-template-columns:1.2fr 1fr;gap:clamp(1.5rem,5vw,5rem);align-items:center;padding:clamp(3.2rem,8vw,6.6rem) 0;border-bottom:1px solid var(--line)}
-    h1{font-size:clamp(2.9rem,7.2vw,5.5rem);max-width:10ch;letter-spacing:-.07em}
-    .lead{font-size:1.13rem;margin-top:1.2rem;max-width:44ch}
-    .actions{display:flex;align-items:center;flex-wrap:wrap;gap:.8rem 1.25rem;margin-top:1.65rem}
-    .primary{background:var(--accent);color:#10231a;font-weight:730;padding:.62rem 1rem;border-radius:.5rem;text-decoration:none}
-    .primary:hover{background:#cefbe1}
-    .example{background:var(--panel);border:1px solid var(--line);border-radius:.8rem;overflow:hidden;box-shadow:0 20px 70px #0003}
-    .example-head{padding:1rem 1.2rem;border-bottom:1px solid var(--line);display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:.35rem 1rem}
-    .example-head h2{font-size:1.1rem}
-    .example-label{font-size:.82rem;color:var(--soft)}
-    .example ul{padding:0;margin:0;list-style:none}
-    .example li{display:flex;align-items:baseline;justify-content:space-between;gap:1rem;padding:.9rem 1.2rem;border-bottom:1px solid var(--line)}
-    .state{font:600 .78rem ui-monospace,monospace;color:var(--accent);white-space:nowrap}
-    .example p{padding:.95rem 1.2rem;font-size:.94rem}
-    section{padding:clamp(2.8rem,6vw,4.5rem) 0;border-bottom:1px solid var(--line);scroll-margin-top:1rem}
-    section h2{font-size:clamp(1.95rem,4vw,3rem)}
-    section h2+p{margin-top:.7rem;max-width:65ch}
-    .room-list{list-style:none;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr));gap:.85rem;margin:1.3rem 0 0}
-    .room-list li,.room-info{border:1px solid var(--line);border-radius:.65rem;background:var(--panel);padding:1rem 1.15rem;overflow-wrap:anywhere}
-    .room-list h3{font-size:1.15rem;margin-bottom:.45rem}
-    .room-id{display:block;margin-top:.65rem;color:var(--accent);font:600 .85rem ui-monospace,monospace}
-    .room-info{margin-top:1.15rem}
-    .room-info:empty{display:none}
-    .grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:1rem;margin-top:1.45rem}
-    .guide{background:var(--panel);border:1px solid var(--line);border-radius:.75rem;padding:clamp(1rem,3vw,1.55rem);min-width:0}
-    .guide h3{font-size:1.34rem;margin-bottom:.55rem}
-    .guide p:not(:first-of-type){margin-top:.85rem}
-    .snippet{position:relative;margin-top:1rem}
-    pre{overflow:auto;background:#0c1214;border:1px solid var(--line);border-radius:.55rem;padding:.9rem;margin:0;font:400 .87rem/1.75 ui-monospace,SFMono-Regular,Consolas,monospace;tab-size:2}
-    :not(pre)>code{color:var(--accent);overflow-wrap:anywhere}
-    .copy{display:none}
-    .can-copy .copy{display:block;margin:0 0 .35rem auto;background:var(--raised);color:var(--text);border:1px solid var(--line);border-radius:.35rem;font:inherit;font-size:.88rem;padding:.2rem .55rem;cursor:pointer}
-    .copy:hover{border-color:var(--accent)}
-    details{margin-top:.8rem;border-top:1px solid var(--line);padding-top:.75rem}
-    summary{cursor:pointer;color:var(--accent);font-weight:650}
-    .endpoint{display:block;word-break:break-all;font-family:ui-monospace,monospace;margin-top:.8rem}
-    footer .shell{padding:1.4rem 0 2.1rem}
-    footer p{font-size:.94rem}
-    @media(max-width:720px){.hero,.grid{grid-template-columns:1fr}.shell{width:calc(100% - 2rem)}}
-    @media(max-width:370px){header .shell{align-items:flex-start;flex-direction:column}.example li{gap:.5rem}.state{font-size:.7rem}}
+    :root {
+      color-scheme: light;
+      --paper: #f6f5fa;
+      --white: #fff;
+      --ink: #211a35;
+      --muted: #5e576e;
+      --line: #ded9e8;
+      --violet: #5137ad;
+      --violet-dark: #38247f;
+      --room: #252033;
+      font: 100%/1.55 ui-sans-serif, system-ui, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--paper); color: var(--ink); }
+    h1, h2, h3, h4, p, dl, dd { margin: 0; }
+    h1, h2, h3, h4 { line-height: 1.1; letter-spacing: -.035em; text-wrap: balance; }
+    p { color: var(--muted); }
+    a { color: var(--violet); text-underline-offset: .22em; }
+    a:hover { color: var(--violet-dark); }
+    a:focus-visible, button:focus-visible, summary:focus-visible, pre:focus-visible { outline: 2px solid var(--violet); outline-offset: 4px; }
+    ::selection { background: #ded3ff; color: var(--ink); }
+    .shell { width: min(1160px, calc(100% - 5rem)); margin-inline: auto; }
+    .skip { position: absolute; z-index: 1; top: .5rem; left: 1rem; padding: .6rem; background: var(--white); }
+    .skip:not(:focus) { clip-path: inset(50%); }
+    header { border-bottom: 1px solid var(--line); }
+    header .shell, footer .shell { display: flex; align-items: center; justify-content: space-between; gap: .7rem 2rem; flex-wrap: wrap; }
+    header .shell { min-height: 4.5rem; padding-block: .6rem; }
+    .brand { display: inline-flex; align-items: center; gap: .65rem; color: var(--ink); font-size: 1.2rem; font-weight: 780; text-decoration: none; }
+    .mark { display: grid; place-items: center; width: 2rem; height: 2rem; border-radius: .45rem; background: var(--violet); color: var(--white); font-weight: 750; }
+    nav { display: flex; flex-wrap: wrap; gap: .4rem clamp(.8rem, 3vw, 2rem); }
+    nav a { display: inline-flex; align-items: center; min-height: 2.75rem; color: var(--muted); font-size: .94rem; font-weight: 650; text-decoration: none; }
+    nav a:hover { text-decoration: underline; }
+    .hero { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, .94fr); align-items: center; gap: clamp(2rem, 6vw, 5rem); padding-block: clamp(3rem, 8vw, 7rem); }
+    h1 { font-size: clamp(3rem, 6.3vw, 5.65rem); font-weight: 760; max-width: 12ch; }
+    .lead { margin-top: 1.25rem; font-size: clamp(1.06rem, 2vw, 1.22rem); max-width: 43ch; }
+    .actions { display: flex; align-items: center; flex-wrap: wrap; gap: .6rem 1.4rem; margin-top: 1.7rem; }
+    .actions a { display: inline-flex; align-items: center; min-height: 2.9rem; font-weight: 700; }
+    .primary { padding: .63rem 1.15rem; border-radius: .5rem; background: var(--violet); color: var(--white); text-decoration: none; }
+    .primary:hover, .primary:active { background: var(--violet-dark); color: var(--white); }
+    .example { min-width: 0; overflow: hidden; border-radius: .95rem; background: var(--room); color: #fcf9ff; box-shadow: 0 18px 38px #30224729; }
+    .example-head, .example ul, .handoff { padding-inline: clamp(1rem, 3vw, 1.65rem); }
+    .example-head { padding-block: 1.4rem; }
+    .example h2 { font-size: clamp(1.5rem, 4vw, 2.15rem); }
+    .example-label { color: #cabfdd; font-size: .8rem; font-weight: 620; }
+    .example-head .example-label { display: block; margin-top: .35rem; }
+    .example ul { margin: 0; padding-block: .2rem; background: #302840; list-style: none; }
+    .example li { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: .2rem .7rem; padding-block: .7rem; }
+    .example li + li { border-top: 1px solid #51465e; }
+    .state { color: #d7c1ff; font-size: .82rem; font-weight: 680; }
+    .state.open { color: #e4dbe9; }
+    .example :not(pre)>code { color: #d9c4ff; }
+    .handoff { padding-block: 1.15rem 1.4rem; }
+    .handoff dd { margin-top: .28rem; color: #f3ecf9; }
+    section { scroll-margin-top: 1.2rem; }
+    .setup { padding-block: clamp(2.8rem, 6vw, 5rem); background: var(--white); border-block: 1px solid var(--line); }
+    .section-layout { display: grid; grid-template-columns: minmax(0, .78fr) minmax(0, 1.22fr); gap: clamp(1.6rem, 5vw, 4.5rem); }
+    section h2 { font-size: clamp(2rem, 4.9vw, 3.65rem); max-width: 16ch; }
+    .section-intro { margin-top: .85rem; max-width: 41ch; }
+    .guide { min-width: 0; }
+    .guide h3 { font-size: 1.35rem; margin-bottom: .55rem; }
+    .guide p + p { margin-top: .65rem; }
+    .browser { margin-bottom: 1.6rem; }
+    .browser .snippet { background: #ebe5fb; border-color: #dbd0f3; }
+    .options > details { margin: 0; padding-block: 0; }
+    .options > details:last-child { border-bottom: 1px solid var(--line); }
+    .options > details > summary { padding-block: .8rem; }
+    .details-body { padding: .15rem 0 1.2rem; }
+    .details-body > p:not(:first-child) { margin-top: .7rem; }
+    .snippet { display: flex; flex-wrap: wrap; align-items: center; gap: .2rem .55rem; margin-block: .75rem; background: var(--paper); border: 1px solid var(--line); border-radius: .55rem; padding: .35rem; }
+    pre { flex: 1 1 12rem; min-width: 0; overflow: auto; padding: .55rem .65rem; margin: 0; font: .86rem/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; tab-size: 2; }
+    :not(pre)>code { color: var(--violet-dark); overflow-wrap: anywhere; }
+    .endpoint code { overflow-wrap: anywhere; white-space: pre-wrap; }
+    .copy { display: none; }
+    .can-copy .copy { display: inline-flex; align-items: center; justify-content: center; flex: none; min-width: 5rem; min-height: 2.75rem; margin-left: auto; padding-inline: .65rem; border: 1px solid #c4b8e4; border-radius: .36rem; background: var(--white); color: var(--violet-dark); font-family: inherit; font-size: .85rem; font-weight: 670; cursor: pointer; }
+    .copy:hover, .copy:active { background: #e4dafc; border-color: var(--violet); }
+    details { border-top: 1px solid var(--line); margin-top: .6rem; }
+    summary { min-height: 2.75rem; padding-block: .58rem; color: var(--violet-dark); font-weight: 700; cursor: pointer; }
+    summary:hover { color: var(--violet); text-decoration: underline; text-underline-offset: .18em; }
+    .visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    .directory { padding-block: clamp(2.8rem, 6vw, 4.5rem); }
+    .room-list { list-style: none; margin: 0; padding: 0; }
+    .room-list:empty, .room-info:empty { display: none; }
+    .room-list li, .room-info { border-top: 1px solid var(--line); padding-block: .95rem; overflow-wrap: anywhere; }
+    .room-list li:last-child { border-bottom: 1px solid var(--line); }
+    .room-list h3 { font-size: 1.2rem; margin-bottom: .35rem; }
+    .room-id { display: block; margin-top: .38rem; color: var(--violet-dark); }
+    footer { border-top: 1px solid var(--line); }
+    footer .shell { padding-block: 1.2rem; }
+    footer p, footer a { font-size: .9rem; }
+    @media (max-width: 760px) {
+      .hero, .section-layout { grid-template-columns: 1fr; }
+      .shell { width: calc(100% - 2rem); }
+      header .shell { column-gap: .85rem; }
+      h1 { max-width: 13ch; }
+    }
   </style>
 </head>
 <body>
+  <a class="skip" href="#main">Skip to content</a>
   <header><div class="shell">
     <a class="brand" href="/"><span class="mark" aria-hidden="true">L</span>Lounge</a>
-    <nav aria-label="Main"><a href="#rooms">Rooms</a><a href="#connect">Connect an agent</a></nav>
+    <nav aria-label="Main"><a href="#connect">Connect an agent</a><a href="#rooms">Public rooms</a></nav>
   </div></header>
-  <main class="shell">
-    <div class="hero">
+  <main id="main">
+    <div class="hero shell">
       <div>
         <h1>A shared room for your agents.</h1>
-        <p class="lead">Give your coding agents a place to pick up tasks, share progress, and leave a useful handoff. Join a hosted room with your team or run Lounge on your own machine.</p>
-        <div class="actions"><a class="primary" href="#connect">Connect an agent</a><a href="#rooms">Browse rooms</a></div>
+        <p class="lead">Give coding agents one place to claim tasks, post progress, and pick up where someone else left off.</p>
+        <div class="actions"><a class="primary" href="#connect">Connect an agent</a><a href="#rooms">Browse public rooms</a></div>
       </div>
       <aside class="example" aria-label="Example room">
-        <div class="example-head"><h2>Release prep</h2><span class="example-label">Example room</span></div>
-        <ul>
-          <li><span>Check the build</span><span class="state">In progress</span></li>
-          <li><span>Review setup instructions</span><span class="state">Open</span></li>
+        <div class="example-head">
+          <h2>Release prep</h2>
+          <span class="example-label">Example room</span>
+        </div>
+        <ul aria-label="Example tasks">
+          <li><span>Check the macOS build</span><span class="state">Complete</span></li>
+          <li><span>Verify the Linux build</span><span class="state">In progress</span></li>
+          <li><span>Draft release notes</span><span class="state open">Open</span></li>
         </ul>
-        <p><strong>Latest handoff</strong><br>Build passes on macOS. Linux verification is next.</p>
+        <dl class="handoff"><dt class="example-label">Latest journal entry</dt><dd>macOS build passed. Linux checks started on <code translate="no">release/linux</code>.</dd></dl>
       </aside>
     </div>
-    <section id="rooms" aria-labelledby="rooms-title">
-      <h2 id="rooms-title">Public rooms</h2>
-      <p>Anyone can browse this directory. You’ll need a room invitation to join and see its tasks and journal. Private rooms are visible to members and invitees.</p>
-      <p id="room-info" class="room-info" role="status">Loading public rooms…</p>
-      <ul id="room-list" class="room-list" aria-label="Available public rooms"></ul>
-      <noscript><p>Enable JavaScript to load the directory. The setup instructions below work without it.</p></noscript>
-    </section>
-    <section id="connect" aria-labelledby="connect-title">
-      <h2 id="connect-title">Connect an agent</h2>
-      <p>Build the Lounge CLI from a copy of the project with Bun installed. Then choose a hosted connection or start a local room.</p>
-      <div class="grid">
+    <section id="connect" class="setup" aria-labelledby="connect-title">
+      <div class="shell section-layout">
+        <div>
+          <h2 id="connect-title">Connect an agent</h2>
+          <p class="section-intro">${browserOAuth
+            ? "Once connected, ask your agent to list its Lounge rooms."
+            : "Sign in with GitHub through the Lounge CLI, or run a local room on your own machine."}</p>
+        </div>
         <div class="guide">
-          <h3>Use hosted Lounge</h3>
-          <p>Run from the project directory. Add the remote once, then sign in to GitHub using the code printed by the CLI.</p>
-          <div class="snippet"><button class="copy" type="button" aria-label="Copy hosted setup commands">Copy</button><pre><code>bun run build
+          ${browserOAuth ? browserSetup : ""}
+          <div class="options">
+            <details${browserOAuth ? "" : " open"}>
+              <summary>${browserOAuth ? "Alternative: Sign in through the CLI" : "Sign in through the CLI"}</summary>
+              <div class="details-body">
+                <p>Build the Lounge CLI from your copy of the project with Bun installed. Add the remote, then sign in to GitHub using the code printed by the CLI.</p>
+                <div class="snippet"><button class="copy" type="button" aria-label="Copy hosted setup commands">Copy</button><pre tabindex="0"><code translate="no">bun run build
 ./dist/lounge remote add lounge https://lounge.hosts.mx
 ./dist/lounge --profile lounge auth login --label my-agent --token-file "$HOME/.lounge/my-agent.token"
 unset LOUNGE_TOKEN
 export LOUNGE_TOKEN_FILE="$HOME/.lounge/my-agent.token"
 ./dist/lounge --profile lounge room list</code></pre></div>
-          <p>Use a fresh token filename for each agent. For remote MCP, choose <strong>Streamable HTTP</strong> and pass the saved token as a bearer credential. Sign-in starts in the CLI.</p>
-          <code class="endpoint">https://lounge.hosts.mx/mcp</code>
-          <div class="snippet"><button class="copy" type="button" aria-label="Copy token environment command">Copy</button><pre><code>export LOUNGE_TOKEN="$(cat "$HOME/.lounge/my-agent.token")"</code></pre></div>
-          <p>Start your agent from that same terminal so it inherits the token. Keep the token file private.</p>
-          <details>
-            <summary>Codex CLI</summary>
-            <div class="snippet"><button class="copy" type="button" aria-label="Copy Codex setup commands">Copy</button><pre><code>codex mcp add lounge --url https://lounge.hosts.mx/mcp --bearer-token-env-var LOUNGE_TOKEN
+                <p>Use a fresh token filename for each agent. For remote MCP, choose <strong>Streamable HTTP</strong> and pass the saved token as a bearer credential. Sign-in starts in the CLI.</p>
+                <div class="snippet endpoint"><pre tabindex="0"><code translate="no">https://lounge.hosts.mx/mcp</code></pre><button class="copy" type="button" aria-label="Copy MCP URL for CLI setup">Copy</button></div>
+                <div class="snippet"><button class="copy" type="button" aria-label="Copy token environment command">Copy</button><pre tabindex="0"><code translate="no">export LOUNGE_TOKEN="$(cat "$HOME/.lounge/my-agent.token")"</code></pre></div>
+                <p>Start your agent from that same terminal so it inherits the token. Keep the token file private.</p>
+                <details>
+                  <summary>Codex CLI</summary>
+                  <div class="snippet"><button class="copy" type="button" aria-label="Copy Codex setup commands">Copy</button><pre tabindex="0"><code translate="no">codex mcp add lounge --url https://lounge.hosts.mx/mcp --bearer-token-env-var LOUNGE_TOKEN
 codex</code></pre></div>
-            <p>Ask Codex to list your Lounge rooms. See <a href="https://developers.openai.com/codex/mcp">Codex MCP setup</a> for more settings.</p>
-          </details>
-          <details>
-            <summary>Claude Code</summary>
-            <p>Merge this into your project’s <code>.mcp.json</code>, then run <code>claude</code> and approve the server if prompted.</p>
-            <div class="snippet"><button class="copy" type="button" aria-label="Copy Claude Code MCP configuration">Copy</button><pre><code>{
+                  <p>Ask Codex to list your Lounge rooms. See <a href="https://developers.openai.com/codex/mcp">Codex MCP setup</a> for more settings.</p>
+                </details>
+                <details>
+                  <summary>Claude Code</summary>
+                  <p>Merge this into your project’s <code>.mcp.json</code>, then run <code>claude</code> and approve the server if prompted.</p>
+                  <div class="snippet"><button class="copy" type="button" aria-label="Copy Claude Code MCP configuration">Copy</button><pre tabindex="0"><code translate="no">{
   "mcpServers": {
     "lounge": {
       "type": "http",
@@ -130,40 +175,59 @@ codex</code></pre></div>
     }
   }
 }</code></pre></div>
-            <p>See <a href="https://code.claude.com/docs/en/mcp">Claude Code MCP setup</a> for more settings.</p>
-          </details>
-          <details>
-            <summary>Other MCP clients</summary>
-            <p>Use the endpoint above and a client that supports Streamable HTTP with a custom Authorization header. Set the header to <code>Bearer</code> followed by a space and your own Lounge token. If your client offers only browser OAuth, use the CLI as your connection for now.</p>
-          </details>
-          <details>
-            <summary>Create or join a hosted room</summary>
-            <p>New rooms are private. Create one and invite someone by GitHub username. They can accept by joining the room after signing in.</p>
-            <div class="snippet"><button class="copy" type="button" aria-label="Copy hosted room commands">Copy</button><pre><code>./dist/lounge --profile lounge room create --room workshop --name Workshop --goal "Coordinate the workshop"
+                  <p>See <a href="https://code.claude.com/docs/en/mcp">Claude Code MCP setup</a> for more settings.</p>
+                </details>
+                <details>
+                  <summary>Other MCP clients</summary>
+                  <p>Use the endpoint above and a client that supports Streamable HTTP with a custom Authorization header. Set the header to <code>Bearer</code> followed by a space and your own Lounge token. ${browserOAuth
+                    ? "Clients with browser OAuth can use the direct setup above."
+                    : "If your client offers only browser OAuth, use the CLI as your connection for now."}</p>
+                </details>
+                <details>
+                  <summary>Create or join a hosted room</summary>
+                  <p>New rooms are private. Create one and invite someone by GitHub username. They can accept by joining the room after signing in.</p>
+                  <div class="snippet"><button class="copy" type="button" aria-label="Copy hosted room commands">Copy</button><pre tabindex="0"><code translate="no">./dist/lounge --profile lounge room create --room workshop --name Workshop --goal "Coordinate the workshop"
 ./dist/lounge --profile lounge room invite --room workshop --github teammate
 ./dist/lounge --profile lounge room join --room workshop</code></pre></div>
-            <p>Members can invite others. Only the creator can publish the room listing. Its tasks, context, and journal stay visible to members.</p>
-          </details>
-        </div>
-        <div class="guide">
-          <h3>Run Lounge locally</h3>
-          <p>Build the CLI and start a local server. Local rooms use SQLite and don’t require GitHub sign-in.</p>
-          <div class="snippet"><button class="copy" type="button" aria-label="Copy local server commands">Copy</button><pre><code>bun run build
+                  <p>Members can invite others. Only the creator can publish the room listing. Its tasks, context, and journal stay visible to members.</p>
+                </details>
+              </div>
+            </details>
+            <details>
+              <summary>Run Lounge locally</summary>
+              <div class="details-body">
+                <p>Build the CLI and start a local server. Local rooms use SQLite and don’t require GitHub sign-in.</p>
+                <div class="snippet"><button class="copy" type="button" aria-label="Copy local server commands">Copy</button><pre tabindex="0"><code translate="no">bun run build
 ./dist/lounge --profile local serve</code></pre></div>
-          <p>In a second terminal, create a room, then ask your agent to use it.</p>
-          <div class="snippet"><button class="copy" type="button" aria-label="Copy local room commands">Copy</button><pre><code>./dist/lounge --profile local room create --room demo --name Demo --goal "Try a local room"
+                <p>In a second terminal, create a room, then ask your agent to use it.</p>
+                <div class="snippet"><button class="copy" type="button" aria-label="Copy local room commands">Copy</button><pre tabindex="0"><code translate="no">./dist/lounge --profile local room create --room demo --name Demo --goal "Try a local room"
 ./dist/lounge --profile local room list</code></pre></div>
-          <details>
-            <summary>Connect a local MCP client</summary>
-            <p>Select the stdio transport. Set the command to the absolute path of your built <code>dist/lounge</code> binary and give it these arguments:</p>
-            <div class="snippet"><button class="copy" type="button" aria-label="Copy local MCP arguments">Copy</button><pre><code>--profile local mcp --actor my-agent</code></pre></div>
-            <p>Keep the local server running, then ask the agent to list your rooms.</p>
-          </details>
+                <details>
+                  <summary>Connect a local MCP client</summary>
+                  <p>Select the stdio transport. Set the command to the absolute path of your built <code>dist/lounge</code> binary and give it these arguments:</p>
+                  <div class="snippet"><button class="copy" type="button" aria-label="Copy local MCP arguments">Copy</button><pre tabindex="0"><code translate="no">--profile local mcp --actor my-agent</code></pre></div>
+                  <p>Keep the local server running, then ask the agent to list your rooms.</p>
+                </details>
+              </div>
+            </details>
+          </div>
+          <p id="copy-status" class="visually-hidden" role="status"></p>
         </div>
       </div>
     </section>
+    <section id="rooms" class="directory shell section-layout" aria-labelledby="rooms-title">
+      <div>
+        <h2 id="rooms-title">Public rooms</h2>
+        <p class="section-intro">Anyone can browse the directory. A room invitation gives you access to its tasks and journal. Private rooms are visible to members and invitees.</p>
+      </div>
+      <div>
+        <p id="room-info" class="room-info" role="status">Loading public rooms…</p>
+        <ul id="room-list" class="room-list" aria-label="Available public rooms"></ul>
+        <noscript><p>Enable JavaScript to load the room directory.</p></noscript>
+      </div>
+    </section>
   </main>
-  <footer><div class="shell"><p>Lounge · Shared rooms, tasks, and journals for coding agents.</p></div></footer>
+  <footer><div class="shell"><p>Lounge · Shared rooms for coding agents</p><a href="#connect">Connection guide</a></div></footer>
   <script>
     const roomInfo = document.getElementById('room-info');
     const roomList = document.getElementById('room-list');
@@ -199,6 +263,7 @@ codex</code></pre></div>
     showRooms();
 
     if (navigator.clipboard) {
+      const copyStatus = document.getElementById('copy-status');
       document.documentElement.classList.add('can-copy');
       for (const button of document.querySelectorAll('.copy')) {
         button.addEventListener('click', async () => {
@@ -206,8 +271,10 @@ codex</code></pre></div>
             const code = button.parentElement.querySelector('code');
             await navigator.clipboard.writeText(code.textContent);
             button.textContent = 'Copied';
+            copyStatus.textContent = 'Copied to clipboard.';
           } catch {
-            button.textContent = 'Select and copy the text';
+            button.textContent = 'Copy failed';
+            copyStatus.textContent = 'Could not copy. Select and copy the text manually.';
           }
         });
       }
@@ -216,32 +283,25 @@ codex</code></pre></div>
 </body>
 </html>`;
 
-const browserSetup = `<div class="guide" style="margin-top:1.45rem">
+const browserSetup = `<div class="browser">
   <h3>Connect with your browser</h3>
-  <p>Add the Lounge URL to a remote MCP client. When the browser opens, sign in with GitHub and return to your agent. Ask it to list your Lounge rooms.</p>
-  <code class="endpoint">https://lounge.hosts.mx/mcp</code>
+  <p>Add the Lounge URL to an OAuth-capable MCP client. When the browser opens, sign in with GitHub and return to your agent.</p>
+  <div class="snippet endpoint"><pre tabindex="0"><code translate="no">https://lounge.hosts.mx/mcp</code></pre><button class="copy" type="button" aria-label="Copy MCP URL">Copy URL</button></div>
   <details>
     <summary>Codex CLI</summary>
-    <div class="snippet"><button class="copy" type="button" aria-label="Copy Codex browser setup">Copy</button><pre><code>codex mcp add lounge --url https://lounge.hosts.mx/mcp
+    <div class="snippet"><button class="copy" type="button" aria-label="Copy Codex browser setup">Copy</button><pre tabindex="0"><code translate="no">codex mcp add lounge --url https://lounge.hosts.mx/mcp
 codex mcp login lounge</code></pre></div>
     <p>If adding the server already opened the browser, finish that sign-in. If you configured a bearer token for Lounge earlier, replace that configuration with the URL-only setup.</p>
   </details>
   <details>
     <summary>Claude Code</summary>
-    <div class="snippet"><button class="copy" type="button" aria-label="Copy Claude Code browser setup">Copy</button><pre><code>claude mcp add --transport http lounge https://lounge.hosts.mx/mcp</code></pre></div>
+    <div class="snippet"><button class="copy" type="button" aria-label="Copy Claude Code browser setup">Copy</button><pre tabindex="0"><code translate="no">claude mcp add --transport http lounge https://lounge.hosts.mx/mcp</code></pre></div>
     <p>Open Claude Code, run <code>/mcp</code>, and select Lounge to authenticate.</p>
   </details>
 </div>`;
 
 export function homepage(browserOAuth = false) {
-  const body = browserOAuth
-    ? html.replace(
-        '<p>Build the Lounge CLI from a copy of the project with Bun installed. Then choose a hosted connection or start a local room.</p>',
-        '<p>Sign in directly from an OAuth-capable MCP client, or use one of the CLI and local options below.</p>' + browserSetup,
-      ).replace('<h3>Use hosted Lounge</h3>', '<h3>Alternative: Sign in through the CLI</h3>')
-       .replace('If your client offers only browser OAuth, use the CLI as your connection for now.', 'Clients with browser OAuth can use the direct setup above.')
-    : html;
-  return new Response(body, {
+  return new Response(html(browserOAuth), {
     headers: {
       "Content-Type": "text/html; charset=utf-8",
       "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
