@@ -1,0 +1,136 @@
+import { verifyBrowserOAuth } from "./browser-oauth";
+import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+
+const dir = mkdtempSync("/tmp/lounge-d1-test-");
+const socket = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+const port = socket.port;
+socket.stop(true);
+const url = `http://127.0.0.1:${port}`;
+const token = crypto.randomUUID();
+const wrangler = ["npx", "--yes", "wrangler@4.170.0"];
+const cwd = "apps/cloudflare";
+const localEnv = { ...process.env, WRANGLER_SEND_METRICS: "false" };
+
+async function checked(argv: string[], options: { cwd?: string; env?: Record<string, string | undefined> } = {}) {
+  const child = Bun.spawn(argv, { ...options, stdout: "inherit", stderr: "inherit" });
+  const exit = await child.exited;
+  if (exit !== 0) throw new Error(`Command failed with exit ${exit}: ${argv[0]} ${argv[1]}`);
+}
+
+function start(github = false, browser = false) {
+  return spawn(wrangler[0], [...wrangler.slice(1), "dev", "--config", "wrangler.jsonc", ...(browser ? ["../../test/fixtures/oauth-worker.ts"] : []), "--ip", "127.0.0.1", "--port", String(port),
+    "--persist-to", dir, "--var", `LOUNGE_TOKEN:${token}`,
+    ...(github ? ["--var", "GITHUB_CLIENT_ID:integration-app"] : []),
+    ...(browser ? ["--var", "GITHUB_CLIENT_SECRET:test-secret", "--var", `MCP_OAUTH_ORIGIN:${url}`] : [])], {
+    cwd, env: localEnv, detached: true, stdio: browser ? ["ignore", "ignore", "inherit"] : "ignore",
+  });
+}
+
+async function ready(worker: ReturnType<typeof start>, credential: string | null = token) {
+  for (let i = 0; i < 100; i++) {
+    if (worker.exitCode !== null || !worker.pid) break;
+    try {
+      if (credential === null) {
+        const home = await fetch(url, { signal: AbortSignal.timeout(1000) });
+        if (home.ok && (await home.text()).includes("Connect with your browser")) return;
+        await Bun.sleep(250);
+        continue;
+      }
+      const res = await fetch(`${url}/v1/operations`, {
+        method: "POST", headers: { Authorization: `Bearer ${credential}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ method: "ping", args: {} }), signal: AbortSignal.timeout(1000),
+      });
+      if (res.ok && (await res.json()).result?.backend === "cloudflare-d1") return;
+    } catch {
+      // The socket may not be accepting requests yet.
+    }
+    await Bun.sleep(250);
+  }
+  throw new Error("Wrangler did not start a local D1-backed Worker");
+}
+
+async function stop(worker: ReturnType<typeof start>) {
+  if (!worker.pid || worker.exitCode !== null || worker.signalCode !== null) return;
+  const exited = new Promise<void>(resolve => worker.once("exit", () => resolve()));
+  const signal = Bun.spawnSync(["/bin/kill", "-TERM", "--", String(-worker.pid)]);
+  if (signal.exitCode !== 0 && worker.exitCode === null && worker.signalCode === null) {
+    throw new Error("Could not stop the Wrangler process group");
+  }
+  await exited;
+}
+
+async function rooms() {
+  const res = await fetch(`${url}/v1/operations`, {
+    method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ method: "room_list", args: { all: true } }),
+  });
+  const body = await res.json();
+  if (!res.ok || !Array.isArray(body.result)) throw new Error("Could not read D1 rooms");
+  return body.result.map(room => room.id).sort();
+}
+
+let worker: ReturnType<typeof start> | undefined;
+try {
+  await checked([...wrangler, "d1", "migrations", "apply", "lounge-prototype", "--local", "--persist-to", dir], {
+    cwd, env: localEnv,
+  });
+  worker = start();
+  await ready(worker);
+  await checked([process.execPath, "test"], {
+    env: { ...process.env, LOUNGE_TEST_CLOUDFLARE_URL: url, LOUNGE_TEST_CLOUDFLARE_TOKEN: token },
+  });
+  const before = await rooms();
+  await stop(worker);
+  worker = start();
+  await ready(worker);
+  const after = await rooms();
+  if (before.length < 3 || JSON.stringify(after) !== JSON.stringify(before)) {
+    throw new Error("D1 room state did not persist across a Worker restart");
+  }
+  console.log(`D1 preserved ${after.length} rooms across a Worker restart`);
+
+  // Seed only a hash to exercise the real D1 binding without a live GitHub approval.
+  await stop(worker);
+  const githubToken = "lounge_" + crypto.randomUUID().replaceAll("-", "") + crypto.randomUUID().replaceAll("-", "");
+  const digest = new Bun.CryptoHasher("sha256").update(githubToken).digest("hex");
+  const expires = Math.floor(Date.now() / 1000) + 60;
+  await checked([...wrangler, "d1", "execute", "lounge-prototype", "--local", "--persist-to", dir, "--command",
+    `INSERT INTO lounge_tokens VALUES ('${digest}', '101', 'd1-test', 'github:101:mcp', ${expires})`], { cwd, env: localEnv });
+  worker = start(true);
+  await ready(worker, githubToken);
+  const authRequest = (path: string, credential: string) => fetch(url + path, {
+    method: "POST", headers: { Authorization: `Bearer ${credential}` },
+  });
+  const identity = await (await authRequest("/v1/auth/whoami", githubToken)).json();
+  if (identity.result?.actor !== "github:101:mcp") throw new Error("D1 could not resolve the token's identity");
+  if ((await authRequest("/v1/auth/whoami", token)).status !== 401) throw new Error("Demo token worked in GitHub mode");
+  const api = (method: string, args: object) => fetch(url + "/v1/operations", {
+    method: "POST", headers: { Authorization: `Bearer ${githubToken}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ method, args }),
+  });
+  const created = await api("room_create", { room: "directory-test", name: "Directory test", goal: "Private working goal" });
+  if (!created.ok) throw new Error("Could not create a private D1 room");
+  const owned = await (await api("room_list", {})).json();
+  if (!owned.result.some(room => room.id === "directory-test" && room.access === "owner")) {
+    throw new Error("D1 did not grant the creator room membership");
+  }
+  const directory = async () => (await (await fetch(url + "/v1/public/rooms")).json()).rooms;
+  if ((await directory()).some(room => room.id === "directory-test")) throw new Error("A private room appeared in the directory");
+  const updated = await api("room_update", { room: "directory-test", visibility: "public", "public-description": "Public summary" });
+  if (!updated.ok) throw new Error("Could not publish the D1 room");
+  const listed = (await directory()).find(room => room.id === "directory-test");
+  if (listed?.description !== "Public summary" || Object.hasOwn(listed, "goal")) throw new Error("The directory exposed unexpected fields");
+
+  if (!(await authRequest("/v1/auth/revoke", githubToken)).ok) throw new Error("Could not revoke the D1 token");
+  if ((await authRequest("/v1/auth/whoami", githubToken)).status !== 401) throw new Error("Revoked D1 token still worked");
+  console.log("D1 resolved and revoked an individual token and rejected the demo token in GitHub mode");
+  await stop(worker);
+  worker = start(true, true);
+  await ready(worker, null);
+  await verifyBrowserOAuth(url);
+} finally {
+  if (worker) await stop(worker);
+  rmSync(dir, { recursive: true, force: true });
+}

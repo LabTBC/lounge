@@ -1,0 +1,8 @@
+{
+  "name": "@lounge/cloudflare",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@cloudflare/workers-oauth-provider": "1.4.0"
+  }
+}

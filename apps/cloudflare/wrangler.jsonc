@@ -1,0 +1,23 @@
+{
+  "name": "lounge-prototype",
+  "main": "worker.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["global_fetch_strictly_public"],
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "00000000000000000000000000000000" }],
+  "d1_databases": [
+    { "binding": "DB", "database_name": "lounge-prototype", "database_id": "00000000-0000-0000-0000-000000000000" }
+  ],
+  "env": {
+    "pilot": {
+      "name": "lounge-pilot",
+      "workers_dev": true,
+      "preview_urls": false,
+      "routes": [{ "pattern": "lounge.hosts.mx", "custom_domain": true }],
+      "vars": { "MCP_OAUTH_ORIGIN": "https://lounge.hosts.mx" },
+      "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "91b5e4f950ee4f9294ce3e86d2a2cf21" }],
+      "d1_databases": [
+        { "binding": "DB", "database_name": "lounge-pilot", "database_id": "b53ea55c-b35a-4d82-a30f-03d038cc7cd5" }
+      ]
+    }
+  }
+}

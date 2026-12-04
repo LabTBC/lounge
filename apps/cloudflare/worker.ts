@@ -1,0 +1,142 @@
+import { LoungeError, operations } from "../../packages/protocol";
+
+import { execute, publicRooms } from "./store";
+import { homepage } from "./homepage";
+import { actingAs, authenticate, authRoute, type Identity } from "./auth";
+
+import type { createBrowserOAuth, OAuthEnv as Env } from "./mcp-oauth";
+
+const authPaths = new Set(["/v1/auth/github/start", "/v1/auth/github/poll", "/v1/auth/whoami", "/v1/auth/revoke"]);
+function authenticatedArgs(method: string, identity: Identity | "demo", args: unknown) {
+  const schema = operations[method as keyof typeof operations]?.schema;
+  return schema && Object.hasOwn(schema.properties, "actor") ? actingAs(identity, args) : args;
+}
+
+const tools = Object.entries(operations).map(([name, operation]) => ({
+  name, description: operation.summary, inputSchema: operation.schema,
+}));
+const invalid = (message: string) => new LoungeError("invalid_request", message);
+
+function failure(error: unknown) {
+  if (error instanceof LoungeError) return { code: error.code, message: error.message };
+  console.error(error);
+  return { code: "internal_error", message: "Lounge could not complete the operation" };
+}
+
+type Operation = (method: string, args: unknown) => Promise<unknown>;
+
+async function mcp(identity: Identity | "demo", request: Record<string, unknown>, run: Operation) {
+  const { id, method } = request;
+  const params = request.params as Record<string, unknown> | undefined;
+  const reply = (body: object) => Response.json({ jsonrpc: "2.0", id: id ?? null, ...body });
+  const error = (code: number, message: string) => reply({ error: { code, message } });
+  if (request.jsonrpc !== "2.0" || typeof method !== "string") return error(-32600, "Invalid request");
+  if (id === undefined) return new Response(null, { status: 202 });
+  if (method === "initialize") {
+    const versions = ["2025-11-25", "2025-06-18", "2025-03-26"];
+    const requested = params?.protocolVersion;
+    return reply({ result: {
+      protocolVersion: typeof requested === "string" && versions.includes(requested) ? requested : versions[0],
+      capabilities: { tools: {} },
+      serverInfo: { name: "lounge-cloudflare-prototype", version: "0.1.0" },
+    } });
+  }
+  if (method === "ping") return reply({ result: {} });
+  if (method === "tools/list") return reply({ result: { tools: identity === "demo" ? tools : tools.map(tool => {
+    const { actor, ...properties } = tool.inputSchema.properties;
+    return { ...tool, inputSchema: { ...tool.inputSchema, properties, required: tool.inputSchema.required.filter(key => key !== "actor") } };
+  }) } });
+  if (method !== "tools/call") return error(-32601, "Method not found");
+  const name = params?.name;
+  if (typeof name !== "string" || !Object.hasOwn(operations, name)) return error(-32602, "Unknown Lounge tool");
+
+  try {
+    const data = await run(name, params?.arguments ?? {});
+    return reply({ result: { content: [{ type: "text", text: JSON.stringify(data) }] } });
+  } catch (err) {
+    return reply({ result: { isError: true, content: [{ type: "text", text: JSON.stringify(failure(err)) }] } });
+  }
+}
+
+export function createWorker(githubFetch?: typeof fetch) {
+  async function findGitHubUser(username: string) {
+    const fetcher = githubFetch ?? ((input, init) => globalThis.fetch(input, init)) as typeof fetch;
+    let response;
+    try {
+      response = await fetcher(`https://api.github.com/users/${encodeURIComponent(username)}`, {
+        headers: { Accept: "application/vnd.github+json", "User-Agent": "Lounge" },
+        redirect: "manual", signal: AbortSignal.timeout(8000),
+      });
+    } catch {
+      throw new LoungeError("github_unavailable", "Could not reach GitHub to look up the invitee");
+    }
+    if (response.status === 404) throw new LoungeError("not_found", "GitHub username was not found");
+    if (!response.ok) throw new LoungeError("github_unavailable", "Could not look up the invitee on GitHub");
+    const user = await response.json();
+    if (!Number.isSafeInteger(user.id) || typeof user.login !== "string" || user.type !== "User") {
+      throw new LoungeError("invalid_request", "Invite an individual GitHub account");
+    }
+    return { id: String(user.id), login: user.login as string };
+  }
+  async function authenticatedRequest(request: Request, env: Env, identity: Identity | "demo") {
+    const path = new URL(request.url).pathname;
+    if (request.method !== "POST") return new Response(null, { status: 405, headers: { Allow: "POST" } });
+    if (request.headers.has("Origin")) {
+      return new Response(null, { status: 403 });
+    }
+
+    let body;
+    try {
+      body = await request.json();
+      if (!body || typeof body !== "object" || Array.isArray(body)) throw invalid("Expected a JSON object");
+    } catch {
+      if (path === "/mcp") {
+        return Response.json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Expected a JSON request" } }, { status: 400 });
+      }
+      return Response.json({ ok: false, ...failure(invalid("Expected a JSON object")) }, { status: 400 });
+    }
+    const run: Operation = (method, args) => execute(
+      env.DB, method, authenticatedArgs(method, identity, args),
+      identity === "demo" ? undefined : identity, findGitHubUser,
+    );
+    if (path === "/mcp") return mcp(identity, body, run);
+    try {
+      if (typeof body.method !== "string") throw invalid("Expected an operation name");
+      return Response.json({ ok: true, result: await run(body.method, body.args) });
+    } catch (error) {
+      const result = failure(error);
+      const status = { conflict: 409, not_found: 404, membership_required: 403, forbidden: 403, github_unavailable: 502, internal_error: 500 }[result.code] ?? 400;
+      return Response.json({ ok: false, ...result }, { status });
+    }
+  }
+
+  return { async fetch(request: Request, env: Env, ctx?: Parameters<ReturnType<typeof createBrowserOAuth>>[2]) {
+    const url = new URL(request.url);
+    const path = url.pathname;
+    const enabled = Boolean(env.OAUTH_KV && env.GITHUB_CLIENT_ID && env.GITHUB_CLIENT_SECRET && url.origin === env.MCP_OAUTH_ORIGIN);
+    const oauthPath = path === "/authorize" || path === "/auth/github/callback" ||
+      path.startsWith("/oauth/") || path.startsWith("/.well-known/oauth-");
+    async function browserOAuth(context: Parameters<ReturnType<typeof createBrowserOAuth>>[2]) {
+      const { createBrowserOAuth: create } = await import("./mcp-oauth");
+      return create(url.origin, authenticatedRequest, githubFetch)(request, env, context);
+    }
+    if (path === "/" && request.method === "GET") return homepage(enabled);
+    if (path === "/v1/public/rooms" && request.method === "GET") {
+      return Response.json({ rooms: await publicRooms(env.DB) }, { headers: { "Cache-Control": "no-store" } });
+    }
+    if (authPaths.has(path)) return authRoute(env, request, path, githubFetch);
+    if (enabled && ctx && oauthPath) {
+      return browserOAuth(ctx);
+    }
+    if (path !== "/v1/operations" && path !== "/mcp") return new Response(null, { status: 404 });
+    const identity = await authenticate(env, request);
+    if (identity) return authenticatedRequest(request, env, identity);
+    if (enabled && ctx && path === "/mcp") {
+      if (request.headers.has("Origin")) return new Response(null, { status: 403 });
+      return browserOAuth(ctx);
+    }
+    return Response.json({ ok: false, code: "unauthorized", message: "A valid Lounge token is required" }, { status: 401 });
+  } };
+}
+
+export default createWorker();

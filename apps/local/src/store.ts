@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { LoungeError, validate } from "./protocol";
+import { LoungeError, validate } from "../../../packages/protocol";
 
 type Value = string | number | null;
 type Room = { id: string; status: "active" | "closed" };
@@ -54,6 +54,9 @@ export function openStore(path: string) {
 
   function execute(method: string, input: unknown) {
     const a = validate(method, input);
+    if (method === "room_invite" || a.visibility !== undefined || a["public-description"] !== undefined) {
+      throw new LoungeError("invalid_request", "Room visibility and GitHub invitations are available on hosted Lounge");
+    }
     const { room, actor, task, name, goal, context, status, title, description, message } = a;
     if (method === "room_list") {
       return all("SELECT id, name, goal, status FROM rooms WHERE status = 'active' OR ? ORDER BY id", a.all === true ? 1 : 0);

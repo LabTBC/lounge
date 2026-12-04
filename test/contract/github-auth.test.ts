@@ -1,0 +1,180 @@
+import { expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { createWorker } from "../../apps/cloudflare/worker";
+
+function fixtures() {
+  const db = new Database(":memory:");
+  db.exec("PRAGMA foreign_keys = ON");
+  for (const migration of ["0001_demo.sql", "0002_workflow.sql", "0003_auth.sql", "0004_room_access.sql"]) {
+    db.exec(readFileSync(join("apps/cloudflare/migrations", migration), "utf8"));
+  }
+  function prepare(sql: string) {
+    return {
+      bind(...args: (string | number | null)[]) {
+        const cmd = db.query(sql);
+        const all = () => Promise.resolve({ results: cmd.all(...args) as Record<string, unknown>[], meta: { changes: 0 } });
+        const first = async () => cmd.get(...args) as Record<string, unknown> | null;
+        return { bind: prepare(sql).bind, first, all };
+      },
+      first: async () => db.query(sql).get() as Record<string, unknown> | null,
+      all: async () => ({ results: db.query(sql).all() as Record<string, unknown>[], meta: { changes: 0 } }),
+    };
+  }
+  const env = {
+    DB: { prepare, batch: async (stmts: ReturnType<typeof prepare>[]) => Promise.all(stmts.map(stmt => stmt.all())) },
+    LOUNGE_TOKEN: "legacy-demo", GITHUB_CLIENT_ID: "test-app",
+  };
+  let nextId = 0;
+  let tokenRequests = 0;
+  let userId = 101;
+  let pendingOnce = true;
+  const worker = createWorker((async (url: string, init?: RequestInit) => {
+    if (url.endsWith("/device/code")) {
+      expect((init?.body as URLSearchParams).get("client_id")).toBe("test-app");
+      return Response.json({
+        device_code: `device-code-123456789-${++nextId}`, user_code: "ABCD-EFGH",
+        verification_uri: "https://github.com/login/device", expires_in: 900, interval: 5,
+      });
+    }
+    if (url.endsWith("/access_token")) {
+      tokenRequests++;
+      expect((init?.body as URLSearchParams).get("grant_type")).toBe("urn:ietf:params:oauth:grant-type:device_code");
+      if (pendingOnce) {
+        pendingOnce = false;
+        return Response.json({ error: "slow_down", interval: 10 });
+      }
+      return Response.json({ access_token: "upstream-github-token" });
+    }
+    const lookup = /^https:\/\/api\.github\.com\/users\/user-(101|102|103)$/.exec(url);
+    if (lookup) return Response.json({ id: Number(lookup[1]), login: "user-" + lookup[1], type: "User" });
+    expect(url).toBe("https://api.github.com/user");
+    expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer upstream-github-token");
+    return Response.json({ id: userId, login: "github-user-" + userId });
+  }) as typeof fetch);
+  function request(path: string, body: object = {}, token?: string) {
+    return worker.fetch(new Request("https://lounge.example" + path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify(body),
+    }), env);
+  }
+  return {
+    db, env, worker, request,
+    get tokenRequests() { return tokenRequests; },
+    set userId(value: number) { userId = value; },
+    allowPoll: () => db.exec("UPDATE github_device_logins SET poll_after = 0"),
+    approveImmediately: () => { pendingOnce = false; },
+  };
+}
+
+test("GitHub device sign-in issues scoped participant tokens and enforces revocation and expiry", async () => {
+  const f = fixtures();
+  try {
+    const api = (token: string, method: string, args: object = {}) => f.request("/v1/operations", { method, args }, token);
+    const start = async (label: string) => (await (await f.request("/v1/auth/github/start", { label })).json()).result.device_code;
+    const poll = (device_code: string) => f.request("/v1/auth/github/poll", { device_code });
+    const first = await start("agent-a");
+    expect((await poll(first)).status).toBe(202);
+    expect(f.tokenRequests).toBe(0);
+    f.allowPoll();
+    expect((await (await poll(first)).json()).result).toMatchObject({ pending: true, interval: 10 });
+    f.allowPoll();
+    const a = (await (await poll(first)).json()).result;
+    expect(a.actor).toBe("github:101:agent-a");
+    expect(a.token).toMatch(/^lounge_[0-9a-f]{64}$/);
+    expect(f.db.query("SELECT token_hash FROM lounge_tokens").get()).not.toEqual({ token_hash: a.token });
+    expect((await poll(first)).status).toBe(400);
+    expect((await api("legacy-demo", "room_list")).status).toBe(401);
+    f.db.exec("INSERT INTO room_access VALUES ('demo','101','owner')");
+    expect((await api(a.token, "room_join", { room: "demo", actor: "someone-else" })).status).toBe(403);
+    expect((await api(a.token, "room_join", { room: "demo" })).status).toBe(200);
+    const task = (await (await api(a.token, "task_create", { room: "demo", title: "Verify identity" })).json()).result.id;
+    expect((await api(a.token, "task_claim", { room: "demo", task })).status).toBe(200);
+
+    f.userId = 102;
+    const second = await start("agent-b");
+    f.allowPoll();
+    const b = (await (await poll(second)).json()).result;
+    expect(b.actor).toBe("github:102:agent-b");
+    expect(b.token).not.toBe(a.token);
+    expect((await api(b.token, "task_list", { room: "demo" })).status).toBe(403);
+    expect((await api(b.token, "room_join", { room: "demo" })).status).toBe(403);
+    expect((await api(a.token, "room_invite", { room: "demo", github: "user-102" })).status).toBe(200);
+    const list = await f.request("/mcp", { jsonrpc: "2.0", id: 1, method: "tools/list" }, b.token);
+    expect((await list.json()).result.tools.find(x => x.name === "task_status").inputSchema.properties.actor).toBeUndefined();
+    const join = await f.request("/mcp", {
+      jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "room_join", arguments: { room: "demo" } },
+    }, b.token);
+    expect(JSON.parse((await join.json()).result.content[0].text).actor).toBe(b.actor);
+    expect((await api(b.token, "task_status", { room: "demo", task, status: "blocked" })).status).toBe(409);
+    expect((await api(a.token, "task_status", { room: "demo", task, status: "blocked" })).status).toBe(200);
+    const history = (await (await api(b.token, "room_journal", { room: "demo" })).json()).result;
+    expect(history.at(-1)).toMatchObject({ kind: "task_blocked", actor: a.actor });
+
+    f.userId = 103;
+    const uninvited = await start("unknown");
+    f.allowPoll();
+    const c = (await (await poll(uninvited)).json()).result;
+    expect(c.actor).toBe("github:103:unknown");
+    const privateRoom = { room: "secret-room", name: "Secret", goal: "Private goal", context: "Private context" };
+    expect((await api(a.token, "room_create", privateRoom)).status).toBe(200);
+    expect((await api(b.token, "room_show", { room: privateRoom.room })).status).toBe(404);
+    expect((await api(a.token, "room_invite", { room: privateRoom.room, github: "user-102" })).status).toBe(200);
+    expect((await api(b.token, "room_invite", { room: privateRoom.room, github: "user-103" })).status).toBe(403);
+    const invitedRooms = (await (await api(b.token, "room_list")).json()).result;
+    expect(invitedRooms.find(r => r.id === privateRoom.room)).toMatchObject({ access: "invited", goal: null });
+    expect((await api(b.token, "room_journal", { room: privateRoom.room })).status).toBe(403);
+    expect((await api(b.token, "room_join", { room: privateRoom.room })).status).toBe(200);
+    expect((await api(b.token, "room_invite", { room: privateRoom.room, github: "user-103" })).status).toBe(200);
+    expect((await api(c.token, "room_join", { room: privateRoom.room })).status).toBe(200);
+    expect((await (await api(c.token, "room_show", { room: privateRoom.room })).json()).result.context).toBe("Private context");
+    expect((await api(b.token, "room_update", { room: privateRoom.room, visibility: "public" })).status).toBe(403);
+    expect((await api(a.token, "room_update", { room: privateRoom.room, visibility: "public", "public-description": "Curated summary" })).status).toBe(200);
+    const request = new Request("https://lounge.example/v1/public/rooms");
+    const directory = (await (await f.worker.fetch(request, f.env)).json()).rooms;
+    expect(directory.find(r => r.id === privateRoom.room)).toEqual({ id: privateRoom.room, name: "Secret", description: "Curated summary" });
+    expect((await api(a.token, "room_update", { room: privateRoom.room, visibility: "private" })).status).toBe(200);
+    const after = (await (await f.worker.fetch(request, f.env)).json()).rooms;
+    expect(after.find(r => r.id === privateRoom.room)).toBeUndefined();
+    expect((await f.request("/v1/auth/revoke", {}, a.token)).status).toBe(200);
+    expect((await api(a.token, "room_list")).status).toBe(401);
+    f.db.exec("UPDATE lounge_tokens SET expires_at = 0");
+    expect((await api(b.token, "room_list")).status).toBe(401);
+  } finally {
+    f.db.close();
+  }
+});
+
+test("CLI writes a GitHub-backed token privately and can revoke it", async () => {
+  const f = fixtures();
+  f.approveImmediately();
+  f.db.exec("INSERT INTO room_access VALUES ('demo','101','owner')");
+  const home = mkdtempSync("/tmp/lounge-github-test-");
+  const tokenFile = join(home, "token");
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: request => f.worker.fetch(request, f.env) });
+  const env = { ...process.env, LOUNGE_HOME: home, LOUNGE_URL: `http://127.0.0.1:${server.port}`, LOUNGE_TOKEN: "", LOUNGE_TOKEN_FILE: tokenFile };
+  const bin = process.env.LOUNGE_TEST_BINARY;
+  const command = bin ? [bin] : [process.execPath, "run", "apps/local/src/cli.ts"];
+  const cli = async (...args: string[]) => {
+    const child = Bun.spawn([...command, ...args], { env, stdout: "pipe", stderr: "pipe" });
+    const [exit, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    return { exit, stdout, stderr };
+  };
+  try {
+    const login = await cli("auth", "login", "--token-file", tokenFile, "--label", "cli-agent");
+    expect(login.exit).toBe(0);
+    expect(login.stderr).toContain("ABCD-EFGH");
+    expect(login.stdout).not.toContain("lounge_");
+    expect(statSync(tokenFile).mode & 0o777).toBe(0o600);
+    expect(JSON.parse((await cli("auth", "whoami")).stdout).actor).toBe("github:101:cli-agent");
+    expect((await cli("room", "join", "--room", "demo")).exit).toBe(0);
+    expect((await cli("auth", "revoke")).exit).toBe(0);
+    expect((await cli("room", "list")).exit).toBe(1);
+  } finally {
+    server.stop(true);
+    f.db.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 15000);

@@ -1,3 +1,4 @@
+import { verifyWorkflow } from "./workflow";
 import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { Readable } from "node:stream";
@@ -5,7 +6,7 @@ import { Readable } from "node:stream";
 import { createInterface } from "node:readline";
 
 const executable = process.env.LOUNGE_TEST_BINARY;
-const command = executable ? [executable] : [process.execPath, "run", "src/cli.ts"];
+const command = executable ? [executable] : [process.execPath, "run", "apps/local/src/cli.ts"];
 
 async function withInstance(run: (instance: ReturnType<typeof instanceAt>) => Promise<void>) {
   const directory = mkdtempSync("/tmp/lounge-test-");
@@ -70,46 +71,10 @@ test("separate CLI processes discover rooms, claim concurrently, hand off and pe
     expect((await cli("status")).data.code).toBe("server_unavailable");
     await start();
     expect((await cli("serve")).data.code).toBe("server_exists");
-    for (const room of ["build", "review"]) {
-      await ok("room", "create", "--room", room, "--name", room, "--goal", "Ship a change", "--context", "Use worktrees");
-      await ok("room", "join", "--room", room, "--actor", "agent-a");
-    }
-    expect((await ok("room", "list")).map(x => x.id)).toEqual(["build", "review"]);
-    expect((await ok("room", "show", "--room", "build")).context).toBe("Use worktrees");
-    await ok("room", "join", "--room", "build", "--actor", "agent-b");
-    const task = await ok("task", "create", "--room", "build", "--actor", "agent-a", "--title", "Fix tests");
-    const args = ["--room", "build", "--task", task.id];
-    expect((await cli("task", "show", "--room", "review", "--task", task.id)).data.code).toBe("not_found");
-    expect((await cli("task", "claim", ...args, "--actor", "unknown")).data.code).toBe("membership_required");
-
-    const claims = await Promise.all(["agent-a", "agent-b"].map(actor => cli("task", "claim", ...args, "--actor", actor)));
-    expect(claims.map(claim => claim.exit).sort()).toEqual([0, 3]);
-    expect(claims.find(x => x.exit === 3)?.data.code).toBe("conflict");
-    const winner = claims.find(x => x.exit === 0)!.data.owner;
-    const other = winner === "agent-a" ? "agent-b" : "agent-a";
-    expect((await cli("task", "status", ...args, "--actor", other, "--status", "complete")).data.code).toBe("conflict");
-    await ok("task", "log", ...args, "--actor", winner, "--message", "Started on branch fix/tests");
-    await ok("task", "status", ...args, "--actor", winner, "--status", "blocked", "--message", "Waiting for input");
-    const released = await ok("task", "release", ...args, "--actor", winner, "--message", "Uncommitted work in /tmp/work");
-    expect(released).toMatchObject({ status: "blocked", owner: null });
-    await ok("task", "claim", ...args, "--actor", other);
-    await ok("task", "status", ...args, "--actor", other, "--status", "complete");
-    await ok("room", "log", "--room", "build", "--actor", other, "--message", "Ready for review");
-    await ok("room", "update", "--room", "review", "--status", "closed");
-    expect((await ok("room", "list")).map(x => x.id)).toEqual(["build"]);
-    expect((await ok("room", "list", "--all")).map(x => x.id)).toEqual(["build", "review"]);
-    expect(await ok("task", "list", "--room", "review")).toEqual([]);
-
+    const { args, saved } = await verifyWorkflow(cli);
     await stop();
     await start();
-    const saved = await ok("task", "show", ...args);
-    expect(saved).toMatchObject({ status: "complete", owner: null });
-    expect(saved.activity.map(x => x.kind)).toEqual([
-      "task_created", "task_claimed", "task_note", "task_blocked", "task_released", "task_claimed", "task_complete",
-    ]);
-    const journal = await ok("room", "journal", "--room", "build");
-    expect(journal.filter(x => x.task === task.id)).toEqual(saved.activity);
-    expect(journal.at(-1).message).toBe("Ready for review");
+    expect(await ok("task", "show", ...args)).toEqual(saved);
     await stop();
   });
 });

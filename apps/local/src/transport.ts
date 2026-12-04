@@ -1,8 +1,8 @@
-import { existsSync, lstatSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { LoungeError } from "./protocol";
+import { LoungeError } from "../../../packages/protocol";
 import { openStore } from "./store";
 
 export const dataDirectory = resolve(process.env.LOUNGE_HOME || join(homedir(), ".lounge"));
@@ -119,7 +119,40 @@ export async function serve() {
   console.error(`Lounge listening at ${socketPath}`);
 }
 
+export function remoteToken() {
+  const tokenFile = process.env.LOUNGE_TOKEN_FILE;
+  const token = process.env.LOUNGE_TOKEN || (tokenFile ? readFileSync(tokenFile, "utf8").trim() : "");
+  if (!token) throw new LoungeError("unauthorized", "Set LOUNGE_TOKEN or LOUNGE_TOKEN_FILE to connect to the hosted test service");
+  return token;
+}
+
+async function callRemote(base: string, method: string, args: Record<string, unknown>) {
+  const url = new URL("/v1/operations", base);
+  const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) {
+    throw new LoungeError("invalid_request", "LOUNGE_URL must use HTTPS or a local loopback address");
+  }
+  if (method === "stop") throw new LoungeError("invalid_request", "Stop is available only for a local Lounge server");
+  const token = remoteToken();
+  const res = await fetch(url, {
+    method: "POST",
+    body: JSON.stringify({ method, args }),
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(5000),
+    redirect: "error",
+  });
+  let data;
+  try {
+    data = await res.json();
+  } catch {
+    throw new LoungeError("remote_response", `Lounge returned an unexpected HTTP ${res.status} response for ${method}`);
+  }
+  if (!data.ok) throw new LoungeError(data.code, data.message);
+  return data.result;
+}
+
 export function call(method: string, args: Record<string, unknown> = {}): Promise<unknown> {
+  if (process.env.LOUNGE_URL) return callRemote(process.env.LOUNGE_URL, method, args);
   return new Promise((resolve, reject) => {
     const body = JSON.stringify({ method, args });
     const req = request({

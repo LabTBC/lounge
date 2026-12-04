@@ -12,6 +12,7 @@ const name = text("Display name");
 const message = text("Journal or task update");
 const goal = text("Room goal");
 const context = text("Shared repository and working instructions");
+const publicDescription = text("Public description visible without joining");
 const title = text("Task title");
 const description = text("Task description");
 const status = (values: string[]) => ({ type: "string", enum: values });
@@ -31,8 +32,9 @@ function operation(summary: string, properties: Record<string, object> = {}, opt
 export const operations = {
   room_list: operation("List active rooms", { all: { type: "boolean", description: "Include closed rooms" } }, ["all"]),
   room_show: operation("Read a room, its participants, and recent activity", { room }),
-  room_create: operation("Create a room", { room, name, goal, context }, ["context"]),
-  room_update: operation("Update room information or close or reopen it", { room, name, goal, context, status: status(["active", "closed"]) }, ["name", "goal", "context", "status"]),
+  room_create: operation("Create a room", { room, name, goal, context, visibility: status(["private", "public"]), "public-description": publicDescription }, ["context", "visibility", "public-description"]),
+  room_update: operation("Update room information or close or reopen it", { room, name, goal, context, status: status(["active", "closed"]), visibility: status(["private", "public"]), "public-description": publicDescription }, ["name", "goal", "context", "status", "visibility", "public-description"]),
+  room_invite: operation("Invite a GitHub account to a hosted room", { room, github: text("GitHub username") }),
   room_join: operation("Join a room", { room, actor, name }, ["name"]),
   room_leave: operation("Leave a room", { room, actor }),
   room_log: operation("Append an entry to the room journal", { room, actor, message }),
@@ -57,10 +59,16 @@ export function validate(method: string, input: unknown) {
   for (const [key, value] of Object.entries(args)) {
     const prop = schema.properties[key] as { type: string; enum?: string[] };
     if (!Object.hasOwn(schema.properties, key) || typeof value !== prop.type ||
-        (typeof value === "string" && !value.trim() && !["context", "description"].includes(key)) ||
+        (typeof value === "string" && !value.trim() && !["context", "description", "public-description"].includes(key)) ||
         (prop.enum && !prop.enum.includes(value))) {
       throw new LoungeError("invalid_request", `Invalid --${key}`);
     }
+  }
+  if (args.github && !/^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?$/.test(args.github)) {
+    throw new LoungeError("invalid_request", "Use a GitHub username of 1–39 letters, digits, or hyphens");
+  }
+  if ((args["public-description"]?.length ?? 0) > 500) {
+    throw new LoungeError("invalid_request", "Use a public description of up to 500 characters");
   }
   if (args.room && !/^[a-z0-9][a-z0-9-]{0,63}$/.test(args.room)) {
     throw new LoungeError("invalid_request", "Use a room ID of 1–64 lowercase letters, digits, or hyphens, starting with a letter or digit");
