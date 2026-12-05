@@ -112,7 +112,7 @@ export function openStore(path: string) {
     }
 
     const member = get("SELECT actor FROM members WHERE room = ? AND actor = ?", room, actor);
-    if (method === "knowledge_search" || method === "knowledge_read" || method === "knowledge_save") {
+    if (method === "knowledge_search" || method === "knowledge_read" || method === "knowledge_save" || method === "knowledge_delete") {
       if (!member) throw new LoungeError("membership_required", `Join room ${room} as ${actor} first`);
       if (method === "knowledge_search") {
         const terms = knowledgeTerms(a.query ?? "");
@@ -124,6 +124,14 @@ export function openStore(path: string) {
         const entry = read(a.entry);
         if (!entry) throw new LoungeError("not_found", "Knowledge entry not found in this room");
         return entry;
+      }
+      if (method === "knowledge_delete") {
+        if (currentRoom.status === "closed") throw new LoungeError("conflict", `Room ${room} is closed`);
+        const existing = read(a.entry);
+        if (!existing) throw new LoungeError("not_found", "Knowledge entry not found in this room");
+        run("DELETE FROM room_knowledge WHERE room = ? AND id = ?", room, a.entry);
+        event(room, null, actor, "knowledge_deleted", `Removed knowledge entry ${existing.title}`);
+        return { room, entry: a.entry, deleted: true };
       }
       if (currentRoom.status === "closed") throw new LoungeError("conflict", `Room ${room} is closed`);
       const id = a.entry ?? crypto.randomUUID();

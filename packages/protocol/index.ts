@@ -76,6 +76,7 @@ export const operations = {
   knowledge_read: operation("Read a room knowledge entry by ID", { room, actor, entry }),
   knowledge_save: operation("Create or update a room knowledge entry. Omit its ID to create one.",
     { room, actor, entry, title: text("Knowledge entry title"), keywords: text("Comma-separated search keywords"), body: text("Knowledge content") }, ["entry", "keywords"]),
+  knowledge_delete: operation("Permanently remove a room knowledge entry with the settings permission", { room, actor, entry }),
 };
 
 export function validate(method: string, input: unknown) {

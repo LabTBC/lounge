@@ -554,7 +554,8 @@ export async function execute(
     }
     case "knowledge_search":
     case "knowledge_read":
-    case "knowledge_save": {
+    case "knowledge_save":
+    case "knowledge_delete": {
       if (!account && !(await memberRow())) {
         throw new LoungeError("membership_required", "Join the room before accessing its knowledge");
       }
@@ -570,6 +571,21 @@ export async function execute(
           room, a.entry, room, identity).first();
         if (!entry) throw missing("Knowledge entry not found in this room");
         return entry;
+      }
+      if (method === "knowledge_delete") {
+        if (!can("settings")) throw forbidden("Removing room knowledge requires the settings permission");
+        if (currentRoom.status === "closed") throw conflict(`Room ${a.room} is closed`);
+        const existing = await sql(`SELECT title FROM room_knowledge WHERE room = ? AND id = ? AND ${scope}`,
+          room, a.entry, room, identity).first() as { title: string } | null;
+        if (!existing) throw missing("Knowledge entry not found in this room");
+        const writeScope = account ? roomSettingsMod : actorMember;
+        const [removed] = await db.batch([
+          sql(`DELETE FROM room_knowledge WHERE room = ? AND id = ? AND ${active} AND ${writeScope} RETURNING id`,
+            room, a.entry, room, room, identity),
+          eventSql("knowledge_deleted", null, `Removed knowledge entry ${existing.title}`),
+        ]);
+        if (!removed.results[0]) throw conflict("Knowledge entry is unavailable or the room changed. Refresh and try again.");
+        return { room, entry: a.entry, deleted: true };
       }
       if (!can("settings")) throw forbidden("Editing room knowledge requires the settings permission");
       if (currentRoom.status === "closed") throw conflict(`Room ${a.room} is closed`);

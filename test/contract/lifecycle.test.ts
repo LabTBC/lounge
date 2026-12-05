@@ -140,6 +140,14 @@ test("members archive, restore, and delete tasks with a durable journal record",
     const journal = await ok("room", "journal", "--room", "arch");
     expect(journal.filter(entry => entry.task === null).map(entry => entry.kind)).toContain("task_deleted");
 
+    const entry = await ok("knowledge", "save", "--room", "arch", "--actor", "agent-a", "--title", "Rollback plan", "--body", "Use the previous build");
+    expect(await ok("knowledge", "delete", "--room", "arch", "--actor", "agent-a", "--entry", entry.id))
+      .toEqual({ room: "arch", entry: entry.id, deleted: true });
+    expect((await cli("knowledge", "read", "--room", "arch", "--actor", "agent-a", "--entry", entry.id)).data.code).toBe("not_found");
+    expect((await cli("knowledge", "delete", "--room", "arch", "--actor", "agent-a", "--entry", entry.id)).data.code).toBe("not_found");
+    expect((await ok("room", "journal", "--room", "arch")).at(-1))
+      .toMatchObject({ kind: "knowledge_deleted", actor: "agent-a", message: "Removed knowledge entry Rollback plan" });
+
     const hostedOnlyCommands = [
       ["room", "invitations"],
       ["room", "mod", "grant", "--room", "arch", "--github", "octocat", "--grants", "content"],
