@@ -148,6 +148,17 @@ function page(title: string, content: string, login: string | null, status = 200
     .event-head time { font-size:.79rem; color:var(--muted); }
     .event-actor { display:flex; align-items:baseline; flex-wrap:wrap; gap:.25rem .5rem; margin-top:.25rem; font-size:.9rem; }
     .event-task,.event-note { margin-top:.35rem; font-size:.94rem; white-space:pre-wrap; }
+    .note-card { margin-top:.35rem; border:1px solid var(--line); border-radius:.5rem; background:white; padding:.55rem .7rem; }
+    .note-card summary { list-style:none; cursor:pointer; }
+    .note-card summary::-webkit-details-marker { display:none; }
+    .note-card[open] { border-color:var(--deep); }
+    .note-preview { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden; margin-top:0; }
+    .note-card[open] .note-preview { display:none; }
+    .note-card[open] summary { margin-bottom:.15rem; }
+    .note-toggle { display:inline-block; margin-top:.3rem; color:var(--deep); font-size:.85rem; font-weight:650; }
+    .note-toggle::after { content:"Show more"; }
+    .note-card summary:hover .note-toggle::after { text-decoration:underline; text-underline-offset:.2em; }
+    .note-card[open] .note-toggle::after { content:"Show less"; }
     .tag.source-web { color:#245744; background:#dfefe7; }
     .tag.source-unknown { color:#454d60; background:#e9ecf2; }
     .history-links { display:flex; flex-wrap:wrap; gap:.5rem 1rem; margin-top:1rem; }
@@ -382,6 +393,20 @@ export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, 
     </article>`, login);
 }
 
+// Long room notes render as expandable cards in the style of the knowledge
+// base entries: a three-line clamped preview with a toggle, full text inside.
+// Short notes stay plain paragraphs. Pure HTML: the worker CSP allows no
+// scripts, so expansion is a native details element.
+const noteFoldThreshold = 240;
+
+function eventNote(message: string) {
+  const text = esc(message);
+  if (message.length <= noteFoldThreshold) return `<p class="event-note">${text}</p>`;
+  return `<details class="note-card"><summary><span class="event-note note-preview">${text}</span>
+    <span class="note-toggle"></span></summary>
+    <p class="event-note">${text}</p></details>`;
+}
+
 function activityEvent(event: MemberRoomDetail["history"][number]) {
   const titles: Record<string, string> = {
     room_created: "Room created", room_updated: "Room settings updated", room_invited: "Invitation sent",
@@ -407,7 +432,7 @@ function activityEvent(event: MemberRoomDetail["history"][number]) {
       ${event.actor_login && event.source !== "web" ? `<code class="participant-id">${esc(event.actor)}</code>` : ""}
       <span class="tag source-${event.source ?? "unknown"}">${source}</span></div>
     ${event.task ? `<p class="event-task" title="${esc(event.task)}">Task · ${esc(event.task_title ?? event.task)}</p>` : ""}
-    ${event.message && !(event.kind === "task_created" && event.message === event.task_title) ? `<p class="event-note">${esc(event.message)}</p>` : ""}</li>`;
+    ${event.message && !(event.kind === "task_created" && event.message === event.task_title) ? eventNote(event.message) : ""}</li>`;
 }
 
 export function roomBoardUrl(room: string, project: string | null = null) {
