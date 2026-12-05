@@ -2,6 +2,7 @@
 
 ## 2026-12-04
 
+- Added self-join for public rooms. New public rooms allow any signed-in GitHub account to join without an invitation by default; the room page shows a join button, `room_show` and `room_list` expose `self_join`, and owners or settings moderators can turn it off per room. Banned accounts can never self-join, and private rooms keep requiring invitations. Migration `0009` adds the column; existing rooms keep their current behavior until enabled.
 - Added Reddit-style room roles. The owner keeps every permission and appoints moderators with a subset of `settings`, `members`, and `content`, ordered by seniority: moderators only change moderators below them and only grant permissions they hold.
 - Invitations, removal, bans, and unbans now require the `members` permission; room settings require `settings`; task and project moderation require `content`.
 - Tasks gained a reversible archived state hidden from members, plus permanent deletion by content moderators with a journal record. Projects can be created, archived, restored, and deleted by content moderators. Members move tasks they own.

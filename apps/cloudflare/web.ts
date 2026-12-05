@@ -3,7 +3,7 @@ import { hash } from "./auth";
 import { githubAuthorizeUrl, githubCallbackPath, githubIdentity } from "./github-browser";
 import type { OAuthEnv } from "./mcp-oauth";
 import { createBoardTask, createRoomProject, execute, memberRooms, memberRoomBoard, memberRoomDetail, moveBoardTask, type D1 } from "./store";
-import { createRoomPage, createRoomPath, roomBoardPage, roomBoardUrl, roomPage, roomsPage, webMessage, type RoomDraft } from "./web-pages";
+import { createRoomPage, createRoomPath, publicRoomJoinPage, roomBoardPage, roomBoardUrl, roomPage, roomsPage, webMessage, type RoomDraft } from "./web-pages";
 
 const sessionCookie = "__Host-lounge-session";
 const loginCookie = "__Host-lounge-web-login";
@@ -43,6 +43,7 @@ async function createRoom(request: Request, db: D1, githubId: string, login: str
   const draft: RoomDraft = {
     name: field("name"), room: field("room"), goal: field("goal"), context: field("context"),
     visibility: field("visibility") || "private", "public-description": field("public-description"),
+    "self-join": form.get("self-join") === "on",
   };
   if (!draft.name || !draft.room || !draft.goal) {
     return createRoomPage(login, draft, { message: "Enter a room name, room ID, and goal.", status: 400 });
@@ -119,7 +120,8 @@ export async function handleWeb(
   const signOut = path === "/auth/web/sign-out";
   const newRoom = path === createRoomPath;
   const boardRoom = boardPath.exec(path)?.[1];
-  const methods = signOut ? ["POST"] : newRoom || boardRoom ? ["GET", "POST"] : ["GET"];
+  const roomPageSlug = roomPath.exec(path)?.[1];
+  const methods = signOut ? ["POST"] : newRoom || boardRoom || roomPageSlug ? ["GET", "POST"] : ["GET"];
   if (!methods.includes(request.method)) return new Response(null, { status: 405, headers: { Allow: methods.join(", ") } });
   if (!enabled) return webMessage("Web sign-in is unavailable", "Try again later or return to the Lounge homepage.", 503);
   if (request.method === "POST" && request.headers.get("Origin") !== url.origin) {
@@ -174,8 +176,7 @@ export async function handleWeb(
     }
 
     const slug = roomPath.exec(path)?.[1];
-    if (!slug && !boardRoom && !newRoom && path !== "/rooms") return webMessage("Room not found", "Check the room address and try again.", 404);
-    const user = sessionHash && await db.prepare(
+    if (!slug && !boardRoom && !newRoom && path !== "/rooms") return webMessage("Room not found", "Check the room address and try again.", 404);    const user = sessionHash && await db.prepare(
       "SELECT github_id, github_login FROM web_sessions WHERE token_hash = ? AND expires_at > ?",
     ).bind(sessionHash, now()).first();
     if (!user) return request.method === "POST"
@@ -189,8 +190,26 @@ export async function handleWeb(
     const cursor = Number(url.searchParams.get("before"));
     const before = Number.isSafeInteger(cursor) && cursor > 0 ? cursor : null;
     const detail = await memberRoomDetail(db, githubId, slug, before);
-    return detail ? roomPage(login, detail, before)
-      : webMessage("Room not found", "This room may be unavailable to your GitHub account.", 404, login);
+    if (detail) return roomPage(login, detail, before);
+    const open = await db.prepare(
+      "SELECT id, name, public_description, self_join FROM rooms WHERE id = ? AND visibility = 'public' AND status = 'active'",
+    ).bind(slug).first() as { id: string; name: string; public_description: string | null; self_join: number } | null;
+    if (open?.self_join === 1) {
+      if (request.method === "POST") {
+        const form = await request.formData().catch(() => null);
+        if (form?.get("action") !== "join") return publicRoomJoinPage(login, open);
+        try {
+          await execute(db, "room_join", { room: slug, actor: `github:${githubId}:web` },
+            { githubId, login, actor: `github:${githubId}:web` }, undefined, "web");
+        } catch (error) {
+          if (!(error instanceof LoungeError)) throw error;
+          return webMessage("Could not join the room", "The room may be closed, or your account may be banned. Try again later.", 403, login);
+        }
+        return redirect("/rooms/" + encodeURIComponent(slug));
+      }
+      return publicRoomJoinPage(login, open);
+    }
+    return webMessage("Room not found", "This room may be unavailable to your GitHub account.", 404, login);
   } catch (error) {
     console.error("Lounge web request failed", error instanceof Error ? error.name : "Unknown error");
     return webMessage("Lounge is temporarily unavailable", "Return to My rooms and try again.", 502);

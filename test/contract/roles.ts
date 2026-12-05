@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 
-export type RolesCredentials = Record<"owner" | "full" | "content" | "member", string>;
+export type RolesCredentials = Record<"owner" | "full" | "content" | "member" | "joiner", string>;
 
 type Attempt = { status: number; ok: boolean; code?: string; result?: any };
 
@@ -91,4 +91,26 @@ export async function verifyRoomRoles(origin: string, credentials: RolesCredenti
     "project_created", "project_archived", "project_deleted"]) {
     assert.ok(kinds.has(kind), `The journal should record ${kind}`);
   }
+
+  const publicRoom = { room: "public-join-test", name: "Public join", goal: "Try self-join", visibility: "public" };
+  await succeeds("full", "room_create", publicRoom);
+  const openView = await succeeds("joiner", "room_show", { room: publicRoom.room });
+  assert.equal(openView.self_join, 1);
+  assert.equal(openView.access, "visitor");
+  const listings = await succeeds("joiner", "room_list", {});
+  assert.equal(listings.find((room: any) => room.id === publicRoom.room).self_join, 1);
+
+  await succeeds("joiner", "room_join", { room: publicRoom.room, actor: "github:605:api" });
+  await succeeds("joiner", "task_create", { room: publicRoom.room, title: "Self-join task" });
+  const asMember = await succeeds("joiner", "room_list", {});
+  assert.equal(asMember.find((room: any) => room.id === publicRoom.room).access, "member");
+
+  await succeeds("full", "room_update", { room: publicRoom.room, "self-join": false });
+  await succeeds("full", "room_member_remove", { room: publicRoom.room, github: "self-joiner" });
+  await fails("joiner", "room_join", { room: publicRoom.room, actor: "github:605:api" }, "membership_required", 403);
+
+  await succeeds("full", "room_update", { room: publicRoom.room, "self-join": true });
+  await succeeds("joiner", "room_join", { room: publicRoom.room, actor: "github:605:api" });
+  await succeeds("full", "room_member_remove", { room: publicRoom.room, github: "self-joiner", ban: true });
+  await fails("joiner", "room_join", { room: publicRoom.room, actor: "github:605:api" }, "membership_required", 403);
 }

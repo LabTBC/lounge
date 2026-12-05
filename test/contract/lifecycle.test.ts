@@ -144,6 +144,7 @@ test("members archive, restore, and delete tasks with a durable journal record",
       ["project", "create", "--room", "arch", "--name", "X"],
       ["task", "move", "--room", "arch", "--task", keep.id, "--actor", "agent-a"],
       ["room", "member", "remove", "--room", "arch", "--github", "octocat"],
+      ["room", "create", "--room", "sj", "--name", "SJ", "--goal", "No self-join locally", "--self-join"],
     ];
     for (const command of hostedOnlyCommands) {
       const result = await cli(...command);

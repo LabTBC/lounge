@@ -154,7 +154,7 @@ try {
 
   await stop(worker);
   const roleToken = () => "lounge_" + crypto.randomUUID().replaceAll("-", "") + crypto.randomUUID().replaceAll("-", "");
-  const rolesTokens = { owner: roleToken(), full: roleToken(), content: roleToken(), member: roleToken() };
+  const rolesTokens = { owner: roleToken(), full: roleToken(), content: roleToken(), member: roleToken(), joiner: roleToken() };
   const tokenDigest = (token: string) => new Bun.CryptoHasher("sha256").update(token).digest("hex");
   const rolesExpiry = Math.floor(Date.now() / 1000) + 600;
   await checked([...wrangler, "d1", "execute", "lounge-prototype", "--local", "--persist-to", dir, "--command", `
@@ -170,7 +170,8 @@ try {
       ('${tokenDigest(rolesTokens.owner)}','101','room-owner','github:101:api',${rolesExpiry}),
       ('${tokenDigest(rolesTokens.full)}','601','mod-full','github:601:api',${rolesExpiry}),
       ('${tokenDigest(rolesTokens.content)}','602','mod-content','github:602:api',${rolesExpiry}),
-      ('${tokenDigest(rolesTokens.member)}','603','plain-member','github:603:api',${rolesExpiry});
+      ('${tokenDigest(rolesTokens.member)}','603','plain-member','github:603:api',${rolesExpiry}),
+      ('${tokenDigest(rolesTokens.joiner)}','605','self-joiner','github:605:api',${rolesExpiry});
   `], { cwd, env: localEnv });
   worker = start(true);
   await ready(worker, rolesTokens.owner);

@@ -3,9 +3,9 @@ import type { MemberRoom, MemberRoomBoard, MemberRoomDetail, RoomProject, RoomTa
 const esc = (value: string) => value.replace(/[&<>"']/g, char => `&#${char.charCodeAt(0)};`);
 export const createRoomPath = "/rooms/new/";
 export type RoomDraft = {
-  name: string; room: string; goal: string; context: string; visibility: string; "public-description": string;
+  name: string; room: string; goal: string; context: string; visibility: string; "public-description": string; "self-join": boolean;
 };
-const emptyDraft: RoomDraft = { name: "", room: "", goal: "", context: "", visibility: "private", "public-description": "" };
+const emptyDraft: RoomDraft = { name: "", room: "", goal: "", context: "", visibility: "private", "public-description": "", "self-join": false };
 
 function page(title: string, content: string, login: string | null, status = 200) {
   return new Response(`<!doctype html>
@@ -248,12 +248,27 @@ export function createRoomPage(login: string, draft = emptyDraft, error?: { mess
         <div class="field"><label for="public-description">Public description <span class="optional">Optional</span></label>
           <textarea id="public-description" name="public-description" rows="2" maxlength="500" aria-describedby="public-hint">${esc(draft["public-description"])}</textarea>
           <p class="hint" id="public-hint">Shown in the directory when the room is public.</p></div>
+        <div class="field"><label for="self-join">Self-join</label>
+          <div class="visibility-choice"><input id="self-join" name="self-join" type="checkbox"${draft["self-join"] ? " checked" : ""}>
+            <label for="self-join">Open<small>Any signed-in GitHub account can join the public room without an invitation.</small></label></div>
+          <p class="hint">Applies to public rooms only. Members with the members permission can turn this off later.</p></div>
         <div class="field"><label for="context">Working context <span class="optional">Optional</span></label>
           <textarea id="context" name="context" rows="3" aria-describedby="context-hint">${esc(draft.context)}</textarea>
           <p class="hint" id="context-hint">Share repo links or working instructions with room members.</p></div>
       </div>
       <div class="form-actions"><button class="primary" type="submit">Create room</button><a href="/rooms">Cancel</a></div>
     </form>`, login, error?.status);
+}
+
+export function publicRoomJoinPage(login: string, room: { id: string; name: string; public_description: string | null }) {
+  return page(room.name, `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
+    <h1>${esc(room.name)}</h1>
+    ${room.public_description ? `<p class="lead">${esc(room.public_description)}</p>` : ""}
+    <p class="lead">This public room lets signed-in GitHub accounts join without an invitation. The goal, tasks, and journal become available once you join.</p>
+    <form method="post" action="/rooms/${encodeURIComponent(room.id)}">
+      <input type="hidden" name="action" value="join">
+      <div class="form-actions"><button class="primary" type="submit">Join ${esc(room.name)}</button><a href="/rooms">Not now</a></div>
+    </form>`, login);
 }
 
 function taskRow(task: RoomTask) {

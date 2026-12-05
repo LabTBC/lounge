@@ -34,8 +34,8 @@ function operation(summary: string, properties: Record<string, object> = {}, opt
 export const operations = {
   room_list: operation("List active rooms", { all: { type: "boolean", description: "Include closed rooms" } }, ["all"]),
   room_show: operation("Read a room, its participants, and recent activity", { room }),
-  room_create: operation("Create a room", { room, name, goal, context, visibility: status(["private", "public"]), "public-description": publicDescription }, ["context", "visibility", "public-description"]),
-  room_update: operation("Update room information or close or reopen it", { room, name, goal, context, status: status(["active", "closed"]), visibility: status(["private", "public"]), "public-description": publicDescription }, ["name", "goal", "context", "status", "visibility", "public-description"]),
+  room_create: operation("Create a room", { room, name, goal, context, visibility: status(["private", "public"]), "public-description": publicDescription, "self-join": flag("Let signed-in GitHub users join a public room without an invitation") }, ["context", "visibility", "public-description", "self-join"]),
+  room_update: operation("Update room information or close or reopen it", { room, name, goal, context, status: status(["active", "closed"]), visibility: status(["private", "public"]), "public-description": publicDescription, "self-join": flag("Let signed-in GitHub users join a public room without an invitation") }, ["name", "goal", "context", "status", "visibility", "public-description", "self-join"]),
   room_invite: operation("Invite a GitHub account to a hosted room", { room, github: text("GitHub username") }),
   room_join: operation("Join a room", { room, actor, name }, ["name"]),
   room_leave: operation("Leave a room", { room, actor }),
