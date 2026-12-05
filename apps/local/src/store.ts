@@ -1,8 +1,9 @@
 import { Database } from "bun:sqlite";
 import { LoungeError, validate } from "../../../packages/protocol";
+import { knowledgeFields, knowledgePageSize, knowledgeSearch, knowledgeTerms, normalizeKnowledgeText } from "../../../packages/protocol/knowledge";
 
 type Value = string | number | null;
-type Room = { id: string; status: "active" | "closed" };
+type Room = { id: string; goal: string; context: string; status: "active" | "closed" };
 type Task = { id: string; title: string; status: string; owner: string | null };
 
 export function openStore(path: string) {
@@ -34,6 +35,12 @@ export function openStore(path: string) {
       CREATE INDEX IF NOT EXISTS tasks_room ON tasks(room);
       CREATE INDEX IF NOT EXISTS activity_room ON activity(room, id);
       CREATE INDEX IF NOT EXISTS activity_task ON activity(task, id);
+      CREATE TABLE IF NOT EXISTS room_knowledge (
+        id TEXT PRIMARY KEY NOT NULL, room TEXT NOT NULL REFERENCES rooms(id), title TEXT NOT NULL,
+        keywords TEXT NOT NULL, body TEXT NOT NULL, search_text TEXT NOT NULL,
+        updated_by TEXT NOT NULL, updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS room_knowledge_recent ON room_knowledge(room, updated_at DESC, id);
     `);
   } catch (error) {
     db.close();
@@ -90,7 +97,8 @@ export function openStore(path: string) {
       case "task_list":
         return all("SELECT * FROM tasks WHERE room = ? AND archived = 0 ORDER BY rowid", room);
       case "task_show":
-        return { ...currentTask, activity: all("SELECT * FROM activity WHERE task = ? ORDER BY id", task) };
+        return { ...currentTask, room_context: { goal: currentRoom.goal, context: currentRoom.context },
+          activity: all("SELECT * FROM activity WHERE task = ? ORDER BY id", task) };
       case "room_update":
         if ([name, goal, context, status].every(value => value === undefined)) {
           throw new LoungeError("invalid_request", "Supply a room field to update");
@@ -103,8 +111,36 @@ export function openStore(path: string) {
         return get("SELECT * FROM rooms WHERE id = ?", room);
     }
 
-    if (currentRoom.status === "closed") throw new LoungeError("conflict", `Room ${room} is closed`);
     const member = get("SELECT actor FROM members WHERE room = ? AND actor = ?", room, actor);
+    if (method === "knowledge_search" || method === "knowledge_read" || method === "knowledge_save") {
+      if (!member) throw new LoungeError("membership_required", `Join room ${room} as ${actor} first`);
+      if (method === "knowledge_search") {
+        const terms = knowledgeTerms(a.query ?? "");
+        const matches = all(knowledgeSearch(terms), room, ...terms);
+        return { entries: matches.slice(0, knowledgePageSize), more: matches.length > knowledgePageSize };
+      }
+      const read = (id: string) => get(`SELECT ${knowledgeFields} FROM room_knowledge WHERE room = ? AND id = ?`, room, id);
+      if (method === "knowledge_read") {
+        const entry = read(a.entry);
+        if (!entry) throw new LoungeError("not_found", "Knowledge entry not found in this room");
+        return entry;
+      }
+      if (currentRoom.status === "closed") throw new LoungeError("conflict", `Room ${room} is closed`);
+      const id = a.entry ?? crypto.randomUUID();
+      const keywords = a.keywords?.trim() ?? "";
+      const values = [title.trim(), keywords, a.body, normalizeKnowledgeText(`${title} ${keywords} ${a.body}`), actor, new Date().toISOString()];
+      if (a.entry) {
+        const updated = run(`UPDATE room_knowledge SET title = ?, keywords = ?, body = ?, search_text = ?, updated_by = ?, updated_at = ?
+          WHERE room = ? AND id = ?`, ...values, room, id);
+        if (!updated.changes) throw new LoungeError("not_found", "Knowledge entry not found in this room");
+      } else {
+        run(`INSERT INTO room_knowledge (id, room, title, keywords, body, search_text, updated_by, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, id, room, ...values);
+      }
+      event(room, null, actor, "knowledge_saved", title.trim());
+      return read(id);
+    }
+    if (currentRoom.status === "closed") throw new LoungeError("conflict", `Room ${room} is closed`);
     if (method === "room_join") {
       if (!member) {
         run("INSERT INTO members (room, actor, name) VALUES (?, ?, ?)", room, actor, name ?? actor);
@@ -156,7 +192,8 @@ export function openStore(path: string) {
         const result = run("UPDATE tasks SET owner = ?, status = 'in_progress' WHERE id = ? AND owner IS NULL AND status IN ('open', 'blocked') AND archived = 0", actor, task);
         if (!result.changes) throw new LoungeError("conflict", "Task is already claimed or complete");
         event(room, task, actor, "task_claimed");
-        break;
+        return { ...get("SELECT * FROM tasks WHERE id = ?", task),
+          room_context: { goal: currentRoom.goal, context: currentRoom.context } };
       }
       case "task_release":
       case "task_status": {

@@ -110,11 +110,36 @@ export async function verifyWebRooms(origin: string) {
   assert.equal(publicRoom.headers.get("Location"), "/rooms/web-created-public");
   const visitor = "__Host-lounge-session=" + "b".repeat(64);
   assert.match(await (await callWith("/rooms/web-created-public", visitor)).text(), /Join Web-created public room/);
+  const kbPath = "/rooms/web-created-public/knowledge";
+  const knowledgePost = (details: Record<string, string>, credential = cookie) => call(kbPath, {
+    method: "POST", headers: { Origin: origin, Cookie: credential }, body: new URLSearchParams(details),
+  });
+  const entry = { title: "Release checklist", keywords: "architecture, rollback", body: "A private checklist <script>alert(1)</script>" };
+  assert.equal((await callWith(kbPath, visitor)).status, 404);
+  const createdEntry = await knowledgePost(entry);
+  assert.equal(createdEntry.status, 303);
+  const entryPath = createdEntry.headers.get("Location")!;
+  assert.ok(entryPath.startsWith(kbPath + "?entry="));
+  assert.equal((await callWith(entryPath, visitor)).status, 404);
   const joinedOnWeb = await call("/rooms/web-created-public", {
     method: "POST", headers: { Origin: origin, Cookie: visitor }, body: new URLSearchParams({ action: "join" }),
   });
   assert.equal(joinedOnWeb.status, 303);
   assert.match(await (await callWith("/rooms/web-created-public", visitor)).text(), /@web-visitor[\s\S]*No tasks/);
+  const browse = await (await callWith(kbPath, visitor)).text();
+  assert.match(browse, /Browse by keyword[\s\S]*q=architecture[\s\S]*Recent entries[\s\S]*Release checklist/);
+  const results = await (await callWith(kbPath + "?q=ROLLBACK", visitor)).text();
+  assert.match(results, /Search results[\s\S]*Release checklist/);
+  assert.match(await (await callWith(kbPath + "?q=unrelated", visitor)).text(), /No entries match/);
+  const document = await (await callWith(entryPath, visitor)).text();
+  assert.match(document, /A private checklist &#60;script&#62;/);
+  assert.doesNotMatch(document, /Edit entry|<script>alert/);
+  assert.equal((await knowledgePost(entry, visitor)).status, 403);
+  const id = new URL(entryPath, origin).searchParams.get("entry")!;
+  assert.equal((await knowledgePost({ ...entry, entry: id, body: "Updated checklist" })).status, 303);
+  assert.match(await (await callWith(entryPath, visitor)).text(), /Updated checklist/);
+  assert.equal((await callWith("/rooms/web-owned/knowledge?entry=" + id, cookie)).status, 404);
+  assert.match(await (await callWith("/rooms/web-created-public", cookie)).text(), /Knowledge entry saved[\s\S]*source-web/);
   assert.equal((await callWith("/rooms/web-created-private", visitor)).status, 404);
   const inviteOnly = await post({ ...draft, room: "web-invite-only", name: "Invitation-only public room", visibility: "public" }, cookie);
   assert.equal(inviteOnly.status, 303);
@@ -174,6 +199,14 @@ export async function verifyWebRooms(origin: string) {
   assert.match(updatedOverview, /Task project changed[\s\S]*Moved to Release planning/);
 
   const settings = "/rooms/web-created-public/settings";
+  const contextUpdate = await call(settings, {
+    method: "POST", headers: { Origin: origin, Cookie: cookie },
+    body: new URLSearchParams({ name: "Web-created public room", handle: "web-created-public",
+      goal: "Deliver the release safely", context: "Verify in staging first" }),
+  });
+  assert.equal(contextUpdate.status, 303);
+  const knowledgeContext = await (await callWith(kbPath, visitor)).text();
+  assert.match(knowledgeContext, /Deliver the release safely[\s\S]*Shared room context[\s\S]*Verify in staging first/);
   const update = (path: string, name: string, handle: string, credential = cookie) => call(path, {
     method: "POST", headers: { Origin: origin, Cookie: credential }, body: new URLSearchParams({ name, handle }),
   });

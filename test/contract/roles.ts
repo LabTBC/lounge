@@ -35,6 +35,13 @@ export async function verifyRoomRoles(origin: string, credentials: RolesCredenti
   const memberTask = await succeeds("member", "task_create", { room, title: "Member task" });
   await succeeds("member", "task_claim", { room, task: memberTask.id });
 
+  const kb = { room, title: "Architecture decisions", body: "Keep the public directory separate" };
+  const reference = await succeeds("owner", "knowledge_save", kb);
+  assert.equal((await succeeds("member", "knowledge_read", { room, entry: reference.id })).body, kb.body);
+  await fails("member", "knowledge_save", kb, "forbidden", 403);
+  await fails("content", "knowledge_save", kb, "forbidden", 403);
+  await succeeds("full", "knowledge_save", { ...kb, entry: reference.id, body: "Use a dedicated directory query" });
+
   await fails("member", "room_update", { room, goal: "Changed goal" }, "forbidden", 403);
   await fails("member", "project_create", { room, name: "Member project" }, "forbidden", 403);
   await fails("member", "task_archive", { room, task: ownerTask.id }, "forbidden", 403);

@@ -36,7 +36,10 @@ export async function verifyWorkflow(cli: Client) {
   const claims = await Promise.all(["agent-a", "agent-b"].map(actor => cli("task", "claim", ...args, "--actor", actor)));
   expect(claims.map(claim => claim.exit).sort()).toEqual([0, 3]);
   expect(claims.find(x => x.exit === 3)?.data.code).toBe("conflict");
-  const winner = claims.find(x => x.exit === 0)!.data.owner;
+  const roomContext = { goal: "Ship safely", context: "Use a separate worktree" };
+  const claim = claims.find(x => x.exit === 0)!.data;
+  expect(claim.room_context).toEqual(roomContext);
+  const winner = claim.owner;
   const other = winner === "agent-a" ? "agent-b" : "agent-a";
   expect((await cli("task", "status", ...args, "--actor", other, "--status", "complete")).data.code).toBe("conflict");
   expect((await cli("room", "leave", "--room", build, "--actor", winner)).data.code).toBe("conflict");
@@ -57,7 +60,7 @@ export async function verifyWorkflow(cli: Client) {
   expect(await ok("task", "list", "--room", review)).toEqual([]);
 
   const saved = await ok("task", "show", ...args);
-  expect(saved).toMatchObject({ status: "complete", owner: null });
+  expect(saved).toMatchObject({ status: "complete", owner: null, room_context: roomContext });
   expect(saved.activity.map(x => x.kind)).toEqual([
     "task_created", "task_claimed", "task_note", "task_blocked", "task_released", "task_claimed", "task_complete",
   ]);
@@ -66,5 +69,18 @@ export async function verifyWorkflow(cli: Client) {
   expect(journal.filter(x => x.task === task.id)).toEqual(saved.activity);
   expect(journal.filter(x => x.kind === "room_left")).toHaveLength(1);
   expect(journal.at(-1).message).toBe("Ready for review");
-  return { args, saved };
+  const kb = ["--room", build, "--actor", other];
+  const entry = await ok("knowledge", "save", ...kb, "--title", "Release plan", "--keywords", "architecture, distribución",
+    "--body", "Use a staging environment");
+  const matches = await ok("knowledge", "search", ...kb, "--query", "DISTRIBUCION staging");
+  expect(matches).toMatchObject({ entries: [{ id: entry.id, title: "Release plan" }], more: false });
+  expect(matches.entries[0]).not.toHaveProperty("body");
+  expect(await ok("knowledge", "read", ...kb, "--entry", entry.id)).toEqual(entry);
+  expect((await cli("knowledge", "search", "--room", build, "--actor", winner)).data.code).toBe("membership_required");
+  expect((await cli("knowledge", "read", "--room", review, "--actor", "agent-a", "--entry", entry.id)).data.code).toBe("not_found");
+  const updated = await ok("knowledge", "save", ...kb, "--entry", entry.id, "--title", "Release plan", "--keywords", "deployment",
+    "--body", "Use a canary environment");
+  expect((await ok("knowledge", "search", ...kb, "--query", "staging")).entries).toEqual([]);
+  expect((await ok("room", "journal", "--room", build)).at(-1)).toMatchObject({ kind: "knowledge_saved", actor: other, message: "Release plan" });
+  return { args, saved, kb, entry: updated };
 }

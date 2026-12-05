@@ -71,10 +71,11 @@ test("separate CLI processes discover rooms, claim concurrently, hand off and pe
     expect((await cli("status")).data.code).toBe("server_unavailable");
     await start();
     expect((await cli("serve")).data.code).toBe("server_exists");
-    const { args, saved } = await verifyWorkflow(cli);
+    const { args, saved, kb, entry } = await verifyWorkflow(cli);
     await stop();
     await start();
     expect(await ok("task", "show", ...args)).toEqual(saved);
+    expect(await ok("knowledge", "read", ...kb, "--entry", entry.id)).toEqual(entry);
     await stop();
   });
 });

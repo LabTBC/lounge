@@ -1,4 +1,4 @@
-import type { MemberRoom, MemberRoomBoard, MemberRoomDetail, RoomProject, RoomTask } from "./store";
+import type { MemberRoom, MemberRoomBoard, MemberRoomDetail, MemberRoomKnowledge, RoomProject, RoomTask } from "./store";
 
 const esc = (value: string) => value.replace(/[&<>"']/g, char => `&#${char.charCodeAt(0)};`);
 export const createRoomPath = "/rooms/new/";
@@ -120,7 +120,7 @@ function page(title: string, content: string, login: string | null, status = 200
     .empty { margin-top:1.2rem; border-top:1px solid var(--line); padding-top:1rem; }
     .owner { display:block; max-width:34ch; margin-top:.25rem; color:var(--muted); font-size:.85rem; overflow-wrap:anywhere; }
     .room-meta { margin-top:1rem; }
-    .room-tabs { display:flex; gap:1.2rem; margin-top:1.4rem; border-bottom:1px solid var(--line); }
+    .room-tabs { display:flex; flex-wrap:wrap; gap:0 1.2rem; margin-top:1.4rem; border-bottom:1px solid var(--line); }
     .room-tabs a { display:inline-flex; align-items:center; min-height:2.75rem; padding-inline:.25rem; text-decoration:none; font-weight:650; }
     .room-tabs a[aria-current] { border-bottom:3px solid var(--accent); color:var(--ink); }
     .room-tabs a:hover { text-decoration:underline; }
@@ -150,6 +150,27 @@ function page(title: string, content: string, login: string | null, status = 200
     .board-move summary { color:var(--deep); cursor:pointer; }
     .board-move form { display:grid; gap:.4rem; margin-top:.45rem; }
     .board-move button { justify-self:start; }
+    .working-context { margin-top:1.3rem; padding:.75rem 1rem; border:1px solid var(--line); border-radius:.5rem; background:white; }
+    .working-context summary,.knowledge-form summary { color:var(--deep); cursor:pointer; font-weight:650; }
+    .working-context p,.entry-body { white-space:pre-wrap; overflow-wrap:anywhere; }
+    .working-context p { margin-top:.5rem; }
+    .knowledge-layout { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.35fr); gap:clamp(1.5rem,4vw,3rem); margin-top:1.9rem; }
+    .knowledge-search { display:flex; flex-wrap:wrap; align-items:end; gap:.45rem; }
+    .knowledge-search .field { flex:1 1 10rem; }
+    .knowledge-topics { display:flex; flex-wrap:wrap; gap:.4rem; margin:.75rem 0 1.25rem; }
+    .knowledge-topics a { padding:.25rem .6rem; border:1px solid var(--line); border-radius:1rem; background:white; color:var(--deep); font-size:.85rem; overflow-wrap:anywhere; }
+    .knowledge-topics a:hover { border-color:var(--deep); }
+    .knowledge-results { display:grid; gap:.55rem; margin-top:.65rem; }
+    .knowledge-results li { border:1px solid var(--line); border-radius:.5rem; background:white; overflow:hidden; }
+    .knowledge-results li:has(a[aria-current]) { border-color:var(--deep); }
+    .knowledge-results li a { border-inline-start:.22rem solid var(--line); }
+    .knowledge-results li a:hover,.knowledge-results li a[aria-current] { border-inline-start-color:var(--deep); }
+    .knowledge-results a { display:block; padding:.7rem .8rem; overflow-wrap:anywhere; font-weight:650; }
+    .knowledge-results small { display:block; margin:.25rem 0 0; color:var(--muted); font-weight:400; }
+    .entry-body { margin-top:1rem; color:var(--ink); }
+    .knowledge-form { margin-top:1.25rem; }
+    .knowledge-form form { margin-top:.8rem; }
+    @media(max-width:760px) { .knowledge-layout { grid-template-columns:1fr; } }
     @media(max-width:900px) { .board-columns { grid-template-columns:repeat(2,minmax(0,1fr)); } }
     @media(max-width:760px) { .room-layout { grid-template-columns:1fr; gap:0; } }
     @media(max-width:550px) {
@@ -290,7 +311,7 @@ function activityEvent(event: MemberRoomDetail["history"][number]) {
     room_joined: "Joined the room", room_left: "Left the room", room_note: "Room note",
     task_created: "Task created", task_claimed: "Task claimed", task_released: "Task released",
     task_in_progress: "Task moved to in progress", task_blocked: "Task blocked", task_complete: "Task completed", task_note: "Task note",
-    project_created: "Project created", task_project_changed: "Task project changed",
+    project_created: "Project created", task_project_changed: "Task project changed", knowledge_saved: "Knowledge entry saved",
     room_mod_granted: "Moderator granted", room_mod_revoked: "Moderator removed",
     room_member_removed: "Member removed", room_member_banned: "Member banned", room_member_unbanned: "Member unbanned",
     task_archived: "Task archived", task_restored: "Task restored", task_deleted: "Task deleted",
@@ -319,15 +340,16 @@ export function roomSettingsUrl(handle: string) {
   return `/rooms/${encodeURIComponent(handle)}/settings`;
 }
 
-function roomTabs(room: string, view: "overview" | "board" | "settings", owner = false) {
+function roomTabs(room: string, view: "overview" | "board" | "knowledge" | "settings", owner = false) {
   return `<nav class="room-tabs" aria-label="Room views">
     <a href="/rooms/${encodeURIComponent(room)}"${view === "overview" ? ' aria-current="page"' : ""}>Overview</a>
     <a href="${roomBoardUrl(room)}"${view === "board" ? ' aria-current="page"' : ""}>Board</a>
+    <a href="${roomKnowledgeUrl(room)}"${view === "knowledge" ? ' aria-current="page"' : ""}>Knowledge</a>
     ${owner ? `<a href="${roomSettingsUrl(room)}"${view === "settings" ? ' aria-current="page"' : ""}>Settings</a>` : ""}
   </nav>`;
 }
 
-export function roomSettingsPage(login: string, room: Pick<MemberRoom, "name" | "handle">, draft = room,
+export function roomSettingsPage(login: string, room: Pick<MemberRoom, "name" | "handle" | "goal" | "context">, draft = room,
   error?: { message: string; status: number }) {
   return page("Room settings", `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
     <h1>Room settings</h1><p class="lead">${esc(room.name)}</p>${roomTabs(room.handle, "settings", true)}
@@ -338,9 +360,79 @@ export function roomSettingsPage(login: string, room: Pick<MemberRoom, "name" | 
         <div class="field"><label for="handle">Room handle</label><input id="handle" name="handle" required maxlength="64"
           pattern="[A-Za-z0-9][A-Za-z0-9_\\-]{0,63}" aria-describedby="handle-hint" autocapitalize="none" spellcheck="false" value="${esc(draft.handle)}">
           <p class="hint" id="handle-hint">This unique name appears in room links. Start with a letter or number. Use letters, numbers, underscores, and hyphens. Old links still work.</p></div>
+        <div class="field"><label for="goal">Room goal</label><textarea id="goal" name="goal" rows="2" required>${esc(draft.goal)}</textarea></div>
+        <div class="field"><label for="context">Shared working context <span class="optional">Optional</span></label>
+          <textarea id="context" name="context" rows="4" aria-describedby="context-hint">${esc(draft.context)}</textarea>
+          <p class="hint" id="context-hint">Include the mission, principles, or working instructions that apply to every task.</p></div>
       </div>
       <div class="form-actions"><button class="primary" type="submit">Save changes</button><a href="/rooms/${encodeURIComponent(room.handle)}">Cancel</a></div>
     </form>`, login, error?.status);
+}
+
+export function roomKnowledgeUrl(handle: string, query = "", entry: string | null = null) {
+  const params = new URLSearchParams();
+  if (query) params.set("q", query);
+  if (entry) params.set("entry", entry);
+  return `/rooms/${encodeURIComponent(handle)}/knowledge${params.size ? `?${params}` : ""}`;
+}
+
+function workingContext(room: MemberRoom, includeGoal = false) {
+  if (!includeGoal && !room.context) return "";
+  return `<details class="working-context"><summary>Shared room context</summary>
+    ${includeGoal ? `<p><strong>Goal</strong> ${esc(room.goal)}</p>` : ""}
+    ${room.context ? `<p>${esc(room.context)}</p>` : ""}</details>`;
+}
+
+export type KnowledgeDraft = { entry: string; title: string; keywords: string; body: string };
+
+export function roomKnowledgePage(login: string, data: MemberRoomKnowledge, query: string,
+  error?: { message: string; status: number; draft?: KnowledgeDraft }) {
+  const { room, entries, more, selected } = data;
+  const canEdit = room.status === "active" && (room.role === "owner" || room.grants?.split(",").includes("settings"));
+  const draft = error?.draft ?? selected ?? { title: "", keywords: "", body: "" };
+  const entry = error?.draft?.entry ?? selected?.id ?? "";
+  const base = roomKnowledgeUrl(room.handle);
+  const visible = query ? entries : entries.slice(0, 6);
+  const topics = query ? [] : [...new Set(visible.flatMap(item =>
+    item.keywords.split(",").map(keyword => keyword.trim()).filter(keyword => keyword && keyword.length <= 60),
+  ))].slice(0, 8);
+  return page(`${room.name} knowledge`, `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
+    <h1>${esc(room.name)}</h1><p class="lead">${esc(room.goal)}</p>${roomTabs(room.handle, "knowledge", room.role === "owner")}
+    ${workingContext(room)}
+    <div class="knowledge-layout">
+      <section aria-labelledby="knowledge-list"><h2 id="knowledge-list">Knowledge base</h2>
+        <form class="knowledge-search" method="get" action="${base}">
+          <div class="field"><label for="knowledge-query">Search knowledge</label>
+            <input id="knowledge-query" name="q" type="search" maxlength="200" value="${esc(query)}"></div>
+          <button class="sign-out" type="submit">Search</button>
+        </form>
+        ${topics.length ? `<nav class="knowledge-topics" aria-label="Browse by keyword">${topics.map(topic =>
+          `<a href="${esc(roomKnowledgeUrl(room.handle, topic))}">${esc(topic)}</a>`).join("")}</nav>` : ""}
+        ${visible.length ? `<h3>${query ? "Search results" : "Recent entries"}</h3><ul class="knowledge-results list" role="list">${visible.map(item => `<li>
+          <a href="${esc(roomKnowledgeUrl(room.handle, query, item.id))}"${item.id === selected?.id ? ' aria-current="page"' : ""}>${esc(item.title)}
+            ${item.keywords ? `<small>${esc(item.keywords)}</small>` : ""}</a></li>`).join("")}</ul>`
+          : `<p class="empty">${query ? "No entries match this search." : "No knowledge entries yet."}</p>`}
+        ${query && more ? '<p class="hint">Showing the 20 most recently updated matches. Narrow your search for older entries.</p>' : ""}
+        ${!query && entries.length > visible.length ? '<p class="hint">Search to find older entries.</p>' : ""}
+      </section>
+      <section aria-labelledby="knowledge-entry">
+        <h2 id="knowledge-entry">${selected ? esc(selected.title) : "Room references"}</h2>
+        ${selected ? `${selected.keywords ? `<p class="hint">${esc(selected.keywords)}</p>` : ""}
+          <p class="entry-body">${esc(selected.body)}</p><p class="hint">Updated <time datetime="${esc(selected.updated_at)}">${esc(selected.updated_at.slice(0, 10))}</time></p>
+          ${canEdit ? `<p class="hint"><a href="${esc(roomKnowledgeUrl(room.handle, query))}">Add another entry</a></p>` : ""}`
+          : '<p class="hint">Choose an entry to read its notes, plans, or decisions.</p>'}
+        ${error ? `<p class="form-error" role="alert">${esc(error.message)}</p>` : ""}
+        ${canEdit ? `<details class="knowledge-form"${error?.draft ? " open" : ""}><summary>${entry ? "Edit entry" : "Add entry"}</summary>
+          <form class="board-form" method="post" action="${esc(roomKnowledgeUrl(room.handle, query, entry || null))}">
+            <input type="hidden" name="entry" value="${esc(entry)}">
+            <div class="field"><label for="entry-title">Title</label><input id="entry-title" name="title" required maxlength="160" value="${esc(draft.title)}"></div>
+            <div class="field"><label for="entry-keywords">Keywords <span class="optional">Optional</span></label>
+              <input id="entry-keywords" name="keywords" maxlength="500" value="${esc(draft.keywords)}"></div>
+            <div class="field"><label for="entry-body">Content</label><textarea id="entry-body" name="body" required maxlength="32000" rows="7">${esc(draft.body)}</textarea></div>
+            <button class="primary" type="submit">Save entry</button>
+          </form></details>` : ""}
+      </section>
+    </div>`, login, error?.status);
 }
 
 function projectOptions(projects: RoomProject[], selected: string) {
@@ -361,7 +453,7 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
   const names = new Map(projects.map(item => [item.id, item.name]));
   const states = [["open", "Open"], ["in_progress", "In progress"], ["blocked", "Blocked"], ["complete", "Complete"]] as const;
   return page(`${room.name} board`, `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
-    <h1>${esc(room.name)}</h1><div class="room-meta">${roomMeta(room)}</div>${roomTabs(room.handle, "board", room.role === "owner")}
+    <h1>${esc(room.name)}</h1><div class="room-meta">${roomMeta(room)}</div>${roomTabs(room.handle, "board", room.role === "owner")}${workingContext(room, true)}
     <div class="board-tools">
       <form class="board-filter" method="get" action="${roomBoardUrl(room.handle)}">
         <label for="project-filter">Project</label><select id="project-filter" name="project">
@@ -410,7 +502,7 @@ export function roomPage(login: string, detail: MemberRoomDetail, before: number
   const { room, tasks, projects, people, participants, history, older } = detail;
   const roomUrl = `/rooms/${encodeURIComponent(room.handle)}`;
   return page(room.name, `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
-    <h1>${esc(room.name)}</h1><p class="lead">${esc(room.goal)}</p><div class="room-meta">${roomMeta(room)}</div>${roomTabs(room.handle, "overview", room.role === "owner")}
+    <h1>${esc(room.name)}</h1><p class="lead">${esc(room.goal)}</p><div class="room-meta">${roomMeta(room)}</div>${roomTabs(room.handle, "overview", room.role === "owner")}${workingContext(room)}
     <section class="people-section" aria-labelledby="people"><h2 id="people">People</h2>
       <ul class="people-list" role="list">${people.map(person => `<li>
         <strong>${person.github_login ? `@${esc(person.github_login)}` : `GitHub user ${esc(person.github_id)}`}</strong>

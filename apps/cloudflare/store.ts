@@ -1,4 +1,6 @@
 import { LoungeError, validate } from "../../packages/protocol";
+import { knowledgeFields, knowledgePageSize, knowledgeSearch, knowledgeTerms, normalizeKnowledgeText,
+  type KnowledgeEntry, type KnowledgeSummary } from "../../packages/protocol/knowledge";
 
 type Value = string | number | null;
 type Row = Record<string, unknown>;
@@ -18,7 +20,7 @@ type GitHubUser = { id: string; login: string };
 type ActivitySource = "web" | "mcp" | "api";
 type EventAuthor = { actor: string; source: ActivitySource; login: string | null };
 export type PublicRoom = { id: string; name: string; description: string };
-export type MemberRoom = { id: string; handle: string; name: string; goal: string; status: string; visibility: string; role: string; grants: string | null };
+export type MemberRoom = { id: string; handle: string; name: string; goal: string; context: string; status: string; visibility: string; role: string; grants: string | null };
 export type RoomTask = { title: string; description: string; status: string; owner: string | null; archived: number };
 type RoomPerson = { github_id: string; github_login: string | null; role: string; grants: string | null };
 type RoomParticipant = { actor: string; name: string };
@@ -29,7 +31,7 @@ type RoomEvent = {
 
 const joinedRooms = `FROM rooms r JOIN room_access a ON a.room = r.id
   WHERE a.github_id = ? AND a.role IN ('owner', 'member')`;
-const memberFields = "r.id, coalesce(r.handle, r.id) AS handle, r.name, r.goal, r.status, r.visibility, a.role, a.grants";
+const memberFields = "r.id, coalesce(r.handle, r.id) AS handle, r.name, r.goal, r.context, r.status, r.visibility, a.role, a.grants";
 const allowedRoom = `SELECT r.id ${joinedRooms} AND r.id = ?`;
 
 type AccessRow = { role: string; grants: string | null };
@@ -62,9 +64,24 @@ export async function findRoomHandle(db: D1, handle: string) {
 }
 
 export async function ownerRoomSettings(db: D1, githubId: string, roomId: string) {
-  return await db.prepare(`SELECT r.name, coalesce(r.handle, r.id) AS handle ${joinedRooms}
-    AND r.id = ? AND a.role = 'owner'`).bind(githubId, roomId).first() as Pick<MemberRoom, "name" | "handle"> | null;
+  return await db.prepare(`SELECT r.name, r.goal, r.context, coalesce(r.handle, r.id) AS handle ${joinedRooms}
+    AND r.id = ? AND a.role = 'owner'`).bind(githubId, roomId).first() as Pick<MemberRoom, "name" | "handle" | "goal" | "context"> | null;
 }
+
+export async function memberRoomKnowledge(db: D1, githubId: string, roomId: string, query: string, entry: string | null) {
+  const terms = knowledgeTerms(query);
+  const [room, results, selected] = await db.batch([
+    db.prepare(`SELECT ${memberFields} ${joinedRooms} AND r.id = ?`).bind(githubId, roomId),
+    db.prepare(knowledgeSearch(terms, accountMember)).bind(roomId, roomId, githubId, ...terms),
+    db.prepare(`SELECT ${knowledgeFields} FROM room_knowledge WHERE room = ? AND id = ? AND ${accountMember}`)
+      .bind(roomId, entry, roomId, githubId),
+  ]);
+  const details = room.results[0] as MemberRoom | undefined;
+  return details ? { room: details, entries: results.results.slice(0, knowledgePageSize) as KnowledgeSummary[],
+    more: results.results.length > knowledgePageSize, selected: (selected.results[0] as KnowledgeEntry | undefined) ?? null } : null;
+}
+
+export type MemberRoomKnowledge = NonNullable<Awaited<ReturnType<typeof memberRoomKnowledge>>>;
 
 export async function memberRoomDetail(db: D1, githubId: string, roomId: string, before: number | null) {
   const pageSize = 30;
@@ -131,6 +148,8 @@ const roomContentMod = `EXISTS (SELECT 1 FROM room_access ra WHERE ra.room = ? A
   AND (ra.role = 'owner' OR (ra.role = 'member' AND (',' || ra.grants || ',') LIKE '%,content,%')))`;
 const roomMembersMod = `EXISTS (SELECT 1 FROM room_access ra WHERE ra.room = ? AND ra.github_id = ?
   AND (ra.role = 'owner' OR (ra.role = 'member' AND (',' || ra.grants || ',') LIKE '%,members,%')))`;
+const roomSettingsMod = `EXISTS (SELECT 1 FROM room_access ra WHERE ra.room = ? AND ra.github_id = ?
+  AND (ra.role = 'owner' OR (ra.role = 'member' AND (',' || ra.grants || ',') LIKE '%,settings,%')))`;
 const actorMember = "EXISTS (SELECT 1 FROM members WHERE room = ? AND actor = ?)";
 const projectInRoom = "(? IS NULL OR EXISTS (SELECT 1 FROM room_projects WHERE id = ? AND room = ?))";
 const webAuthor = (githubId: string, login: string): EventAuthor => ({ actor: `github:${githubId}:web`, login, source: "web" });
@@ -388,7 +407,44 @@ export async function execute(
       return all(`SELECT * FROM tasks WHERE room = ? AND (? = 1 OR archived = 0) ORDER BY rowid`, room, can("content") ? 1 : 0);
     case "task_show": {
       if (currentTask?.archived && !can("content")) throw missing(`Task ${task} was not found in ${room}`);
-      return { ...currentTask, activity: await all("SELECT * FROM activity WHERE task = ? ORDER BY id", task) };
+      return { ...currentTask, room_context: { goal: currentRoom.goal, context: currentRoom.context },
+        activity: await all("SELECT * FROM activity WHERE task = ? ORDER BY id", task) };
+    }
+    case "knowledge_search":
+    case "knowledge_read":
+    case "knowledge_save": {
+      if (!account && !(await memberRow())) {
+        throw new LoungeError("membership_required", "Join the room before accessing its knowledge");
+      }
+      const scope = account ? accountMember : actorMember;
+      const identity = account?.githubId ?? actor;
+      if (method === "knowledge_search") {
+        const terms = knowledgeTerms(a.query ?? "");
+        const matches = await all(knowledgeSearch(terms, scope), room, room, identity, ...terms);
+        return { entries: matches.slice(0, knowledgePageSize), more: matches.length > knowledgePageSize };
+      }
+      if (method === "knowledge_read") {
+        const entry = await sql(`SELECT ${knowledgeFields} FROM room_knowledge WHERE room = ? AND id = ? AND ${scope}`,
+          room, a.entry, room, identity).first();
+        if (!entry) throw missing("Knowledge entry not found in this room");
+        return entry;
+      }
+      if (!can("settings")) throw forbidden("Editing room knowledge requires the settings permission");
+      if (currentRoom.status === "closed") throw conflict(`Room ${a.room} is closed`);
+      const writeScope = account ? roomSettingsMod : actorMember;
+      const id = a.entry ?? crypto.randomUUID();
+      const keywords = a.keywords?.trim() ?? "";
+      const values = [title.trim(), keywords, a.body, normalizeKnowledgeText(`${title} ${keywords} ${a.body}`), eventActor, new Date().toISOString()];
+      const write = a.entry
+        ? sql(`UPDATE room_knowledge SET title = ?, keywords = ?, body = ?, search_text = ?, updated_by = ?, updated_at = ?
+             WHERE room = ? AND id = ? AND ${active} AND ${writeScope} RETURNING ${knowledgeFields}`,
+          ...values, room, id, room, room, identity)
+        : sql(`INSERT INTO room_knowledge (id, room, title, keywords, body, search_text, updated_by, updated_at)
+             SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE ${active} AND ${writeScope} RETURNING ${knowledgeFields}`,
+          id, room, ...values, room, room, identity);
+      const [saved] = await db.batch([write, eventSql("knowledge_saved", null, title.trim())]);
+      if (!saved.results[0]) throw conflict("Knowledge entry is unavailable or the room changed. Refresh and try again.");
+      return saved.results[0];
     }
     case "room_update": {
       if (!can("settings")) throw forbidden("Updating the room requires the settings permission");
@@ -599,7 +655,8 @@ export async function execute(
           SELECT id FROM activity WHERE room = ? AND task = ? AND kind = 'task_claimed' ORDER BY id DESC LIMIT 1
         )`, source, eventLogin, room, task),
       ]);
-      return updated.results[0] ?? rejected("Task is already claimed or complete");
+      if (!updated.results[0]) return rejected("Task is already claimed or complete");
+      return { ...updated.results[0], room_context: { goal: currentRoom.goal, context: currentRoom.context } };
     }
     case "task_release":
     case "task_status": {

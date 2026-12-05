@@ -117,6 +117,17 @@ export async function verifyBrowserOAuth(origin: string) {
     })).json();
     assert.equal(action.isError, undefined);
   }
+  const knowledge = async (name: string, args: object) => {
+    const { result: action } = await (await rpc(renewed, "tools/call", {
+      name, arguments: { room: "web-owned", ...args },
+    })).json();
+    assert.equal(action.isError, undefined);
+    return JSON.parse(action.content[0].text);
+  };
+  const saved = await knowledge("knowledge_save", { title: "Deployment guide", keywords: "rollout", body: "Staged deployment" });
+  const found = await knowledge("knowledge_search", { query: "rollout" });
+  assert.equal(found.entries[0].id, saved.id);
+  assert.equal((await knowledge("knowledge_read", { entry: saved.id })).body, "Staged deployment");
   const shown = await (await rpc(renewed, "tools/call", { name: "room_show", arguments: { room: "web-owned" } })).json();
   const detail = JSON.parse(shown.result.content[0].text);
   assert.ok(detail.members.some((member: { actor: string; name: string }) =>

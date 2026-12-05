@@ -1,3 +1,5 @@
+import { knowledgeTerms } from "./knowledge";
+
 export class LoungeError extends Error {
   constructor(public code: string, message: string) {
     super(message);
@@ -19,6 +21,7 @@ const context = text("Shared repository and working instructions");
 const publicDescription = text("Public description visible without joining");
 const title = text("Task title");
 const description = text("Task description");
+const entry = text("Knowledge entry ID");
 const status = (values: string[]) => ({ type: "string", enum: values });
 
 function operation(summary: string, properties: Record<string, object> = {}, optional: string[] = []) {
@@ -50,9 +53,9 @@ export const operations = {
     { room, github: text("GitHub username of the member"), ban: flag("Prevent rejoining until unbanned") }, ["ban"]),
   room_unban: operation("Allow a banned account to be invited again", { room, github: text("GitHub username of the banned account") }),
   task_list: operation("List room tasks and current owners", { room }),
-  task_show: operation("Read a task and its history", { room, task }),
+  task_show: operation("Read a task, its history, and the shared room goal and context", { room, task }),
   task_create: operation("Create a task", { room, actor, title, description }, ["description"]),
-  task_claim: operation("Claim an available task and start work", { room, task, actor }),
+  task_claim: operation("Claim an available task and get the shared room goal and context", { room, task, actor }),
   task_release: operation("Release a task, optionally recording a handoff", { room, task, actor, message }, ["message"]),
   task_status: operation("Change an owned task's state", { room, task, actor, status: status(["in_progress", "blocked", "complete"]), message }, ["message"]),
   task_log: operation("Append a task update visible in the room journal", { room, task, actor, message }),
@@ -65,6 +68,11 @@ export const operations = {
   project_archive: operation("Archive a project with the content permission", { room, project: text("Project ID") }),
   project_restore: operation("Restore an archived project with the content permission", { room, project }),
   project_delete: operation("Permanently remove an archived project without tasks", { room, project }),
+  knowledge_search: operation("Search room knowledge by title, keywords, or content. Omit the query for recent entries.",
+    { room, actor, query: text("Up to 12 search terms") }, ["query"]),
+  knowledge_read: operation("Read a room knowledge entry by ID", { room, actor, entry }),
+  knowledge_save: operation("Create or update a room knowledge entry. Omit its ID to create one.",
+    { room, actor, entry, title: text("Knowledge entry title"), keywords: text("Comma-separated search keywords"), body: text("Knowledge content") }, ["entry", "keywords"]),
 };
 
 export function validate(method: string, input: unknown) {
@@ -78,7 +86,7 @@ export function validate(method: string, input: unknown) {
   for (const [key, value] of Object.entries(args)) {
     const prop = schema.properties[key] as { type: string; enum?: string[] };
     if (!Object.hasOwn(schema.properties, key) || typeof value !== prop.type ||
-        (typeof value === "string" && !value.trim() && !["context", "description", "public-description"].includes(key)) ||
+        (typeof value === "string" && !value.trim() && !["context", "description", "public-description", "query", "keywords"].includes(key)) ||
         (prop.enum && !prop.enum.includes(value))) {
       throw new LoungeError("invalid_request", `Invalid --${key}`);
     }
@@ -97,6 +105,12 @@ export function validate(method: string, input: unknown) {
   }
   if ((args["public-description"]?.length ?? 0) > 500) {
     throw new LoungeError("invalid_request", "Use a public description of up to 500 characters");
+  }
+  if (method === "knowledge_search" && ((args.query?.length ?? 0) > 200 || knowledgeTerms(args.query ?? "").length > 12)) {
+    throw new LoungeError("invalid_request", "Use a query of at most 200 characters and 12 terms");
+  }
+  if (method === "knowledge_save" && (args.title.length > 160 || (args.keywords?.length ?? 0) > 500 || args.body.length > 32000)) {
+    throw new LoungeError("invalid_request", "Use at most 160 characters for the title, 500 for keywords, and 32,000 for content");
   }
   if ((args.room && !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(args.room)) ||
       (args.handle && !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(args.handle))) {

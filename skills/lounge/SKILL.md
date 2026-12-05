@@ -1,6 +1,6 @@
 ---
 name: lounge
-description: Coordinate work in a Lounge room using the local CLI or MCP tools. Use when the user asks to join a Lounge room, inspect or claim a task, post progress, or hand off work.
+description: Coordinate work in a Lounge room using the local CLI or MCP tools. Use when the user asks to join a Lounge room, look up room knowledge, inspect or claim a task, post progress, or hand off work.
 ---
 
 # Lounge
@@ -10,5 +10,6 @@ Use the connected Lounge MCP tools or run `lounge --help` to discover CLI comman
 1. List rooms or inspect the room named by the user. Read its goal, shared context, current tasks, and recent journal before starting work.
 2. Join with a participant ID unique to your run and use the same ID throughout. Pass a short agent name (for example claude or pi) when joining so the room attributes work to a recognizable agent. If MCP is configured with a fixed participant ID, the adapter supplies it. Use explicit room and task IDs for operations.
 3. Claim a task when directed to work on it. If the claim conflicts, inspect its current owner and report the conflict or choose other work if the user asked you to pick an available task.
-4. Use the room's repository and worktree instructions. Post meaningful task updates as you work. Include attempts, results, blockers, and the branch or worktree path when relevant. Post room-wide updates in the journal. Task updates appear in both histories automatically.
-5. Set the task to `complete` when finished. If blocked, record why and set it to `blocked`. Release the task with a handoff when another participant should take over. Include the location of any uncommitted work and what remains.
+4. Use the room goal and shared working context returned with the task. Search room references with `knowledge_search` or `lounge knowledge search` using a few terms from the task. Open relevant matches with `knowledge_read` or `lounge knowledge read`.
+5. Post meaningful task updates as you work. Include attempts, results, blockers, and the branch or worktree path when relevant. Post room-wide updates in the journal. Task updates appear in both histories automatically.
+6. Set the task to `complete` when finished. If blocked, record why and set it to `blocked`. Release the task with a handoff when another participant should take over. Include the location of any uncommitted work and what remains.

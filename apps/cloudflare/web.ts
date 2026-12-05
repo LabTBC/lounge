@@ -1,16 +1,16 @@
-import { LoungeError } from "../../packages/protocol";
+import { LoungeError, validate } from "../../packages/protocol";
 import { hash } from "./auth";
 import { githubAuthorizeUrl, githubCallbackPath, githubIdentity } from "./github-browser";
 import type { OAuthEnv } from "./mcp-oauth";
-import { createBoardTask, createRoomProject, execute, findRoomHandle, memberRooms, memberRoomBoard, memberRoomDetail, moveBoardTask, ownerRoomSettings, type D1 } from "./store";
-import { createRoomPage, createRoomPath, publicRoomJoinPage, roomBoardPage, roomBoardUrl, roomPage, roomSettingsPage, roomsPage, webMessage, type RoomDraft } from "./web-pages";
+import { createBoardTask, createRoomProject, execute, findRoomHandle, memberRooms, memberRoomBoard, memberRoomDetail, memberRoomKnowledge, moveBoardTask, ownerRoomSettings, type D1 } from "./store";
+import { createRoomPage, createRoomPath, publicRoomJoinPage, roomBoardPage, roomBoardUrl, roomKnowledgePage, roomKnowledgeUrl, roomPage, roomSettingsPage, roomsPage, webMessage, type RoomDraft } from "./web-pages";
 
 const sessionCookie = "__Host-lounge-session";
 const loginCookie = "__Host-lounge-web-login";
 const statePrefix = "lounge-web-";
 const loginLifetime = 600;
 const sessionLifetime = 7 * 86400;
-const roomPath = /^\/rooms\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})(?:\/(board|settings))?$/;
+const roomPath = /^\/rooms\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})(?:\/(board|knowledge|settings))?$/;
 const random = () => (crypto.randomUUID() + crypto.randomUUID()).replaceAll("-", "");
 const now = () => Math.floor(Date.now() / 1000);
 
@@ -111,12 +111,15 @@ async function handleRoomSettings(request: Request, db: D1, roomId: string, gith
   if (!room) return webMessage("Room settings unavailable", "Only the room owner can edit the name and handle.", 404, login);
   if (request.method === "GET") return roomSettingsPage(login, room);
   const form = await request.formData().catch(() => null);
-  const draft = form ? { name: formText(form, "name"), handle: formText(form, "handle") } : room;
-  if (!form || !draft.name || !draft.handle) {
-    return roomSettingsPage(login, room, draft, { message: "Enter a display name and a room handle.", status: 400 });
+  const draft = form ? { name: formText(form, "name"), handle: formText(form, "handle"),
+    goal: form.has("goal") ? formText(form, "goal") : room.goal,
+    context: form.has("context") ? formText(form, "context") : room.context } : room;
+  if (!form || !draft.name || !draft.handle || !draft.goal) {
+    return roomSettingsPage(login, room, draft, { message: "Enter a display name, room handle, and goal.", status: 400 });
   }
   try {
-    await execute(db, "room_update", { room: roomId, ...(draft.name === room.name ? {} : { name: draft.name }), handle: draft.handle },
+    const changes = { ...Object.fromEntries(Object.entries(draft).filter(([key, value]) => value !== room[key as keyof typeof room])), handle: draft.handle };
+    await execute(db, "room_update", { room: roomId, ...changes },
       { githubId, login, actor: `github:${githubId}:web` }, undefined, "web");
   } catch (error) {
     if (!(error instanceof LoungeError)) throw error;
@@ -124,6 +127,40 @@ async function handleRoomSettings(request: Request, db: D1, roomId: string, gith
     return roomSettingsPage(login, room, draft, { message: error.message, status });
   }
   return redirect(`/rooms/${encodeURIComponent(draft.handle.toLowerCase())}`);
+}
+
+async function handleRoomKnowledge(request: Request, url: URL, db: D1, room: string, githubId: string, login: string) {
+  const actor = `github:${githubId}:web`;
+  const query = url.searchParams.get("q")?.trim() ?? "";
+  const entry = url.searchParams.get("entry") || null;
+  let searchError: string | undefined;
+  try {
+    validate("knowledge_search", { room, actor, query });
+  } catch (error) {
+    if (!(error instanceof LoungeError)) throw error;
+    searchError = error.message;
+  }
+  const kb = await memberRoomKnowledge(db, githubId, room, searchError ? "" : query, entry);
+  if (!kb) return webMessage("Room not found", "This room may be unavailable to your GitHub account.", 404, login);
+  if (searchError) return roomKnowledgePage(login, kb, query.slice(0, 200), { message: searchError, status: 400 });
+  if (entry && !kb.selected) return roomKnowledgePage(login, kb, query, { message: "Knowledge entry not found in this room.", status: 404 });
+  if (request.method === "GET") return roomKnowledgePage(login, kb, query);
+  const form = await request.formData().catch(() => null);
+  const body = form?.get("body");
+  const draft = { entry: form ? formText(form, "entry") : "", title: form ? formText(form, "title") : "",
+    keywords: form ? formText(form, "keywords") : "", body: typeof body === "string" ? body : "" };
+  if (!draft.title || !draft.body.trim()) {
+    return roomKnowledgePage(login, kb, query, { message: "Enter a title and content.", status: 400, draft });
+  }
+  try {
+    const saved = await execute(db, "knowledge_save", { room, actor, title: draft.title, keywords: draft.keywords, body: draft.body,
+      ...(draft.entry ? { entry: draft.entry } : {}) }, { githubId, login, actor }, undefined, "web") as { id: string };
+    return redirect(roomKnowledgeUrl(kb.room.handle, query, saved.id));
+  } catch (error) {
+    if (!(error instanceof LoungeError)) throw error;
+    const status = error.code === "forbidden" ? 403 : error.code === "conflict" ? 409 : 400;
+    return roomKnowledgePage(login, kb, query, { message: error.message, status, draft });
+  }
 }
 
 export function isWebRequest(url: URL) {
@@ -208,6 +245,7 @@ export async function handleWeb(
     const room = await findRoomHandle(db, slug);
     if (!room) return webMessage("Room not found", "This room may be unavailable to your GitHub account.", 404, login);
     if (view === "board") return await handleBoard(request, url, db, room.id, githubId, login);
+    if (view === "knowledge") return await handleRoomKnowledge(request, url, db, room.id, githubId, login);
     if (view === "settings") return await handleRoomSettings(request, db, room.id, githubId, login);
     const cursor = Number(url.searchParams.get("before"));
     const before = Number.isSafeInteger(cursor) && cursor > 0 ? cursor : null;
