@@ -85,7 +85,7 @@ export async function verifyRoomRoles(origin: string, credentials: RolesCredenti
   const blocked = await succeeds("member", "task_create", { room, title: "Blocked claim released when banned" });
   await succeeds("member", "task_claim", { room, task: claimed.id });
   await succeeds("member", "task_claim", { room, task: blocked.id });
-  await succeeds("member", "task_status", { room, task: blocked.id, status: "blocked" });
+  await succeeds("member", "task_status", { room, task: blocked.id, status: "blocked", message: "Waiting for owner; next action: contact owner" });
   const removed = await succeeds("full", "room_member_remove", { room, github: "plain-member", ban: true });
   assert.equal(removed.banned, true);
   await fails("member", "room_show", { room }, "not_found", 404);
@@ -97,7 +97,7 @@ export async function verifyRoomRoles(origin: string, credentials: RolesCredenti
     const released = await succeeds("owner", "task_show", { room, task });
     assert.equal(released.owner, null);
     assert.equal(released.status, status);
-    assert.equal(released.activity.at(-1).kind, "task_released");
+    assert.equal(released.activity.at(-1).kind, status === "blocked" ? "task_blocked" : "task_released");
   }
   const roomInfo = await succeeds("owner", "room_show", { room });
   assert.ok(!roomInfo.members.some((member: any) => member.actor === "github:603:api"));

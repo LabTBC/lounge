@@ -3,15 +3,15 @@ import { hash } from "./auth";
 import { githubAuthorizeUrl, githubCallbackPath, githubIdentity } from "./github-browser";
 import type { OAuthEnv } from "./mcp-oauth";
 import { createInvitationDiagnostics, writeInvitationLog, type InvitationLogWriter } from "./observability";
-import { createBoardTask, createRoomProject, execute, findRoomHandle, joinableRoom, memberRooms, memberRoomBoard, memberRoomDetail, memberRoomKnowledge, moveBoardTask, ownerRoomSettings, pendingRoomInvitations, roomMembershipRoster, type D1 } from "./store";
-import { createRoomPage, createRoomPath, roomJoinPage, roomMembersPage, roomBoardPage, roomBoardUrl, roomKnowledgePage, roomKnowledgeUrl, roomPage, roomSettingsPage, roomsPage, webMessage, type RoomDraft } from "./web-pages";
+import { createBoardTask, createRoomProject, execute, findRoomHandle, joinableRoom, memberRooms, memberRoomBoard, memberRoomDetail, memberRoomKnowledge, memberRoomTask, moveBoardTask, ownerRoomSettings, pendingRoomInvitations, reviewRoomTask, roomMembershipRoster, type D1 } from "./store";
+import { createRoomPage, createRoomPath, roomJoinPage, roomMembersPage, roomBoardPage, roomBoardUrl, roomKnowledgePage, roomKnowledgeUrl, roomPage, roomSettingsPage, roomTaskPage, roomsPage, webMessage, type RoomDraft } from "./web-pages";
 
 const sessionCookie = "__Host-lounge-session";
 const loginCookie = "__Host-lounge-web-login";
 const statePrefix = "lounge-web-";
 const loginLifetime = 600;
 const sessionLifetime = 7 * 86400;
-const roomPath = /^\/rooms\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})(?:\/(board|knowledge|members|settings))?$/;
+const roomPath = /^\/rooms\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})(?:\/(?:(board|knowledge|members|settings)|tasks\/([A-Za-z0-9_.!~*'()%-]+)))?$/;
 const random = () => (crypto.randomUUID() + crypto.randomUUID()).replaceAll("-", "");
 const now = () => Math.floor(Date.now() / 1000);
 
@@ -183,7 +183,7 @@ export async function handleWeb(
   };
   const signOut = path === "/auth/web/sign-out";
   const newRoom = path === createRoomPath;
-  const [, slug, view] = roomPath.exec(path) ?? [];
+  const [, slug, view, taskId] = roomPath.exec(path) ?? [];
   const methods = signOut ? ["POST"] : newRoom || (slug && view !== "members") ? ["GET", "POST"] : ["GET"];
   if (!methods.includes(request.method)) return new Response(null, { status: 405, headers: { Allow: methods.join(", ") } });
   if (!enabled) return webMessage("Web sign-in is unavailable", "Try again later or return to the Lounge homepage.", 503);
@@ -265,6 +265,27 @@ export async function handleWeb(
     }
     const room = await findRoomHandle(db, slug);
     if (!room) return webMessage("Room not found", "This room may be unavailable to your GitHub account.", 404, login);
+    if (taskId) {
+      const unavailable = () => webMessage("Task not found", "This task may be unavailable to your GitHub account.", 404, login);
+      let id: string;
+      try { id = decodeURIComponent(taskId); } catch { return unavailable(); }
+      const task = await memberRoomTask(db, githubId, room.id, id);
+      if (!task) return unavailable();
+      if (request.method === "POST") {
+        const form = await request.formData().catch(() => null);
+        const action = form?.get("action");
+        const submission = Number(form?.get("submission"));
+        const message = formText(form ?? new FormData(), "message");
+        if ((action !== "approve" && action !== "changes") || !Number.isSafeInteger(submission) || submission < 1 || !message) {
+          return webMessage("Review could not be saved", "Add a review note and try again.", 400, login);
+        }
+        const reviewed = await reviewRoomTask(db, githubId, login, room.id, id, submission,
+          action === "approve" ? "complete" : "open", message);
+        if (!reviewed) return webMessage("Review is out of date", "Reload the task to see its current status and submission.", 409, login);
+        return redirect(`/rooms/${encodeURIComponent(room.handle)}/tasks/${encodeURIComponent(id)}?from=board`);
+      }
+      return roomTaskPage(login, room.handle, task, url.searchParams.get("from") === "board", url.searchParams.get("project"));
+    }
     if (view === "board") return await handleBoard(request, url, db, room.id, githubId, login);
     if (view === "knowledge") return await handleRoomKnowledge(request, url, db, room.id, githubId, login);
     if (view === "settings") return await handleRoomSettings(request, db, room.id, githubId, login);
