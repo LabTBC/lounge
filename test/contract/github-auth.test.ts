@@ -129,8 +129,17 @@ test("GitHub device sign-in issues scoped participant tokens and enforces revoca
     expect((await api(b.token, "room_invite", { room: privateRoom.room, github: "user-103" })).status).toBe(403);
     const invitedRooms = (await (await api(b.token, "room_list")).json()).result;
     expect(invitedRooms.find(r => r.id === privateRoom.room)).toMatchObject({ access: "invited", goal: null });
+    const invitations = async (token: string) => (await (await api(token, "room_invitations")).json()).result;
+    expect(await invitations(a.token)).toEqual([]);
+    expect(await invitations(c.token)).toEqual([]);
+    expect(await invitations(b.token)).toEqual([{ id: "secret-room", name: "Secret", visibility: "private" }]);
+    expect((await api(a.token, "room_update", { room: privateRoom.room, status: "closed" })).status).toBe(200);
+    expect(await invitations(b.token)).toEqual([]);
+    expect((await api(a.token, "room_update", { room: privateRoom.room, status: "active", handle: "renamed-secret" })).status).toBe(200);
+    expect(await invitations(b.token)).toEqual([{ id: "renamed-secret", name: "Secret", visibility: "private" }]);
     expect((await api(b.token, "room_journal", { room: privateRoom.room })).status).toBe(403);
-    expect((await api(b.token, "room_join", { room: privateRoom.room })).status).toBe(200);
+    expect((await api(b.token, "room_join", { room: "renamed-secret" })).status).toBe(200);
+    expect(await invitations(b.token)).toEqual([]);
     expect((await api(b.token, "room_invite", { room: privateRoom.room, github: "user-103" })).status).toBe(403);
     expect((await api(a.token, "room_mod_grant", { room: privateRoom.room, github: "user-102", grants: "members" })).status).toBe(200);
     expect((await api(b.token, "room_invite", { room: privateRoom.room, github: "user-103" })).status).toBe(200);
@@ -140,10 +149,10 @@ test("GitHub device sign-in issues scoped participant tokens and enforces revoca
     expect((await api(a.token, "room_update", { room: privateRoom.room, visibility: "public", "public-description": "Curated summary" })).status).toBe(200);
     const request = new Request("https://lounge.example/v1/public/rooms");
     const directory = (await (await f.worker.fetch(request, f.env)).json()).rooms;
-    expect(directory.find(r => r.id === privateRoom.room)).toEqual({ id: privateRoom.room, name: "Secret", description: "Curated summary" });
+    expect(directory.find(r => r.id === "renamed-secret")).toEqual({ id: "renamed-secret", name: "Secret", description: "Curated summary" });
     expect((await api(a.token, "room_update", { room: privateRoom.room, visibility: "private" })).status).toBe(200);
     const after = (await (await f.worker.fetch(request, f.env)).json()).rooms;
-    expect(after.find(r => r.id === privateRoom.room)).toBeUndefined();
+    expect(after.find(r => r.id === "renamed-secret")).toBeUndefined();
     expect((await f.request("/v1/auth/revoke", {}, a.token)).status).toBe(200);
     expect((await api(a.token, "room_list")).status).toBe(401);
     f.db.exec("UPDATE lounge_tokens SET expires_at = 0");
@@ -176,6 +185,11 @@ test("CLI writes a GitHub-backed token privately and can revoke it", async () =>
     expect(statSync(tokenFile).mode & 0o777).toBe(0o600);
     expect(JSON.parse((await cli("auth", "whoami")).stdout).actor).toBe("github:101:cli-agent");
     expect((await cli("room", "join", "--room", "demo")).exit).toBe(0);
+    f.db.exec("INSERT INTO rooms (id, name, goal) VALUES ('cli-invite','CLI invitation','Private goal')");
+    f.db.exec("INSERT INTO room_access (room, github_id, role) VALUES ('cli-invite','101','invited')");
+    const invitations = await cli("room", "invitations");
+    expect(invitations.exit).toBe(0);
+    expect(JSON.parse(invitations.stdout)).toEqual([{ id: "cli-invite", name: "CLI invitation", visibility: "private" }]);
     expect((await cli("auth", "revoke")).exit).toBe(0);
     expect((await cli("room", "list")).exit).toBe(1);
   } finally {

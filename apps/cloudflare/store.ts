@@ -57,6 +57,26 @@ export async function memberRooms(db: D1, githubId: string): Promise<MemberRoom[
   return results as MemberRoom[];
 }
 
+export type RoomInvitation = { id: string; name: string; visibility: string };
+const invitationFields = "coalesce(r.handle, r.id) AS id, r.name, r.visibility";
+
+export async function pendingRoomInvitations(db: D1, githubId: string): Promise<RoomInvitation[]> {
+  const { results } = await db.prepare(`SELECT ${invitationFields}
+    FROM room_access a JOIN rooms r ON r.id = a.room
+    WHERE a.github_id = ? AND a.role = 'invited' AND r.status = 'active'
+    ORDER BY r.name COLLATE NOCASE, r.id`).bind(githubId).all();
+  return results as RoomInvitation[];
+}
+
+export async function joinableRoom(db: D1, githubId: string, roomId: string) {
+  return await db.prepare(`SELECT ${invitationFields}, a.role,
+    CASE WHEN r.visibility = 'public' THEN r.public_description END AS public_description
+    FROM rooms r LEFT JOIN room_access a ON a.room = r.id AND a.github_id = ?
+    WHERE r.id = ? AND r.status = 'active'
+      AND (a.role = 'invited' OR (a.role IS NULL AND r.visibility = 'public' AND r.self_join = 1))`)
+    .bind(githubId, roomId).first() as (RoomInvitation & { role: "invited" | null; public_description: string | null }) | null;
+}
+
 export async function findRoomHandle(db: D1, handle: string) {
   return await db.prepare(`SELECT id, coalesce(handle, id) AS handle FROM rooms
     WHERE id = coalesce((SELECT room FROM room_aliases WHERE handle = ?), ?)`).bind(handle, handle.toLowerCase()).first() as
@@ -226,6 +246,10 @@ export async function execute(
   const author = { actor: eventActor, source, login: eventLogin };
   const eventSql = (kind: string, id: string | null, note: string | null) => eventStatement(db, room, author, kind, id, note);
 
+  if (method === "room_invitations") {
+    if (!account) throw new LoungeError("invalid_request", "Invitations require hosted GitHub sign-in");
+    return pendingRoomInvitations(db, account.githubId);
+  }
   if (method === "room_list") {
     if (!account) {
       return all("SELECT id, name, goal, status FROM rooms WHERE status = 'active' OR ? ORDER BY id", a.all === true ? 1 : 0);

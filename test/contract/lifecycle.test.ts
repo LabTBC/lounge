@@ -141,6 +141,7 @@ test("members archive, restore, and delete tasks with a durable journal record",
     expect(journal.filter(entry => entry.task === null).map(entry => entry.kind)).toContain("task_deleted");
 
     const hostedOnlyCommands = [
+      ["room", "invitations"],
       ["room", "mod", "grant", "--room", "arch", "--github", "octocat", "--grants", "content"],
       ["project", "create", "--room", "arch", "--name", "X"],
       ["task", "move", "--room", "arch", "--task", keep.id, "--actor", "agent-a"],
