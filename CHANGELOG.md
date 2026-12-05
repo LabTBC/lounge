@@ -2,6 +2,7 @@
 
 ## 2026-12-05
 
+- Authenticated hosted invitation lookups with the existing GitHub OAuth app credentials and surfaced rate-limit errors.
 - Added a read-only Members tab for room owners and moderators with joined members, join dates, and pending invitations. Migration `0012` recovers older join dates from the journal where available.
 - Added pending room invitations to My rooms, hosted CLI, and MCP. Signed-in invitees can accept public or private room invitations from the web. Unaccepted invitations do not grant access to room content.
 

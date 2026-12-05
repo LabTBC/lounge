@@ -34,6 +34,7 @@ function fixtures(includeJoinDates = true) {
   let tokenRequests = 0;
   let userId = 101;
   let pendingOnce = true;
+  let lookupAccount: ((url: string, init?: RequestInit) => Response) | undefined;
   const worker = createWorker((async (url: string, init?: RequestInit) => {
     if (url.endsWith("/device/code")) {
       expect((init?.body as URLSearchParams).get("client_id")).toBe("test-app");
@@ -51,6 +52,7 @@ function fixtures(includeJoinDates = true) {
       }
       return Response.json({ access_token: "upstream-github-token" });
     }
+    if (lookupAccount && url.startsWith("https://api.github.com/users/")) return lookupAccount(url, init);
     const lookup = /^https:\/\/api\.github\.com\/users\/user-(101|102|103)$/.exec(url);
     if (lookup) return Response.json({ id: Number(lookup[1]), login: "user-" + lookup[1], type: "User" });
     expect(url).toBe("https://api.github.com/user");
@@ -66,6 +68,7 @@ function fixtures(includeJoinDates = true) {
   }
   return {
     db, env, worker, request,
+    set lookupAccount(value: (url: string, init?: RequestInit) => Response) { lookupAccount = value; },
     get tokenRequests() { return tokenRequests; },
     set userId(value: number) { userId = value; },
     allowPoll: () => db.exec("UPDATE github_device_logins SET poll_after = 0"),
@@ -159,6 +162,44 @@ test("GitHub device sign-in issues scoped participant tokens and enforces revoca
     expect((await api(a.token, "room_list")).status).toBe(401);
     f.db.exec("UPDATE lounge_tokens SET expires_at = 0");
     expect((await api(b.token, "room_list")).status).toBe(401);
+  } finally {
+    f.db.close();
+  }
+});
+
+test("hosted invitations authenticate GitHub lookups and report rate limits without writing invitations", async () => {
+  const f = fixtures();
+  try {
+    Object.assign(f.env, { GITHUB_CLIENT_SECRET: "test-secret" });
+    f.approveImmediately();
+    f.db.exec("INSERT INTO room_access (room, github_id, role) VALUES ('demo','101','owner')");
+    const device = (await (await f.request("/v1/auth/github/start", { label: "owner" })).json()).result.device_code;
+    f.allowPoll();
+    const { token } = (await (await f.request("/v1/auth/github/poll", { device_code: device })).json()).result;
+    const invite = (github: string) => f.request("/v1/operations", { method: "room_invite", args: { room: "demo", github } }, token);
+    const pending = () => f.db.query("SELECT github_id FROM room_access WHERE role = 'invited'").values();
+    f.lookupAccount = (url, init) => {
+      expect(url).toBe("https://api.github.com/users/test-invitee");
+      expect(new Headers(init?.headers).get("Authorization")).toBe("Basic " + btoa("test-app:test-secret"));
+      expect(init?.redirect).toBe("manual");
+      return Response.json({ message: "API rate limit exceeded" }, { status: 403, headers: { "x-ratelimit-remaining": "0" } });
+    };
+    const limited = await invite("test-invitee");
+    expect(limited.status).toBe(502);
+    expect(await limited.json()).toMatchObject({ code: "github_unavailable", message: expect.stringContaining("rate-limiting") });
+    expect(pending()).toEqual([]);
+
+    f.lookupAccount = () => new Response(null, { status: 404 });
+    expect(await (await invite("test-invitee")).json()).toMatchObject({ code: "not_found" });
+    f.lookupAccount = () => new Response("invalid JSON");
+    expect(await (await invite("test-invitee")).json()).toMatchObject({ code: "github_unavailable" });
+    expect(pending()).toEqual([]);
+
+    f.lookupAccount = () => Response.json({ id: 202, login: "Test-invitee", type: "User" });
+    const success = await invite("test-invitee");
+    expect(success.status).toBe(200);
+    expect(await success.json()).toMatchObject({ result: { github: "Test-invitee", access: "invited" } });
+    expect(pending()).toEqual([["202"]]);
   } finally {
     f.db.close();
   }

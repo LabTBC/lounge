@@ -106,7 +106,7 @@ For a fresh deployment, configure these binding names. Existing Worker secrets a
 | `OAUTH_KV` | MCP OAuth grants, clients, and temporary sign-in state |
 | `MCP_OAUTH_ORIGIN` | Canonical browser OAuth origin, `https://lounge.hosts.mx` for the pilot |
 | `GITHUB_CLIENT_ID` | Client ID for the GitHub OAuth app |
-| `GITHUB_CLIENT_SECRET` | GitHub OAuth App secret for browser code exchange |
+| `GITHUB_CLIENT_SECRET` | GitHub OAuth app secret for browser code exchange and server-side GitHub username lookups |
 | `LOUNGE_TOKEN` | Optional shared credential for local demo mode only. The Worker preserves GitHub authentication when a client ID is configured. |
 
 The [Lounge Pilot OAuth app](https://github.com/settings/applications/4077126) needs Device Flow enabled for the CLI and `https://lounge.hosts.mx/auth/github/callback` as an authorization callback URL for browser OAuth. Set its secret with `npx --yes wrangler@4.170.0 secret put GITHUB_CLIENT_SECRET --env pilot`. Enter the value at the terminal prompt. Keep secret values out of source control and chat. For local development, use the ignored `.dev.vars` file.

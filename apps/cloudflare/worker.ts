@@ -60,23 +60,37 @@ async function mcp(identity: Identity | "demo", request: Record<string, unknown>
 }
 
 export function createWorker(githubFetch?: typeof fetch) {
-  async function findGitHubUser(username: string) {
+  async function findGitHubUser(env: Env, username: string) {
     const fetcher = githubFetch ?? ((input, init) => globalThis.fetch(input, init)) as typeof fetch;
+    const headers = new Headers({ Accept: "application/vnd.github+json", "User-Agent": "Lounge" });
+    if (env.GITHUB_CLIENT_ID && env.GITHUB_CLIENT_SECRET) {
+      headers.set("Authorization", `Basic ${btoa(`${env.GITHUB_CLIENT_ID}:${env.GITHUB_CLIENT_SECRET}`)}`);
+    }
+
     let response;
     try {
       response = await fetcher(`https://api.github.com/users/${encodeURIComponent(username)}`, {
-        headers: { Accept: "application/vnd.github+json", "User-Agent": "Lounge" },
-        redirect: "manual", signal: AbortSignal.timeout(8000),
+        headers, redirect: "manual", signal: AbortSignal.timeout(8000),
       });
     } catch {
-      throw new LoungeError("github_unavailable", "Could not reach GitHub to look up the invitee");
+      console.warn("GitHub user lookup failed before receiving a response");
+      throw new LoungeError("github_unavailable", "Could not reach GitHub to look up the account. Try again shortly.");
     }
     if (response.status === 404) throw new LoungeError("not_found", "GitHub username was not found");
-    if (!response.ok) throw new LoungeError("github_unavailable", "Could not look up the invitee on GitHub");
-    const user = await response.json();
-    if (!Number.isSafeInteger(user.id) || typeof user.login !== "string" || user.type !== "User") {
-      throw new LoungeError("invalid_request", "Invite an individual GitHub account");
+    if (!response.ok) {
+      const rateLimited = response.status === 429 || (response.status === 403 &&
+        (response.headers.get("x-ratelimit-remaining") === "0" || response.headers.has("retry-after")));
+      console.warn("GitHub user lookup failed", { status: response.status, rateLimited });
+      throw new LoungeError("github_unavailable", rateLimited
+        ? "GitHub is rate-limiting account lookups. Try the invitation again later."
+        : "GitHub could not look up the account. Try again shortly.");
     }
+
+    const user = await response.json().catch(() => null);
+    if (!user || !Number.isSafeInteger(user.id) || user.id < 1 || typeof user.login !== "string" || typeof user.type !== "string") {
+      throw new LoungeError("github_unavailable", "GitHub did not return a valid account. Try again shortly.");
+    }
+    if (user.type !== "User") throw new LoungeError("invalid_request", "Invite an individual GitHub account");
     return { id: String(user.id), login: user.login as string };
   }
   async function authenticatedRequest(request: Request, env: Env, identity: Identity | "demo") {
@@ -98,7 +112,7 @@ export function createWorker(githubFetch?: typeof fetch) {
     }
     const run: Operation = (method, args) => execute(
       env.DB, method, authenticatedArgs(method, identity, args), identity === "demo" ? undefined : identity,
-      findGitHubUser, path === "/mcp" ? "mcp" : "api",
+      username => findGitHubUser(env, username), path === "/mcp" ? "mcp" : "api",
     );
     if (path === "/mcp") return mcp(identity, body, run);
     try {
