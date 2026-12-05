@@ -144,9 +144,11 @@ try {
     INSERT INTO room_projects (id, room, name, status) VALUES
       ('web-archived-project', 'web-owned', 'Archived work', 'archived');
     INSERT INTO web_sessions (token_hash, github_id, github_login, expires_at) VALUES
-      ('${new Bun.CryptoHasher("sha256").update("b".repeat(64)).digest("hex")}', '504', 'web-visitor', unixepoch() + 3600);
+      ('${new Bun.CryptoHasher("sha256").update("b".repeat(64)).digest("hex")}', '504', 'web-visitor', unixepoch() + 3600),
+      ('${new Bun.CryptoHasher("sha256").update("c".repeat(64)).digest("hex")}', '503', 'pending-invitee', unixepoch() + 3600);
     INSERT INTO room_access (room, github_id, github_login, role) VALUES
-      ('web-owned','502','teammate','member'), ('web-owned','503','pending-invitee','invited');
+      ('web-owned','502','teammate','member'), ('web-owned','503','pending-invitee','invited'),
+      ('web-member','505','joined-room-invitee','invited');
     WITH RECURSIVE old_events(n) AS (VALUES (1) UNION ALL SELECT n + 1 FROM old_events WHERE n < 31)
     INSERT INTO activity (room, actor, kind, message)
       SELECT 'web-closed', 'legacy-agent', 'room_note', 'Archived entry ' || n FROM old_events;

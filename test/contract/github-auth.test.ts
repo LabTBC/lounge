@@ -4,12 +4,14 @@ import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { createWorker } from "../../apps/cloudflare/worker";
 
-function fixtures() {
+const joinDatesMigration = "0012_room_member_join_dates.sql";
+
+function fixtures(includeJoinDates = true) {
   const db = new Database(":memory:");
   db.exec("PRAGMA foreign_keys = ON");
   for (const migration of ["0001_demo.sql", "0002_workflow.sql", "0003_auth.sql", "0004_room_access.sql",
     "0005_web_sessions.sql", "0006_room_activity_attribution.sql", "0007_room_projects.sql", "0008_room_roles.sql",
-    "0009_public_self_join.sql", "0010_room_handles.sql", "0011_room_knowledge.sql"]) {
+    "0009_public_self_join.sql", "0010_room_handles.sql", "0011_room_knowledge.sql", ...(includeJoinDates ? [joinDatesMigration] : [])]) {
     db.exec(readFileSync(join("apps/cloudflare/migrations", migration), "utf8"));
   }
   function prepare(sql: string) {
@@ -159,6 +161,31 @@ test("GitHub device sign-in issues scoped participant tokens and enforces revoca
     expect((await api(b.token, "room_list")).status).toBe(401);
   } finally {
     f.db.close();
+  }
+});
+
+test("room member dates are recovered from the current membership's journal history", () => {
+  const { db } = fixtures(false);
+  try {
+    db.exec(`
+      INSERT INTO room_access (room, github_id, role, github_login) VALUES
+        ('demo', '101', 'owner', 'owner'), ('demo', '102', 'member', 'member'),
+        ('demo', '103', 'invited', 'invitee'), ('demo', '104', 'member', 'legacy');
+      INSERT INTO activity (room, actor, kind, message, created_at) VALUES
+        ('demo', 'github:101:web', 'room_created', NULL, '2026-01-01T00:00:00.000Z'),
+        ('demo', 'github:102:cli', 'room_joined', NULL, '2026-01-02T00:00:00.000Z'),
+        ('demo', 'github:101:web', 'room_member_removed', 'Removed @Member', '2026-01-03T00:00:00.000Z'),
+        ('demo', 'github:101:web', 'room_invited', 'Invited @member', '2026-01-04T00:00:00.000Z'),
+        ('demo', 'github:102:web', 'room_joined', NULL, '2026-01-05T00:00:00.000Z'),
+        ('demo', 'github:102:mcp', 'room_joined', NULL, '2026-01-06T00:00:00.000Z'),
+        ('demo', 'github:103:mcp', 'room_joined', NULL, '2026-01-07T00:00:00.000Z');
+    `);
+    db.exec(readFileSync(join("apps/cloudflare/migrations", joinDatesMigration), "utf8"));
+    expect(db.query("SELECT github_id, joined_at FROM room_access ORDER BY github_id").values()).toEqual([
+      ["101", "2026-01-01T00:00:00.000Z"], ["102", "2026-01-05T00:00:00.000Z"], ["103", null], ["104", null],
+    ]);
+  } finally {
+    db.close();
   }
 });
 

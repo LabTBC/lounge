@@ -133,6 +133,23 @@ export async function memberRoomDetail(db: D1, githubId: string, roomId: string,
   };
 }
 
+export async function roomMembershipRoster(db: D1, githubId: string, roomId: string) {
+  const moderatorRoom = `${joinedRooms} AND r.id = ? AND (a.role = 'owner' OR a.grants IS NOT NULL)`;
+  const [room, roster] = await db.batch([
+    db.prepare(`SELECT ${memberFields} ${moderatorRoom}`).bind(githubId, roomId),
+    db.prepare(`SELECT github_id, github_login, CASE WHEN grants IS NOT NULL THEN 'moderator' ELSE role END AS role, joined_at
+      FROM room_access WHERE room IN (SELECT r.id ${moderatorRoom}) AND role IN ('owner', 'member', 'invited')
+      ORDER BY CASE WHEN role = 'owner' THEN 0 WHEN grants IS NOT NULL THEN 1 ELSE 2 END,
+        github_login COLLATE NOCASE, github_id`).bind(githubId, roomId),
+  ]);
+  const details = room.results[0] as MemberRoom | undefined;
+  const people = roster.results as (Pick<RoomPerson, "github_id" | "github_login" | "role"> & { joined_at: string | null })[];
+  return details ? { room: details, members: people.filter(person => person.role !== "invited"),
+    invitations: people.filter(person => person.role === "invited") } : null;
+}
+
+export type RoomMembershipRoster = NonNullable<Awaited<ReturnType<typeof roomMembershipRoster>>>;
+
 export type MemberRoomDetail = NonNullable<Awaited<ReturnType<typeof memberRoomDetail>>>;
 
 export type RoomProject = { id: string; name: string; status: string };
@@ -268,8 +285,8 @@ export async function execute(
       room, name, goal, context ?? "", visibility ?? "private", publicDescription ?? "",
       visibility === "public" ? (selfJoin ?? 1) : 0, room);
     const statements = [insert];
-    if (account) statements.push(sql(`INSERT INTO room_access (room, github_id, role, github_login)
-      SELECT ?, ?, 'owner', ? WHERE changes() > 0`, room, account.githubId, eventLogin));
+    if (account) statements.push(sql(`INSERT INTO room_access (room, github_id, role, github_login, joined_at)
+      SELECT ?, ?, 'owner', ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE changes() > 0`, room, account.githubId, eventLogin));
     statements.push(eventSql("room_created", null, `${visibility ?? "private"} room`));
     const created = (await db.batch(statements))[0].results[0];
     if (!created) throw conflict("Room ID is unavailable");
@@ -406,7 +423,7 @@ export async function execute(
       case "room_unban": {
         if (target?.role !== "banned") throw missing(`@${a.github} is not banned from ${room}`);
         const [unbanned] = await db.batch([
-          sql(`UPDATE room_access SET role = 'invited', grants = NULL, mod_rank = NULL, granted_by = NULL
+          sql(`UPDATE room_access SET role = 'invited', joined_at = NULL, grants = NULL, mod_rank = NULL, granted_by = NULL
             WHERE room = ? AND github_id = ? AND role = 'banned' AND ${active} RETURNING github_login`, room, target.github_id, room),
           eventSql("room_member_unbanned", null, `Unbanned @${login}`),
         ]);
@@ -531,12 +548,12 @@ export async function execute(
       sql(`SELECT * FROM members WHERE room = ? AND actor = ? AND ${canJoin}`, room, actor, ...joinArgs),
     ];
     if (account && access === "invited") {
-      statements.unshift(sql(`UPDATE room_access SET role = 'member'
+      statements.unshift(sql(`UPDATE room_access SET role = 'member', joined_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
         WHERE room = ? AND github_id = ? AND role = 'invited' AND ${active}`, room, account.githubId, room));
     }
     if (account && accessRow === null && selfJoinable) {
-      statements.unshift(sql(`INSERT INTO room_access (room, github_id, role, github_login) SELECT ?, ?, 'member', ?
-        WHERE EXISTS (SELECT 1 FROM rooms WHERE id = ? AND status = 'active' AND visibility = 'public' AND self_join = 1)
+      statements.unshift(sql(`INSERT INTO room_access (room, github_id, role, github_login, joined_at)
+        SELECT ?, ?, 'member', ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE EXISTS (SELECT 1 FROM rooms WHERE id = ? AND status = 'active' AND visibility = 'public' AND self_join = 1)
         ON CONFLICT(room, github_id) DO NOTHING`, room, account.githubId, account.login ?? null, room));
     }
     if (account?.login) statements.unshift(sql(`UPDATE room_access SET github_login = ?

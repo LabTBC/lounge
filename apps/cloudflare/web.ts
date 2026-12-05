@@ -2,15 +2,15 @@ import { LoungeError, validate } from "../../packages/protocol";
 import { hash } from "./auth";
 import { githubAuthorizeUrl, githubCallbackPath, githubIdentity } from "./github-browser";
 import type { OAuthEnv } from "./mcp-oauth";
-import { createBoardTask, createRoomProject, execute, findRoomHandle, joinableRoom, memberRooms, memberRoomBoard, memberRoomDetail, memberRoomKnowledge, moveBoardTask, ownerRoomSettings, pendingRoomInvitations, type D1 } from "./store";
-import { createRoomPage, createRoomPath, roomJoinPage, roomBoardPage, roomBoardUrl, roomKnowledgePage, roomKnowledgeUrl, roomPage, roomSettingsPage, roomsPage, webMessage, type RoomDraft } from "./web-pages";
+import { createBoardTask, createRoomProject, execute, findRoomHandle, joinableRoom, memberRooms, memberRoomBoard, memberRoomDetail, memberRoomKnowledge, moveBoardTask, ownerRoomSettings, pendingRoomInvitations, roomMembershipRoster, type D1 } from "./store";
+import { createRoomPage, createRoomPath, roomJoinPage, roomMembersPage, roomBoardPage, roomBoardUrl, roomKnowledgePage, roomKnowledgeUrl, roomPage, roomSettingsPage, roomsPage, webMessage, type RoomDraft } from "./web-pages";
 
 const sessionCookie = "__Host-lounge-session";
 const loginCookie = "__Host-lounge-web-login";
 const statePrefix = "lounge-web-";
 const loginLifetime = 600;
 const sessionLifetime = 7 * 86400;
-const roomPath = /^\/rooms\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})(?:\/(board|knowledge|settings))?$/;
+const roomPath = /^\/rooms\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})(?:\/(board|knowledge|members|settings))?$/;
 const random = () => (crypto.randomUUID() + crypto.randomUUID()).replaceAll("-", "");
 const now = () => Math.floor(Date.now() / 1000);
 
@@ -177,7 +177,7 @@ export async function handleWeb(
   const signOut = path === "/auth/web/sign-out";
   const newRoom = path === createRoomPath;
   const [, slug, view] = roomPath.exec(path) ?? [];
-  const methods = signOut ? ["POST"] : newRoom || slug ? ["GET", "POST"] : ["GET"];
+  const methods = signOut ? ["POST"] : newRoom || (slug && view !== "members") ? ["GET", "POST"] : ["GET"];
   if (!methods.includes(request.method)) return new Response(null, { status: 405, headers: { Allow: methods.join(", ") } });
   if (!enabled) return webMessage("Web sign-in is unavailable", "Try again later or return to the Lounge homepage.", 503);
   if (request.method === "POST" && request.headers.get("Origin") !== url.origin) {
@@ -250,6 +250,11 @@ export async function handleWeb(
     if (view === "board") return await handleBoard(request, url, db, room.id, githubId, login);
     if (view === "knowledge") return await handleRoomKnowledge(request, url, db, room.id, githubId, login);
     if (view === "settings") return await handleRoomSettings(request, db, room.id, githubId, login);
+    if (view === "members") {
+      const roster = await roomMembershipRoster(db, githubId, room.id);
+      return roster ? roomMembersPage(login, roster)
+        : webMessage("Room not found", "This room view may be unavailable to your GitHub account.", 404, login);
+    }
     const cursor = Number(url.searchParams.get("before"));
     const before = Number.isSafeInteger(cursor) && cursor > 0 ? cursor : null;
     const detail = await memberRoomDetail(db, githubId, room.id, before);
