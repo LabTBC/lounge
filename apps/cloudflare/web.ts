@@ -282,7 +282,7 @@ export async function handleWeb(
         const reviewed = await reviewRoomTask(db, githubId, login, room.id, id, submission,
           action === "approve" ? "complete" : "open", message);
         if (!reviewed) return webMessage("Review is out of date", "Reload the task to see its current status and submission.", 409, login);
-        return redirect(`/rooms/${encodeURIComponent(room.handle)}/tasks/${encodeURIComponent(id)}?from=board`);
+        return redirect(`/rooms/${encodeURIComponent(room.handle)}/tasks/${encodeURIComponent(id)}${url.search}`);
       }
       return roomTaskPage(login, room.handle, task, url.searchParams.get("from") === "board", url.searchParams.get("project"));
     }
