@@ -117,6 +117,19 @@ export async function verifyBrowserOAuth(origin: string) {
     })).json();
     assert.equal(action.isError, undefined);
   }
+  const shown = await (await rpc(renewed, "tools/call", { name: "room_show", arguments: { room: "web-owned" } })).json();
+  const detail = JSON.parse(shown.result.content[0].text);
+  assert.ok(detail.members.some((member: { actor: string; name: string }) =>
+    member.actor === "github:501:test-agent" && member.name === "Verification agent"),
+    `Expected the client-named actor with its agent name: ${JSON.stringify(detail.members)}`);
+  const bare = await (await rpc(renewed, "tools/call", { name: "room_join", arguments: { room: "web-member" } })).json();
+  assert.equal(bare.isError, undefined);
+  const memberView = JSON.parse((await (await rpc(renewed, "tools/call", {
+    name: "room_show", arguments: { room: "web-member" },
+  })).json()).result.content[0].text);
+  assert.ok(memberView.members.some((member: { actor: string; name: string }) =>
+    member.actor === "github:501:test-agent" && member.name === "test-agent"),
+    `Expected the agent label as the default name: ${JSON.stringify(memberView.members)}`);
 
   const cancelConsent = await call("/authorize?" + params);
   const cancelHandle = /name="handle" value="([^"]+)"/.exec(await cancelConsent.text())?.[1];

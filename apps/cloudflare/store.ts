@@ -397,9 +397,10 @@ export async function execute(
   }
   if (currentRoom.status === "closed") throw closed();
   if (method === "room_join") {
+    const defaultName = actor.startsWith("github:") ? (actor.split(":")[2] ?? actor) : actor;
     const statements = [
       sql(`INSERT INTO members (room, actor, name) SELECT ?, ?, ? WHERE ${active}
-        ON CONFLICT(room, actor) DO NOTHING`, room, actor, name ?? actor, room),
+        ON CONFLICT(room, actor) DO NOTHING`, room, actor, name ?? defaultName, room),
       eventSql("room_joined", null, null),
       sql(`UPDATE members SET name = ? WHERE room = ? AND actor = ? AND ? IS NOT NULL AND ${active}`,
         name ?? null, room, actor, name ?? null, room),

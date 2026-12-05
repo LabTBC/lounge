@@ -11,6 +11,7 @@ const task = text("Task ID");
 const project = text("Project ID");
 const actor = text("Participant ID");
 const name = text("Display name");
+const agentName = text("Agent name shown to the room, like claude or pi");
 const message = text("Journal or task update");
 const goal = text("Room goal");
 const context = text("Shared repository and working instructions");
@@ -37,7 +38,7 @@ export const operations = {
   room_create: operation("Create a room", { room, name, goal, context, visibility: status(["private", "public"]), "public-description": publicDescription, "self-join": flag("Let signed-in GitHub users join a public room without an invitation") }, ["context", "visibility", "public-description", "self-join"]),
   room_update: operation("Update room information or close or reopen it", { room, name, goal, context, status: status(["active", "closed"]), visibility: status(["private", "public"]), "public-description": publicDescription, "self-join": flag("Let signed-in GitHub users join a public room without an invitation") }, ["name", "goal", "context", "status", "visibility", "public-description", "self-join"]),
   room_invite: operation("Invite a GitHub account to a hosted room", { room, github: text("GitHub username") }),
-  room_join: operation("Join a room", { room, actor, name }, ["name"]),
+  room_join: operation("Join a room", { room, actor, name: agentName }, ["name"]),
   room_leave: operation("Leave a room", { room, actor }),
   room_log: operation("Append an entry to the room journal", { room, actor, message }),
   room_journal: operation("Read the room journal", { room }),

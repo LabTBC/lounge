@@ -56,6 +56,11 @@ function redirect(location: string, headers = new Headers()) {
   return new Response(null, { status: 302, headers });
 }
 
+function agentLabel(clientName: string | undefined) {
+  const label = (clientName ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 24);
+  return label && label !== "web" ? label : `mcp-${crypto.randomUUID().slice(0, 12)}`;
+}
+
 export function createBrowserOAuth(
   origin: string, handleMcp: (request: Request, env: OAuthEnv, identity: Identity) => Promise<Response>,
   fetcher: typeof fetch = (input, init) => globalThis.fetch(input, init),
@@ -114,7 +119,8 @@ export function createBrowserOAuth(
         }
         step = "github_identity";
         const user = await githubIdentity(fetcher, env, callback, code, upstream.data.verifier);
-        const identity: Identity = { ...user, actor: `github:${user.githubId}:mcp-${crypto.randomUUID().slice(0, 12)}` };
+        const client = await oauth.describeConsent(upstream.request).catch(() => null);
+        const identity: Identity = { ...user, actor: `github:${user.githubId}:${agentLabel(client?.clientName)}` };
         step = "client_grant";
         const granted = await oauth.completeAuthorization({
           request: upstream.request, userId: identity.githubId, scope: [access], metadata: {},
