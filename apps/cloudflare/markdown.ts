@@ -1,6 +1,7 @@
 // Minimal, escape-first markdown renderer for task stories. Block support:
 // headings (# to ######), bullet lists (-, *, +), ordered lists (1. or 1)),
-// and paragraphs (blank-line separated, single newlines become <br>). Inline
+// fenced code blocks (```), GFM pipe tables, and paragraphs (blank-line
+// separated, single newlines become <br>). Inline
 // support: [text](url) links, **bold**, and `code`. Raw HTML never passes
 // through: every fragment is escaped before tags are added, and link targets
 // must be http(s), mailto, or site-relative — everything else renders as
@@ -37,10 +38,30 @@ export function markdownHtml(source: string) {
     paragraph = [];
   };
   let index = 0;
+  let fenceOpen = false;
+  let fenceLines: string[] = [];
   while (index < lines.length) {
-    const line = lines[index].trim();
+    const rawLine = lines[index];
+    const line = rawLine.trim();
+    if (fenceOpen) {
+      if (/^```/.test(line)) {
+        fenceOpen = false;
+        blocks.push(`<pre><code>${fenceLines.join("\n")}</code></pre>`);
+        fenceLines = [];
+      } else {
+        fenceLines.push(esc(rawLine));
+      }
+      index++;
+      continue;
+    }
     if (!line) {
       flush();
+      index++;
+      continue;
+    }
+    if (/^```/.test(line)) {
+      flush();
+      fenceOpen = true;
       index++;
       continue;
     }
@@ -50,6 +71,18 @@ export function markdownHtml(source: string) {
       const level = Math.min(heading[1].length + 1, 5);
       blocks.push(`<h${level}>${inline(esc(heading[2]))}</h${level}>`);
       index++;
+      continue;
+    }
+    const table = tableBlock(lines, index);
+    if (table) {
+      flush();
+      const [next, rows] = table;
+      const cells = (row: string, tag: "th" | "td") =>
+        `<tr>${row.slice(1, -1).split("|").map(cell => `<${tag}>${inline(esc(cell.trim()))}</${tag}>`).join("")}</tr>`;
+      const [head, ...body] = rows;
+      blocks.push(`<table><thead>${cells(head, "th")}</thead>${
+        body.length ? `<tbody>${body.map(row => cells(row, "td")).join("")}</tbody>` : ""}</table>`);
+      index = next;
       continue;
     }
     const bullet = /^[-*+]\s+(.+)$/.exec(line);
@@ -85,4 +118,25 @@ export function markdownHtml(source: string) {
   }
   flush();
   return blocks.join("");
+}
+
+// A GFM pipe table: consecutive |...| lines whose second row is a separator
+// like |---|---|. Returns the index after the table and its raw rows.
+function tableBlock(lines: string[], start: number): [number, string[]] | null {
+  const isRow = (line: string) => {
+    const trimmed = line.trim();
+    return trimmed.startsWith("|") && trimmed.endsWith("|") && trimmed.length >= 3;
+  };
+  const separator = (line: string) => {
+    const cells = line.trim().slice(1, -1).split("|").map(cell => cell.trim());
+    return cells.length > 0 && cells.every(cell => /^:?-+:?$/.test(cell));
+  };
+  if (start + 1 >= lines.length || !isRow(lines[start]) || !separator(lines[start + 1])) return null;
+  const rows: string[] = [lines[start].trim()];
+  let index = start + 2;
+  while (index < lines.length && isRow(lines[index])) {
+    rows.push(lines[index].trim());
+    index++;
+  }
+  return [index, rows];
 }

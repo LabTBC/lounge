@@ -4,7 +4,11 @@ import { githubAuthorizeUrl, githubCallbackPath, githubIdentity } from "./github
 import type { OAuthEnv } from "./mcp-oauth";
 import { createInvitationDiagnostics, writeInvitationLog, type InvitationLogWriter } from "./observability";
 import { createBoardTask, createRoomProject, claimBoardTask, execute, findRoomHandle, joinableRoom, memberRooms, memberRoomBoard, memberRoomDetail, memberRoomKnowledge, memberRoomTask, moveBoardTask, ownerRoomSettings, pendingRoomInvitations, reviewRoomTask, roomMembershipRoster, statusBoardTask, unblockBoardTask, type D1 } from "./store";
-import { createRoomPage, createRoomPath, roomJoinPage, roomMembersPage, roomBoardPage, roomBoardUrl, roomKnowledgePage, roomKnowledgeUrl, roomPage, roomSettingsPage, roomTaskPage, roomsPage, webMessage, type RoomDraft } from "./web-pages";
+import { createRoomPage, createRoomPath, docsPage, roomJoinPage, roomMembersPage, roomBoardPage, roomBoardUrl, roomKnowledgePage, roomKnowledgeUrl, roomPage, roomSettingsPage, roomTaskPage, roomsPage, webMessage, type RoomDraft } from "./web-pages";
+
+// Loaded lazily so unit tests that import the web graph never parse markdown;
+// the wrangler Text rule bundles docs/README.md into the Worker as text.
+const docsGuide = () => import("./docs-source").then(module => module.docsGuide);
 
 const sessionCookie = "__Host-lounge-session";
 const loginCookie = "__Host-lounge-web-login";
@@ -180,7 +184,7 @@ async function handleRoomKnowledge(request: Request, url: URL, db: D1, room: str
 }
 
 export function isWebRequest(url: URL) {
-  return url.pathname === "/rooms" || url.pathname.startsWith("/rooms/") ||
+  return url.pathname === "/rooms" || url.pathname === "/docs" || url.pathname.startsWith("/rooms/") ||
     url.pathname === "/auth/web/github" || url.pathname === "/auth/web/sign-out" ||
     (url.pathname === githubCallbackPath && url.searchParams.get("state")?.startsWith(statePrefix));
 }
@@ -253,6 +257,12 @@ export async function handleWeb(
       return redirect("/rooms", [setCookie(sessionCookie, "", 0)]);
     }
 
+    if (path === "/docs") {
+      const docsUser = sessionHash && await db.prepare(
+        "SELECT github_id, github_login FROM web_sessions WHERE token_hash = ? AND expires_at > ?",
+      ).bind(sessionHash, now()).first();
+      return docsPage(docsUser ? String(docsUser.github_login) : null, await docsGuide());
+    }
     if (!slug && !newRoom && path !== "/rooms") return webMessage("Room not found", "Check the room address and try again.", 404);
     const user = sessionHash && await db.prepare(
       "SELECT github_id, github_login FROM web_sessions WHERE token_hash = ? AND expires_at > ?",

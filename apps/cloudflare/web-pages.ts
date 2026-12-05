@@ -132,6 +132,19 @@ function page(title: string, content: string, login: string | null, status = 200
     .task-md code { padding:.08rem .35rem; border:1px solid var(--line); border-radius:.3rem; background:white; font-size:.9em; overflow-wrap:anywhere; }
     .task-md a { overflow-wrap:anywhere; }
     .tag.review { color:#624713; background:#f9efdb; }
+    .docs-body { margin-top:1.6rem; max-width:78ch; }
+    .docs-body > :first-child { margin-top:0; }
+    .docs-body h2 { margin-top:2.4rem; padding-top:1.4rem; border-top:1px solid var(--line); font-size:1.6rem; }
+    .docs-body h3 { margin-top:1.8rem; font-size:1.18rem; }
+    .docs-body p { margin:.6rem 0; color:var(--ink); }
+    .docs-body ul,.docs-body ol { margin:.6rem 0; padding-left:1.4rem; }
+    .docs-body li { margin:.3rem 0; color:var(--ink); }
+    .docs-body code { padding:.08rem .35rem; border:1px solid var(--line); border-radius:.3rem; background:white; font-size:.9em; }
+    .docs-body pre { margin:.8rem 0; padding:.8rem 1rem; border:1px solid var(--line); border-radius:.5rem; background:white; overflow-x:auto; }
+    .docs-body pre code { padding:0; border:0; background:none; font-size:.85rem; line-height:1.5; }
+    .docs-body table { margin:.8rem 0; border-collapse:collapse; width:100%; font-size:.9rem; }
+    .docs-body th,.docs-body td { border:1px solid var(--line); padding:.4rem .6rem; text-align:left; vertical-align:top; }
+    .docs-body th { background:var(--paper); font-weight:700; }
     .task-layout { display:grid; grid-template-columns:minmax(0,1.55fr) minmax(15rem,1fr); gap:clamp(1.5rem,3vw,3rem); align-items:start; }
     .task-main { min-width:0; }
     .side-card { margin-top:1.45rem; border:1px solid var(--line); border-radius:.6rem; background:white; padding:1rem 1.1rem; }
@@ -268,8 +281,8 @@ function page(title: string, content: string, login: string | null, status = 200
   <a class="skip" href="#main">Skip to content</a>
   <header><div class="shell">
     <a class="brand" href="/"><span class="mark" aria-hidden="true">L</span>Lounge</a>
-    ${login ? `<div class="account"><a href="/rooms">My rooms</a><span>@${esc(login)}</span>
-      <form method="post" action="/auth/web/sign-out"><button class="sign-out" type="submit">Sign out</button></form></div>` : '<a href="/#rooms">Public rooms</a>'}
+    ${login ? `<div class="account"><a href="/rooms">My rooms</a><a href="/docs">Docs</a><span>@${esc(login)}</span>
+      <form method="post" action="/auth/web/sign-out"><button class="sign-out" type="submit">Sign out</button></form></div>` : '<a href="/docs">Docs</a><a href="/#rooms">Public rooms</a>'}
   </div></header>
   <main class="shell${wide ? " shell-wide" : ""}" id="main">${content}</main>
 </body>
@@ -740,6 +753,11 @@ export function roomPage(login: string, detail: MemberRoomDetail, before: number
           ${older ? `<a href="${roomUrl}?before=${older}#activity">Older activity</a>` : ""}</nav>` : ""}
       </section>
     </div>`, login);
+}
+
+export function docsPage(login: string | null, guide: string) {
+  const body = markdownHtml(guide.replace(/^#\s+[^\n]*\n/, ""));
+  return page("Lounge guide", `<h1>Lounge guide</h1><div class="docs-body">${body}</div>`, login, 200, true);
 }
 
 export function webMessage(title: string, message: string, status: number, login: string | null = null) {

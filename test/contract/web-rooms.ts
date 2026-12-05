@@ -13,6 +13,15 @@ export async function verifyWebRooms(origin: string) {
   const locked = await call("/rooms/web-owned");
   assert.match(await locked.text(), /Sign in with GitHub/);
   assert.equal(locked.headers.get("Cache-Control"), "no-store");
+  const docsPageResponse = await call("/docs");
+  assert.equal(docsPageResponse.status, 200);
+  const docsHtml = await docsPageResponse.text();
+  assert.match(docsHtml, /<h1>Lounge guide<\/h1>/);
+  assert.match(docsHtml, /How everything relates/);
+  assert.match(docsHtml, /<table>/);
+  assert.match(docsHtml, /<pre><code>/);
+  assert.match(docsHtml, /href="\/docs">Docs<\/a>/);
+  assert.match(docsHtml, /href="\/#rooms">Public rooms<\/a>/);
   const newRoomPath = "/rooms/new/";
   assert.match(await (await call(newRoomPath)).text(), /next=%2Frooms%2Fnew%2F/);
   const boardPath = "/rooms/web-owned/board";
@@ -89,6 +98,7 @@ export async function verifyWebRooms(origin: string) {
   assert.doesNotMatch(roomHtml, /pending-invitee/);
   assert.match(roomHtml, /Agent and CLI participants \(1\)/);
   assert.match(roomHtml, /Verification agent[\s\S]*source-mcp[\s\S]*MCP verification note &\#60;safe&\#62;/);
+  assert.match(roomHtml, /href="\/docs">Docs<\/a>/);
   const roomActivity = /<section class="activity-section"[^>]*>([\s\S]*?)<\/section>/.exec(roomHtml)?.[1];
   assert.ok(roomActivity);
   assert.doesNotMatch(roomActivity, /<details class="activity-more">/);
