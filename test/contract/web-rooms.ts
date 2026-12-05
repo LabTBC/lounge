@@ -83,7 +83,9 @@ export async function verifyWebRooms(origin: string) {
   const form = await callWith(newRoomPath, cookie);
   assert.equal(form.status, 200);
   assert.equal(form.headers.get("Referrer-Policy"), "same-origin");
-  assert.match(await form.text(), /value="private" checked/);
+  const formHtml = await form.text();
+  assert.match(formHtml, /value="private" checked/);
+  assert.match(formHtml, /name="self-join" type="checkbox" checked/);
   const post = (details: Record<string, string>, credential?: string, source = origin) => call(newRoomPath, {
     method: "POST", headers: { Origin: source, ...(credential ? { Cookie: credential } : {}) },
     body: new URLSearchParams(details),
@@ -103,9 +105,20 @@ export async function verifyWebRooms(origin: string) {
   assert.match(createdHtml, /Web-created private room[\s\S]*Owner[\s\S]*Private[\s\S]*No tasks/);
   assert.match(createdHtml, /Room created[\s\S]*@oauth-test[\s\S]*source-web/);
   assert.equal((await post(draft, cookie)).status, 409);
-  const publicRoom = await post({ ...draft, room: "web-created-public", name: "Web-created public room", visibility: "public", "public-description": "Public summary" }, cookie);
+  const publicRoom = await post({ ...draft, room: "web-created-public", name: "Web-created public room", visibility: "public", "public-description": "Public summary", "self-join": "on" }, cookie);
   assert.equal(publicRoom.status, 303);
   assert.equal(publicRoom.headers.get("Location"), "/rooms/web-created-public");
+  const visitor = "__Host-lounge-session=" + "b".repeat(64);
+  assert.match(await (await callWith("/rooms/web-created-public", visitor)).text(), /Join Web-created public room/);
+  const joinedOnWeb = await call("/rooms/web-created-public", {
+    method: "POST", headers: { Origin: origin, Cookie: visitor }, body: new URLSearchParams({ action: "join" }),
+  });
+  assert.equal(joinedOnWeb.status, 303);
+  assert.match(await (await callWith("/rooms/web-created-public", visitor)).text(), /@web-visitor[\s\S]*No tasks/);
+  assert.equal((await callWith("/rooms/web-created-private", visitor)).status, 404);
+  const inviteOnly = await post({ ...draft, room: "web-invite-only", name: "Invitation-only public room", visibility: "public" }, cookie);
+  assert.equal(inviteOnly.status, 303);
+  assert.equal((await callWith("/rooms/web-invite-only", visitor)).status, 404);
   const directory = (await (await call("/v1/public/rooms")).json()).rooms;
   assert.ok(directory.some((room: { id: string; description: string }) => room.id === "web-created-public" && room.description === "Public summary"));
   assert.doesNotMatch(JSON.stringify(directory), /web-created-private|Member-only instructions|Plan the release/);
@@ -140,6 +153,7 @@ export async function verifyWebRooms(origin: string) {
   assert.ok(overviewProjects);
   assert.ok(overviewProjects.includes(`href="${release.location}">Release planning</a>`));
   assert.ok(overviewProjects.includes(`href="${docs.location}">Documentation</a>`));
+  assert.doesNotMatch(overviewProjects, /Archived work/);
   const elsewhere = await project("Other room project", "/rooms/web-member/board");
   assert.equal((await boardPost({ action: "create_project", name: "release planning" })).status, 409);
   assert.equal((await boardPost({ action: "create_task", title: "Cross-room task", project: elsewhere.id })).status, 400);

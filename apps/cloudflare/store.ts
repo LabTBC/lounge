@@ -62,7 +62,7 @@ export async function memberRoomDetail(db: D1, githubId: string, roomId: string,
     db.prepare(`SELECT ${memberFields} ${joinedRooms} AND r.id = ?`).bind(githubId, roomId),
     db.prepare(`SELECT title, description, status, owner, archived FROM tasks WHERE room IN (${allowedRoom})
       AND (? = 1 OR archived = 0) ORDER BY rowid`).bind(githubId, roomId, moderator),
-    memberProjects(db, githubId, roomId, moderator),
+    memberProjects(db, githubId, roomId, 0),
     db.prepare(`SELECT github_id, github_login, CASE WHEN grants IS NOT NULL THEN 'moderator' ELSE role END AS role, grants
       FROM room_access WHERE room IN (${allowedRoom}) AND role IN ('owner', 'member')
       ORDER BY CASE WHEN role = 'owner' THEN 0 WHEN grants IS NOT NULL THEN 1 ELSE 2 END,
@@ -118,6 +118,8 @@ const activeRoom = "EXISTS (SELECT 1 FROM rooms WHERE id = ? AND status = 'activ
 const accountMember = "EXISTS (SELECT 1 FROM room_access WHERE room = ? AND github_id = ? AND role IN ('owner', 'member'))";
 const roomContentMod = `EXISTS (SELECT 1 FROM room_access ra WHERE ra.room = ? AND ra.github_id = ?
   AND (ra.role = 'owner' OR (ra.role = 'member' AND (',' || ra.grants || ',') LIKE '%,content,%')))`;
+const roomMembersMod = `EXISTS (SELECT 1 FROM room_access ra WHERE ra.room = ? AND ra.github_id = ?
+  AND (ra.role = 'owner' OR (ra.role = 'member' AND (',' || ra.grants || ',') LIKE '%,members,%')))`;
 const actorMember = "EXISTS (SELECT 1 FROM members WHERE room = ? AND actor = ?)";
 const projectInRoom = "(? IS NULL OR EXISTS (SELECT 1 FROM room_projects WHERE id = ? AND room = ?))";
 const webAuthor = (githubId: string, login: string): EventAuthor => ({ actor: `github:${githubId}:web`, login, source: "web" });
@@ -200,14 +202,14 @@ export async function execute(
       CASE WHEN ra.role IN ('owner','member') THEN r.goal END AS goal
       FROM rooms r LEFT JOIN room_access ra ON ra.room = r.id AND ra.github_id = ?
       WHERE (r.visibility = 'public' AND r.status = 'active') OR
-        (ra.role IS NOT NULL AND (r.status = 'active' OR ?))
+        (ra.role IN ('owner', 'member', 'invited') AND (r.status = 'active' OR ?))
       ORDER BY r.id`, account.githubId, a.all === true ? 1 : 0);
   }
   if (method === "room_create") {
     const insert = sql(`INSERT INTO rooms (id, name, goal, context, visibility, public_description, self_join)
       VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING RETURNING *`,
       room, name, goal, context ?? "", visibility ?? "private", publicDescription ?? "",
-      selfJoin ?? (visibility === "public" ? 1 : 0));
+      visibility === "public" ? (selfJoin ?? 1) : 0);
     const statements = [insert];
     if (account) statements.push(sql(`INSERT INTO room_access (room, github_id, role, github_login)
       SELECT ?, ?, 'owner', ? WHERE changes() > 0`, room, account.githubId, eventLogin));
@@ -316,24 +318,32 @@ export async function execute(
         return { room, github: a.github, access: "member" };
       }
       case "room_member_remove": {
+        if (!account) throw forbidden("Member removal requires hosted GitHub sign-in");
         if (!target || target.role !== "member") {
           if (target?.role === "owner") throw forbidden("The room owner cannot be removed");
           throw missing(`@${a.github} is not a member of ${room}`);
         }
         if (target.grants) throw new LoungeError("conflict", `Demote @${login} from moderator first`);
-        if (a.ban === true) {
-          await db.batch([
-            sql(`UPDATE room_access SET role = 'banned', grants = NULL, mod_rank = NULL, granted_by = NULL
-              WHERE room = ? AND github_id = ? AND role = 'member' AND ${active}`, room, target.github_id, room),
-            eventSql("room_member_banned", null, `Removed and banned @${login}`),
-          ]);
-          return { room, github: a.github, banned: true };
-        }
-        await db.batch([
-          sql(`DELETE FROM room_access WHERE room = ? AND github_id = ? AND role = 'member' AND ${active}`, room, target.github_id, room),
-          eventSql("room_member_removed", null, `Removed @${login}`),
+        const banned = a.ban === true;
+        const targetActors = `github:${target.github_id}:*`;
+        const removable = `WHERE room = ? AND github_id = ? AND role = 'member' AND grants IS NULL
+          AND ${active} AND ${roomMembersMod} RETURNING github_id`;
+        const [removed] = await db.batch([
+          sql(banned ? `UPDATE room_access SET role = 'banned' ${removable}` : `DELETE FROM room_access ${removable}`,
+            room, target.github_id, room, room, account.githubId),
+          eventSql(banned ? "room_member_banned" : "room_member_removed", null,
+            banned ? `Removed and banned @${login}` : `Removed @${login}`),
+          // Write one journal entry per released claim, then clear the owners in the same batch.
+          sql(`INSERT INTO activity (room, task, actor, kind, message, source, actor_login)
+            SELECT room, id, ?, 'task_released', ?, ?, ? FROM tasks WHERE room = ? AND owner GLOB ? AND changes() > 0`,
+            eventActor, `Released after @${login} lost room access`, source, eventLogin, room, targetActors),
+          sql(`UPDATE tasks SET owner = NULL, status = CASE WHEN status = 'blocked' THEN 'blocked' ELSE 'open' END
+            WHERE room = ? AND owner GLOB ? AND changes() > 0`, room, targetActors),
+          sql(`DELETE FROM members WHERE room = ? AND actor GLOB ? AND NOT ${accountMember}`,
+            room, targetActors, room, target.github_id),
         ]);
-        return { room, github: a.github, banned: false };
+        if (!removed.results[0]) throw conflict("Room access changed. Refresh and try again.");
+        return { room, github: a.github, banned };
       }
       case "room_unban": {
         if (target?.role !== "banned") throw missing(`@${a.github} is not banned from ${room}`);
@@ -398,13 +408,15 @@ export async function execute(
   if (currentRoom.status === "closed") throw closed();
   if (method === "room_join") {
     const defaultName = actor.startsWith("github:") ? (actor.split(":")[2] ?? actor) : actor;
+    const canJoin = account ? `${active} AND ${accountMember}` : active;
+    const joinArgs = account ? [room, room, account.githubId] : [room];
     const statements = [
-      sql(`INSERT INTO members (room, actor, name) SELECT ?, ?, ? WHERE ${active}
-        ON CONFLICT(room, actor) DO NOTHING`, room, actor, name ?? defaultName, room),
+      sql(`INSERT INTO members (room, actor, name) SELECT ?, ?, ? WHERE ${canJoin}
+        ON CONFLICT(room, actor) DO NOTHING`, room, actor, name ?? defaultName, ...joinArgs),
       eventSql("room_joined", null, null),
-      sql(`UPDATE members SET name = ? WHERE room = ? AND actor = ? AND ? IS NOT NULL AND ${active}`,
-        name ?? null, room, actor, name ?? null, room),
-      sql(`SELECT * FROM members WHERE room = ? AND actor = ? AND ${active}`, room, actor, room),
+      sql(`UPDATE members SET name = ? WHERE room = ? AND actor = ? AND ? IS NOT NULL AND ${canJoin}`,
+        name ?? null, room, actor, name ?? null, ...joinArgs),
+      sql(`SELECT * FROM members WHERE room = ? AND actor = ? AND ${canJoin}`, room, actor, ...joinArgs),
     ];
     if (account && access === "invited") {
       statements.unshift(sql(`UPDATE room_access SET role = 'member'
@@ -412,12 +424,16 @@ export async function execute(
     }
     if (account && accessRow === null && selfJoinable) {
       statements.unshift(sql(`INSERT INTO room_access (room, github_id, role, github_login) SELECT ?, ?, 'member', ?
-        WHERE ${active} ON CONFLICT(room, github_id) DO NOTHING`, room, account.githubId, account.login ?? null, room));
+        WHERE EXISTS (SELECT 1 FROM rooms WHERE id = ? AND status = 'active' AND visibility = 'public' AND self_join = 1)
+        ON CONFLICT(room, github_id) DO NOTHING`, room, account.githubId, account.login ?? null, room));
     }
     if (account?.login) statements.unshift(sql(`UPDATE room_access SET github_login = ?
       WHERE room = ? AND github_id = ? AND github_login IS NOT ?`, account.login, room, account.githubId, account.login));
     const joined = (await db.batch(statements)).at(-1)!;
-    if (!joined.results[0]) throw closed();
+    if (!joined.results[0]) {
+      if ((await roomRow())?.status === "closed") throw closed();
+      throw membershipRequired();
+    }
     return joined.results[0];
   }
   if (["task_archive", "task_restore", "task_delete", "task_move",

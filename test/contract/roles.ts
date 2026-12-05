@@ -73,9 +73,26 @@ export async function verifyRoomRoles(origin: string, credentials: RolesCredenti
 
   await fails("full", "room_member_remove", { room, github: "plain-member" }, "conflict", 409);
   await succeeds("full", "room_mod_revoke", { room, github: "plain-member" });
+  const claimed = await succeeds("member", "task_create", { room, title: "Claim released when banned" });
+  const blocked = await succeeds("member", "task_create", { room, title: "Blocked claim released when banned" });
+  await succeeds("member", "task_claim", { room, task: claimed.id });
+  await succeeds("member", "task_claim", { room, task: blocked.id });
+  await succeeds("member", "task_status", { room, task: blocked.id, status: "blocked" });
   const removed = await succeeds("full", "room_member_remove", { room, github: "plain-member", ban: true });
   assert.equal(removed.banned, true);
   await fails("member", "room_show", { room }, "not_found", 404);
+  for (const options of [{}, { all: true }]) {
+    const bannedList = await succeeds("member", "room_list", options);
+    assert.ok(!bannedList.some((item: any) => item.id === room), "Banned users should not discover a private room");
+  }
+  for (const [task, status] of [[claimed.id, "open"], [blocked.id, "blocked"]]) {
+    const released = await succeeds("owner", "task_show", { room, task });
+    assert.equal(released.owner, null);
+    assert.equal(released.status, status);
+    assert.equal(released.activity.at(-1).kind, "task_released");
+  }
+  const roomInfo = await succeeds("owner", "room_show", { room });
+  assert.ok(!roomInfo.members.some((member: any) => member.actor === "github:603:api"));
   await fails("full", "room_invite", { room, github: "plain-member" }, "conflict", 409);
   await succeeds("full", "room_unban", { room, github: "plain-member" });
   const invited = await succeeds("full", "room_invite", { room, github: "plain-member" });
@@ -91,6 +108,7 @@ export async function verifyRoomRoles(origin: string, credentials: RolesCredenti
     "project_created", "project_archived", "project_deleted"]) {
     assert.ok(kinds.has(kind), `The journal should record ${kind}`);
   }
+  await succeeds("owner", "room_update", { room, status: "closed" });
 
   const publicRoom = { room: "public-join-test", name: "Public join", goal: "Try self-join", visibility: "public" };
   await succeeds("full", "room_create", publicRoom);
@@ -101,12 +119,16 @@ export async function verifyRoomRoles(origin: string, credentials: RolesCredenti
   assert.equal(listings.find((room: any) => room.id === publicRoom.room).self_join, 1);
 
   await succeeds("joiner", "room_join", { room: publicRoom.room, actor: "github:605:api" });
-  await succeeds("joiner", "task_create", { room: publicRoom.room, title: "Self-join task" });
+  const selfJoinTask = await succeeds("joiner", "task_create", { room: publicRoom.room, title: "Self-join task" });
+  await succeeds("joiner", "task_claim", { room: publicRoom.room, task: selfJoinTask.id });
   const asMember = await succeeds("joiner", "room_list", {});
   assert.equal(asMember.find((room: any) => room.id === publicRoom.room).access, "member");
 
   await succeeds("full", "room_update", { room: publicRoom.room, "self-join": false });
   await succeeds("full", "room_member_remove", { room: publicRoom.room, github: "self-joiner" });
+  const freed = await succeeds("full", "task_show", { room: publicRoom.room, task: selfJoinTask.id });
+  assert.equal(freed.owner, null);
+  assert.equal(freed.status, "open");
   await fails("joiner", "room_join", { room: publicRoom.room, actor: "github:605:api" }, "membership_required", 403);
 
   await succeeds("full", "room_update", { room: publicRoom.room, "self-join": true });

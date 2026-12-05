@@ -141,6 +141,10 @@ try {
       ('web-closed','501','owner',NULL,0), ('web-invited','501','invited',NULL,NULL);
     INSERT INTO tasks (id, room, title, description, status)
       VALUES ('web-task', 'web-owned', 'Confirm <release>', 'Verify the release build', 'in_progress');
+    INSERT INTO room_projects (id, room, name, status) VALUES
+      ('web-archived-project', 'web-owned', 'Archived work', 'archived');
+    INSERT INTO web_sessions (token_hash, github_id, github_login, expires_at) VALUES
+      ('${new Bun.CryptoHasher("sha256").update("b".repeat(64)).digest("hex")}', '504', 'web-visitor', unixepoch() + 3600);
     INSERT INTO room_access (room, github_id, github_login, role) VALUES
       ('web-owned','502','teammate','member'), ('web-owned','503','pending-invitee','invited');
     WITH RECURSIVE old_events(n) AS (VALUES (1) UNION ALL SELECT n + 1 FROM old_events WHERE n < 31)
