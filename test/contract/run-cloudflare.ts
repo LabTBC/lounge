@@ -1,5 +1,6 @@
 import { verifyBrowserOAuth } from "./browser-oauth";
 import { verifyWebRooms } from "./web-rooms";
+import { verifyRoomRoles } from "./roles";
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -135,9 +136,9 @@ try {
       ('web-closed', 'Closed workshop', 'Review the last release', 'closed', 'public'),
       ('web-invited', 'Invited room', 'Private goal', 'active', 'private'),
       ('web-unrelated', 'Unrelated room', 'Private goal', 'active', 'private');
-    INSERT INTO room_access (room, github_id, role) VALUES
-      ('web-owned','501','owner'), ('web-member','501','member'), ('web-closed','501','owner'),
-      ('web-invited','501','invited');
+    INSERT INTO room_access (room, github_id, role, grants, mod_rank) VALUES
+      ('web-owned','501','owner',NULL,0), ('web-member','501','member','content',1),
+      ('web-closed','501','owner',NULL,0), ('web-invited','501','invited',NULL,NULL);
     INSERT INTO tasks (id, room, title, description, status)
       VALUES ('web-task', 'web-owned', 'Confirm <release>', 'Verify the release build', 'in_progress');
     INSERT INTO room_access (room, github_id, github_login, role) VALUES
@@ -150,6 +151,31 @@ try {
   await ready(worker, null);
   await verifyBrowserOAuth(url);
   await verifyWebRooms(url);
+
+  await stop(worker);
+  const roleToken = () => "lounge_" + crypto.randomUUID().replaceAll("-", "") + crypto.randomUUID().replaceAll("-", "");
+  const rolesTokens = { owner: roleToken(), full: roleToken(), content: roleToken(), member: roleToken() };
+  const tokenDigest = (token: string) => new Bun.CryptoHasher("sha256").update(token).digest("hex");
+  const rolesExpiry = Math.floor(Date.now() / 1000) + 600;
+  await checked([...wrangler, "d1", "execute", "lounge-prototype", "--local", "--persist-to", dir, "--command", `
+    INSERT INTO rooms (id, name, goal, status, visibility) VALUES
+      ('roles-test', 'Roles test', 'Verify room roles', 'active', 'private');
+    INSERT INTO room_access (room, github_id, role, grants, mod_rank, github_login) VALUES
+      ('roles-test','101','owner',NULL,0,'room-owner'),
+      ('roles-test','601','member','content,members,settings',1,'mod-full'),
+      ('roles-test','602','member','content',2,'mod-content'),
+      ('roles-test','603','member',NULL,NULL,'plain-member'),
+      ('roles-test','604','banned',NULL,NULL,'banned-user');
+    INSERT INTO lounge_tokens (token_hash, github_id, github_login, actor, expires_at) VALUES
+      ('${tokenDigest(rolesTokens.owner)}','101','room-owner','github:101:api',${rolesExpiry}),
+      ('${tokenDigest(rolesTokens.full)}','601','mod-full','github:601:api',${rolesExpiry}),
+      ('${tokenDigest(rolesTokens.content)}','602','mod-content','github:602:api',${rolesExpiry}),
+      ('${tokenDigest(rolesTokens.member)}','603','plain-member','github:603:api',${rolesExpiry});
+  `], { cwd, env: localEnv });
+  worker = start(true);
+  await ready(worker, rolesTokens.owner);
+  await verifyRoomRoles(url, rolesTokens);
+  console.log("Room roles: moderator grants, hierarchy, bans, and content moderation verified against D1");
 } finally {
   if (worker) await stop(worker);
   rmSync(dir, { recursive: true, force: true });

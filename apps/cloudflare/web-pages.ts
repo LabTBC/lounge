@@ -179,8 +179,13 @@ function page(title: string, content: string, login: string | null, status = 200
   });
 }
 
+function roleTag(role: string) {
+  const label = role === "owner" ? "Owner" : role === "moderator" ? "Moderator" : "Member";
+  return `<span class="tag">${label}</span>`;
+}
+
 function roomMeta(room: MemberRoom) {
-  return `<span class="meta"><span class="tag">${room.role === "owner" ? "Owner" : "Member"}</span>
+  return `<span class="meta">${roleTag(room.role)}
     <span class="tag">${room.visibility === "public" ? "Public" : "Private"}</span>
     ${room.status === "closed" ? '<span class="tag">Closed</span>' : ""}</span>`;
 }
@@ -271,6 +276,10 @@ function activityEvent(event: MemberRoomDetail["history"][number]) {
     task_created: "Task created", task_claimed: "Task claimed", task_released: "Task released",
     task_in_progress: "Task moved to in progress", task_blocked: "Task blocked", task_complete: "Task completed", task_note: "Task note",
     project_created: "Project created", task_project_changed: "Task project changed",
+    room_mod_granted: "Moderator granted", room_mod_revoked: "Moderator removed",
+    room_member_removed: "Member removed", room_member_banned: "Member banned", room_member_unbanned: "Member unbanned",
+    task_archived: "Task archived", task_restored: "Task restored", task_deleted: "Task deleted",
+    project_archived: "Project archived", project_restored: "Project restored", project_deleted: "Project deleted",
   };
   const title = Object.hasOwn(titles, event.kind) ? titles[event.kind] : event.kind.replaceAll("_", " ");
   const source = event.source === "web" ? "Web" : event.source === "mcp" ? "MCP" : event.source === "api" ? "CLI / API" : "Source unavailable";
@@ -369,7 +378,7 @@ export function roomPage(login: string, detail: MemberRoomDetail, before: number
     <section class="people-section" aria-labelledby="people"><h2 id="people">People</h2>
       <ul class="people-list" role="list">${people.map(person => `<li>
         <strong>${person.github_login ? `@${esc(person.github_login)}` : `GitHub user ${esc(person.github_id)}`}</strong>
-        <span class="tag">${person.role === "owner" ? "Owner" : "Member"}</span></li>`).join("")}</ul>
+        ${roleTag(person.role)}${person.grants ? ` <span class="tag">${esc(person.grants.split(",").join(", "))}</span>` : ""}</li>`).join("")}</ul>
       ${participants.length ? `<details class="participants"><summary>Agent and CLI participants (${participants.length})</summary>
         <ul class="people-list" role="list">${participants.map(participant => `<li><strong>${esc(participant.name)}</strong>
           ${participant.name !== participant.actor ? `<code class="participant-id">${esc(participant.actor)}</code>` : ""}</li>`).join("")}</ul></details>` : ""}

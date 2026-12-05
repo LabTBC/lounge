@@ -8,7 +8,7 @@ function fixtures() {
   const db = new Database(":memory:");
   db.exec("PRAGMA foreign_keys = ON");
   for (const migration of ["0001_demo.sql", "0002_workflow.sql", "0003_auth.sql", "0004_room_access.sql",
-    "0005_web_sessions.sql", "0006_room_activity_attribution.sql", "0007_room_projects.sql"]) {
+    "0005_web_sessions.sql", "0006_room_activity_attribution.sql", "0007_room_projects.sql", "0008_room_roles.sql"]) {
     db.exec(readFileSync(join("apps/cloudflare/migrations", migration), "utf8"));
   }
   function prepare(sql: string) {
@@ -130,6 +130,8 @@ test("GitHub device sign-in issues scoped participant tokens and enforces revoca
     expect(invitedRooms.find(r => r.id === privateRoom.room)).toMatchObject({ access: "invited", goal: null });
     expect((await api(b.token, "room_journal", { room: privateRoom.room })).status).toBe(403);
     expect((await api(b.token, "room_join", { room: privateRoom.room })).status).toBe(200);
+    expect((await api(b.token, "room_invite", { room: privateRoom.room, github: "user-103" })).status).toBe(403);
+    expect((await api(a.token, "room_mod_grant", { room: privateRoom.room, github: "user-102", grants: "members" })).status).toBe(200);
     expect((await api(b.token, "room_invite", { room: privateRoom.room, github: "user-103" })).status).toBe(200);
     expect((await api(c.token, "room_join", { room: privateRoom.room })).status).toBe(200);
     expect((await (await api(c.token, "room_show", { room: privateRoom.room })).json()).result.context).toBe("Private context");

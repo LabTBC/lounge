@@ -5,8 +5,10 @@ export class LoungeError extends Error {
 }
 
 const text = (description: string) => ({ type: "string", description });
+const flag = (description: string) => ({ type: "boolean", description });
 const room = text("Room ID (slug)");
 const task = text("Task ID");
+const project = text("Project ID");
 const actor = text("Participant ID");
 const name = text("Display name");
 const message = text("Journal or task update");
@@ -39,6 +41,12 @@ export const operations = {
   room_leave: operation("Leave a room", { room, actor }),
   room_log: operation("Append an entry to the room journal", { room, actor, message }),
   room_journal: operation("Read the room journal", { room }),
+  room_mod_grant: operation("Grant room moderator permissions to a member",
+    { room, github: text("GitHub username of the member"), grants: text("Comma-separated subset of settings, members, content") }),
+  room_mod_revoke: operation("Remove a moderator's permissions, keeping room membership", { room, github: text("GitHub username of the moderator") }),
+  room_member_remove: operation("Remove a member from the room, optionally banning them",
+    { room, github: text("GitHub username of the member"), ban: flag("Prevent rejoining until unbanned") }, ["ban"]),
+  room_unban: operation("Allow a banned account to be invited again", { room, github: text("GitHub username of the banned account") }),
   task_list: operation("List room tasks and current owners", { room }),
   task_show: operation("Read a task and its history", { room, task }),
   task_create: operation("Create a task", { room, actor, title, description }, ["description"]),
@@ -46,6 +54,15 @@ export const operations = {
   task_release: operation("Release a task, optionally recording a handoff", { room, task, actor, message }, ["message"]),
   task_status: operation("Change an owned task's state", { room, task, actor, status: status(["in_progress", "blocked", "complete"]), message }, ["message"]),
   task_log: operation("Append a task update visible in the room journal", { room, task, actor, message }),
+  task_archive: operation("Archive a task you own, or any task with the content permission", { room, task, actor }),
+  task_restore: operation("Restore an archived task with the content permission", { room, task, actor }),
+  task_delete: operation("Permanently remove a task with the content permission", { room, task, actor }),
+  task_move: operation("Move a task you own, or any task with the content permission, to a project",
+    { room, task, actor, project: text("Project ID, or omit to unassign") }, ["project"]),
+  project_create: operation("Create a project for organizing tasks with the content permission", { room, name }),
+  project_archive: operation("Archive a project with the content permission", { room, project: text("Project ID") }),
+  project_restore: operation("Restore an archived project with the content permission", { room, project }),
+  project_delete: operation("Permanently remove an archived project without tasks", { room, project }),
 };
 
 export function validate(method: string, input: unknown) {
@@ -66,6 +83,15 @@ export function validate(method: string, input: unknown) {
   }
   if (args.github && !/^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?$/.test(args.github)) {
     throw new LoungeError("invalid_request", "Use a GitHub username of 1–39 letters, digits, or hyphens");
+  }
+  if (args.grants !== undefined) {
+    const choices = ["settings", "members", "content"];
+    const requested = String(args.grants).split(",").flatMap(token => token.trim() ? [token.trim()] : [])
+      .flatMap(token => token === "all" ? choices : [token]);
+    if (!requested.length || requested.some(token => !choices.includes(token)) || new Set(requested).size !== requested.length) {
+      throw new LoungeError("invalid_request", "Use --grants with a comma-separated subset of settings, members, content");
+    }
+    args.grants = [...new Set(requested)].sort().join(",");
   }
   if ((args["public-description"]?.length ?? 0) > 500) {
     throw new LoungeError("invalid_request", "Use a public description of up to 500 characters");

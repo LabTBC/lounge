@@ -1,5 +1,13 @@
 # Lounge progress
 
+## 2026-12-04
+
+- Added Reddit-style room roles. The owner keeps every permission and appoints moderators with a subset of `settings`, `members`, and `content`, ordered by seniority: moderators only change moderators below them and only grant permissions they hold.
+- Invitations, removal, bans, and unbans now require the `members` permission; room settings require `settings`; task and project moderation require `content`.
+- Tasks gained a reversible archived state hidden from members, plus permanent deletion by content moderators with a journal record. Projects can be created, archived, restored, and deleted by content moderators. Members move tasks they own.
+- Members now archive their own tasks locally; moderator, member-management, and project operations are hosted-only.
+- Role badges and grant labels appear on the room overview; every role action is journaled.
+
 ## 2026-12-03
 
 - Moved Lounge to a Bun workspace with separate local and Cloudflare apps, a shared operation protocol, and contract tests for both backends.

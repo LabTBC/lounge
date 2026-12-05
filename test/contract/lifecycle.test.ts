@@ -118,3 +118,37 @@ test("MCP subprocess joins and writes to the same instance as the CLI", async ()
     await stop();
   });
 });
+
+test("members archive, restore, and delete tasks with a durable journal record", async () => {
+  await withInstance(async ({ cli, ok, start, stop }) => {
+    await start();
+    await ok("room", "create", "--room", "arch", "--name", "Archive", "--goal", "Try archiving");
+    await ok("room", "join", "--room", "arch", "--actor", "agent-a");
+    const keep = await ok("task", "create", "--room", "arch", "--actor", "agent-a", "--title", "Keep me");
+    const task = await ok("task", "create", "--room", "arch", "--actor", "agent-a", "--title", "Archive me");
+
+    expect(await ok("task", "archive", "--room", "arch", "--task", task.id, "--actor", "agent-a")).toMatchObject({ archived: 1 });
+    expect((await ok("task", "list", "--room", "arch")).map(row => row.id)).toEqual([keep.id]);
+    expect((await cli("task", "claim", "--room", "arch", "--task", task.id, "--actor", "agent-a")).data.code).toBe("conflict");
+
+    expect(await ok("task", "restore", "--room", "arch", "--task", task.id, "--actor", "agent-a")).toMatchObject({ archived: 0 });
+    expect((await ok("task", "list", "--room", "arch")).map(row => row.id)).toEqual([keep.id, task.id]);
+
+    expect(await ok("task", "delete", "--room", "arch", "--task", task.id, "--actor", "agent-a")).toEqual({ room: "arch", task: task.id, deleted: true });
+    expect((await cli("task", "show", "--room", "arch", "--task", task.id)).data.code).toBe("not_found");
+    const journal = await ok("room", "journal", "--room", "arch");
+    expect(journal.filter(entry => entry.task === null).map(entry => entry.kind)).toContain("task_deleted");
+
+    const hostedOnlyCommands = [
+      ["room", "mod", "grant", "--room", "arch", "--github", "octocat", "--grants", "content"],
+      ["project", "create", "--room", "arch", "--name", "X"],
+      ["task", "move", "--room", "arch", "--task", keep.id, "--actor", "agent-a"],
+      ["room", "member", "remove", "--room", "arch", "--github", "octocat"],
+    ];
+    for (const command of hostedOnlyCommands) {
+      const result = await cli(...command);
+      expect(result.data.code).toBe("invalid_request");
+    }
+    await stop();
+  });
+});

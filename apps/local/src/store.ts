@@ -3,7 +3,7 @@ import { LoungeError, validate } from "../../../packages/protocol";
 
 type Value = string | number | null;
 type Room = { id: string; status: "active" | "closed" };
-type Task = { id: string; status: string; owner: string | null };
+type Task = { id: string; title: string; status: string; owner: string | null };
 
 export function openStore(path: string) {
   const db = new Database(path);
@@ -23,7 +23,8 @@ export function openStore(path: string) {
       CREATE TABLE IF NOT EXISTS tasks (
         id TEXT PRIMARY KEY, room TEXT NOT NULL REFERENCES rooms(id),
         title TEXT NOT NULL, description TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open',
-        owner TEXT, FOREIGN KEY (room, owner) REFERENCES members(room, actor)
+        owner TEXT, archived INTEGER NOT NULL DEFAULT 0,
+        FOREIGN KEY (room, owner) REFERENCES members(room, actor)
       );
       CREATE TABLE IF NOT EXISTS activity (
         id INTEGER PRIMARY KEY, room TEXT NOT NULL REFERENCES rooms(id),
@@ -37,6 +38,9 @@ export function openStore(path: string) {
   } catch (error) {
     db.close();
     throw error;
+  }
+  if (!db.query("PRAGMA table_info(tasks)").all().some(column => column.name === "archived")) {
+    db.exec("ALTER TABLE tasks ADD COLUMN archived INTEGER NOT NULL DEFAULT 0");
   }
 
   const run = (sql: string, ...args: Value[]) => db.query(sql).run(...args);
@@ -54,8 +58,10 @@ export function openStore(path: string) {
 
   function execute(method: string, input: unknown) {
     const a = validate(method, input);
-    if (method === "room_invite" || a.visibility !== undefined || a["public-description"] !== undefined) {
-      throw new LoungeError("invalid_request", "Room visibility and GitHub invitations are available on hosted Lounge");
+    const hostedOnly = ["room_invite", "room_mod_grant", "room_mod_revoke", "room_member_remove", "room_unban",
+      "project_create", "project_archive", "project_restore", "project_delete", "task_move"];
+    if (hostedOnly.includes(method) || a.visibility !== undefined || a["public-description"] !== undefined) {
+      throw new LoungeError("invalid_request", "Room roles, projects, and GitHub invitations are available on hosted Lounge");
     }
     const { room, actor, task, name, goal, context, status, title, description, message } = a;
     if (method === "room_list") {
@@ -80,7 +86,7 @@ export function openStore(path: string) {
       case "room_journal":
         return all("SELECT * FROM activity WHERE room = ? ORDER BY id", room);
       case "task_list":
-        return all("SELECT * FROM tasks WHERE room = ? ORDER BY rowid", room);
+        return all("SELECT * FROM tasks WHERE room = ? AND archived = 0 ORDER BY rowid", room);
       case "task_show":
         return { ...currentTask, activity: all("SELECT * FROM activity WHERE task = ? ORDER BY id", task) };
       case "room_update":
@@ -123,10 +129,29 @@ export function openStore(path: string) {
         event(room, id, actor, "task_created", title);
         return get("SELECT * FROM tasks WHERE id = ?", id);
       }
+      case "task_archive": {
+        const result = run("UPDATE tasks SET archived = 1 WHERE room = ? AND id = ? AND archived = 0", room, task);
+        if (!result.changes) throw new LoungeError("conflict", "The task is already archived");
+        event(room, task, actor, "task_archived");
+        return get("SELECT * FROM tasks WHERE id = ?", task);
+      }
+      case "task_restore": {
+        const result = run("UPDATE tasks SET archived = 0 WHERE room = ? AND id = ? AND archived = 1", room, task);
+        if (!result.changes) throw new LoungeError("conflict", "The task is not archived");
+        event(room, task, actor, "task_restored");
+        return get("SELECT * FROM tasks WHERE id = ?", task);
+      }
+      case "task_delete": {
+        run("UPDATE activity SET task = NULL WHERE room = ? AND task = ?", room, task);
+        const result = run("DELETE FROM tasks WHERE room = ? AND id = ?", room, task);
+        if (!result.changes) throw new LoungeError("not_found", `Task ${task} was not found in ${room}`);
+        event(room, null, actor, "task_deleted", currentTask?.title ?? null);
+        return { room, task, deleted: true };
+      }
       case "task_log":
         return event(room, task, actor, "task_note", message);
       case "task_claim": {
-        const result = run("UPDATE tasks SET owner = ?, status = 'in_progress' WHERE id = ? AND owner IS NULL AND status IN ('open', 'blocked')", actor, task);
+        const result = run("UPDATE tasks SET owner = ?, status = 'in_progress' WHERE id = ? AND owner IS NULL AND status IN ('open', 'blocked') AND archived = 0", actor, task);
         if (!result.changes) throw new LoungeError("conflict", "Task is already claimed or complete");
         event(room, task, actor, "task_claimed");
         break;

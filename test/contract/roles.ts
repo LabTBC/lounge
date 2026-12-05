@@ -1,0 +1,94 @@
+import assert from "node:assert/strict";
+
+export type RolesCredentials = Record<"owner" | "full" | "content" | "member", string>;
+
+type Attempt = { status: number; ok: boolean; code?: string; result?: any };
+
+export async function verifyRoomRoles(origin: string, credentials: RolesCredentials) {
+  const room = "roles-test";
+  const call = (credential: string, method: string, args: object) =>
+    fetch(origin + "/v1/operations", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${credential}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ method, args }),
+    });
+  const attempt = async (who: keyof RolesCredentials, method: string, args: object): Promise<Attempt> => {
+    const response = await call(credentials[who], method, args);
+    const body = await response.json();
+    return { status: response.status, ok: body.ok === true, code: body.code, result: body.result };
+  };
+  const succeeds = async (who: keyof RolesCredentials, method: string, args: object) => {
+    const result = await attempt(who, method, args);
+    assert.ok(result.ok, `${who} ${method} failed: ${JSON.stringify(result)}`);
+    return result.result;
+  };
+  const fails = async (who: keyof RolesCredentials, method: string, args: object, code: string, status: number) => {
+    const result = await attempt(who, method, args);
+    assert.equal(result.status, status, `${who} ${method} status`);
+    assert.equal(result.code, code, `${who} ${method} code`);
+  };
+
+  await succeeds("owner", "room_join", { room, actor: "github:101:api" });
+  const ownerTask = await succeeds("owner", "task_create", { room, title: "Owner scratch task" });
+
+  await succeeds("member", "room_join", { room, actor: "github:603:api" });
+  const memberTask = await succeeds("member", "task_create", { room, title: "Member task" });
+  await succeeds("member", "task_claim", { room, task: memberTask.id });
+
+  await fails("member", "room_update", { room, goal: "Changed goal" }, "forbidden", 403);
+  await fails("member", "project_create", { room, name: "Member project" }, "forbidden", 403);
+  await fails("member", "task_archive", { room, task: ownerTask.id }, "forbidden", 403);
+
+  await succeeds("member", "task_archive", { room, task: memberTask.id });
+  const memberList = await succeeds("member", "task_list", { room });
+  assert.ok(memberList.some((task: any) => task.id === memberTask.id && task.archived === 1) === false,
+    "Archived task should be hidden from a plain member");
+  const moderatorList = await succeeds("content", "task_list", { room });
+  assert.ok(moderatorList.some((task: any) => task.id === memberTask.id && task.archived === 1),
+    "A content moderator should see archived tasks");
+  await fails("member", "task_restore", { room, task: memberTask.id }, "forbidden", 403);
+  await succeeds("content", "task_restore", { room, task: memberTask.id });
+
+  await succeeds("full", "room_update", { room, name: "Roles test renamed" });
+  await fails("content", "room_update", { room, name: "Nope" }, "forbidden", 403);
+
+  const granted = await succeeds("full", "room_mod_grant", { room, github: "plain-member", grants: "content" });
+  assert.equal(granted.grants, "content");
+  assert.equal(granted.mod_rank, 3);
+  await fails("content", "room_mod_grant", { room, github: "plain-member", grants: "members" }, "forbidden", 403);
+  await fails("content", "room_mod_revoke", { room, github: "mod-full" }, "forbidden", 403);
+  await succeeds("full", "room_mod_revoke", { room, github: "mod-content" });
+  await fails("content", "task_delete", { room, task: ownerTask.id }, "forbidden", 403);
+
+  await succeeds("member", "task_archive", { room, task: ownerTask.id });
+  const project = await succeeds("member", "project_create", { room, name: "Roles project" });
+  await succeeds("member", "task_move", { room, task: memberTask.id, project: project.project });
+  await succeeds("member", "project_archive", { room, project: project.project });
+  await fails("member", "project_delete", { room, project: project.project }, "conflict", 409);
+  await succeeds("member", "task_move", { room, task: memberTask.id });
+  await succeeds("member", "project_delete", { room, project: project.project });
+
+  await succeeds("full", "task_delete", { room, task: memberTask.id });
+  await fails("owner", "task_show", { room, task: memberTask.id }, "not_found", 404);
+
+  await fails("full", "room_member_remove", { room, github: "plain-member" }, "conflict", 409);
+  await succeeds("full", "room_mod_revoke", { room, github: "plain-member" });
+  const removed = await succeeds("full", "room_member_remove", { room, github: "plain-member", ban: true });
+  assert.equal(removed.banned, true);
+  await fails("member", "room_show", { room }, "not_found", 404);
+  await fails("full", "room_invite", { room, github: "plain-member" }, "conflict", 409);
+  await succeeds("full", "room_unban", { room, github: "plain-member" });
+  const invited = await succeeds("full", "room_invite", { room, github: "plain-member" });
+  assert.equal(invited.access, "invited");
+  await fails("full", "room_invite", { room, github: "banned-user" }, "conflict", 409);
+  await fails("content", "room_member_remove", { room, github: "mod-full" }, "forbidden", 403);
+  await fails("content", "room_invite", { room, github: "another-user" }, "forbidden", 403);
+
+  const journal = await succeeds("owner", "room_journal", { room });
+  const kinds = new Set(journal.map((entry: any) => entry.kind));
+  for (const kind of ["room_mod_granted", "room_mod_revoked", "room_member_banned", "room_member_unbanned",
+    "task_archived", "task_restored", "task_deleted", "task_project_changed",
+    "project_created", "project_archived", "project_deleted"]) {
+    assert.ok(kinds.has(kind), `The journal should record ${kind}`);
+  }
+}
