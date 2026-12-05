@@ -89,7 +89,11 @@ export async function verifyWebRooms(origin: string) {
   const roomActivity = /<section class="activity-section"[^>]*>([\s\S]*?)<\/section>/.exec(roomHtml)?.[1];
   assert.ok(roomActivity);
   assert.doesNotMatch(roomActivity, /<details class="activity-more">/);
-  assert.equal([...roomActivity.matchAll(/<li>/g)].length, 3);
+  assert.equal([...roomActivity.matchAll(/<li>/g)].length, 4);
+  assert.match(roomActivity, /<details class="note-card"><summary><span class="event-note note-preview">Pilot rollout decision/);
+  assert.match(roomActivity, /<span class="note-toggle"><\/span><\/summary>\s*<p class="event-note">Pilot rollout decision/);
+  assert.match(roomActivity, /Expand a card to read the full note exactly as it was posted[\s\S]*?<\/details>/);
+  assert.equal([...roomActivity.matchAll(/<details class="note-card">/g)].length, 1);
   assert.match(await (await callWith("/rooms/web-member", cookie)).text(), /No tasks in development right now/);
   const rosterPath = "/rooms/web-owned/members";
   assert.match(await (await call(rosterPath)).text(), /next=%2Frooms%2Fweb-owned%2Fmembers/);
@@ -127,6 +131,7 @@ export async function verifyWebRooms(origin: string) {
   assert.match(closedTimelines[0][1], /Archived entry 31</);
   assert.doesNotMatch(closedTimelines[0][1], /Archived entry 26</);
   assert.equal([...closedTimelines[1][1].matchAll(/<li>/g)].length, 25);
+  assert.doesNotMatch(closedActivity, /note-card/);
   const older = /href="(\/rooms\/web-closed\?before=\d+)#activity">Older activity/.exec(closedHtml)?.[1];
   assert.ok(older);
   const olderHtml = await (await callWith(older, cookie)).text();

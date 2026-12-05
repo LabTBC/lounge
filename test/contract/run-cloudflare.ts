@@ -152,6 +152,8 @@ try {
     WITH RECURSIVE old_events(n) AS (VALUES (1) UNION ALL SELECT n + 1 FROM old_events WHERE n < 31)
     INSERT INTO activity (room, actor, kind, message)
       SELECT 'web-closed', 'legacy-agent', 'room_note', 'Archived entry ' || n FROM old_events;
+    INSERT INTO activity (room, actor, kind, message) VALUES ('web-owned', 'seed-agent', 'room_note',
+      'Pilot rollout decision recorded in the room journal. The board stays the source of truth for task status, the knowledge base carries the deployment runbook, and long room notes collapse into expandable cards so the timeline stays scannable. Expand a card to read the full note exactly as it was posted, including line breaks and every detail of the original entry.');
   `], { cwd, env: localEnv });
   worker = start(true, true);
   await ready(worker, null);
