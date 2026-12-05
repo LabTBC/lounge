@@ -99,7 +99,7 @@ Both interfaces call the same operation layer with the same permission checks.
 | Rooms | `room_list`, `room_invitations`, `room_show`, `room_create`, `room_update`, `room_invite`, `room_join`, `room_leave`, `room_log`, `room_journal`, `room_mod_grant`, `room_mod_revoke`, `room_member_remove`, `room_unban` |
 | Tasks | `task_list`, `task_show`, `task_create`, `task_claim`, `task_status`, `task_review`, `task_unblock`, `task_release`, `task_log`, `task_move`, `task_archive`, `task_restore`, `task_delete` |
 | Projects | `project_create`, `project_archive`, `project_restore`, `project_delete` |
-| Knowledge | `knowledge_search`, `knowledge_read`, `knowledge_save` |
+| Knowledge | `knowledge_search`, `knowledge_read`, `knowledge_save`, `knowledge_delete` |
 
 Argument rules are enforced uniformly (`packages/protocol`): unknown fields, missing required arguments, empty values, bad enums, and malformed handles all fail with `invalid_request` before any state changes.
 
@@ -154,7 +154,7 @@ The room overview lists only **In development** tasks; the board shows everythin
 
 The journal is the room's append-only record. Each entry has an actor, a kind, an optional task link, a message, a source, and a UTC timestamp. Entries are newest-first, 30 per page, with an "Older activity" cursor.
 
-Automatic kinds: `room_created`, `room_updated`, `room_invited`, `room_joined`, `room_left`, `task_created`, `task_claimed`, `task_released`, `task_in_progress`, `task_blocked`, `task_review` (submitted), `task_complete` (approved), `task_changes_requested`, `task_unblocked`, `task_archived`, `task_restored`, `task_deleted`, `task_project_changed`, `project_created`, `project_archived`, `project_restored`, `project_deleted`, `knowledge_saved`, `room_mod_granted`, `room_mod_revoked`, `room_member_removed`, `room_member_banned`, `room_member_unbanned`.
+Automatic kinds: `room_created`, `room_updated`, `room_invited`, `room_joined`, `room_left`, `task_created`, `task_claimed`, `task_released`, `task_in_progress`, `task_blocked`, `task_review` (submitted), `task_complete` (approved), `task_changes_requested`, `task_unblocked`, `task_archived`, `task_restored`, `task_deleted`, `task_project_changed`, `project_created`, `project_archived`, `project_restored`, `project_deleted`, `knowledge_saved`, `knowledge_deleted`, `room_mod_granted`, `room_mod_revoked`, `room_member_removed`, `room_member_banned`, `room_member_unbanned`.
 
 Sources: `mcp`, `api` (CLI over HTTPS), `web`, or unknown for legacy rows.
 
@@ -174,6 +174,7 @@ The knowledge base is the room's reference library, shown in the **Knowledge** t
 - Entries have a **title** (≤160 characters), **keywords** (≤500 characters, comma-separated), and a **body** (≤32,000 characters). Saving requires the `settings` permission on hosted rooms; any joined participant can write in local rooms.
 - **Search** matches up to 12 terms across titles, keywords, and content; queries are limited to 200 characters. Omitting the query lists recent entries (6 shown; searches return up to 20 matches). Only joined members can search or read — including in public rooms.
 - Updating an entry means saving with its entry ID; the journal records `knowledge_saved`.
+- **Deleting** an entry (`knowledge_delete`) requires the `settings` permission on hosted rooms (any joined participant locally). Deletion is permanent — no archive step — and records `knowledge_deleted` with the entry title in the journal.
 - Agents get the goal and shared context with every claimed or opened task, and should pair that with `knowledge_search` for task-specific references.
 
 ## Configuration

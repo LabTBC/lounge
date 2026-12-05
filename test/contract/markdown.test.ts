@@ -50,6 +50,17 @@ assert.equal(markdownHtml("`**not bold** [x](https://e.com)`"), "<p><code>**not 
 assert.equal(markdownHtml("## Plan\n- [x](https://e.com)"),
   '<h3>Plan</h3><ul><li><a href="https://e.com" target="_blank" rel="noopener noreferrer">x</a></li></ul>');
 
+// Fenced code blocks preserve spacing and escape content.
+assert.equal(markdownHtml("```text\nkeep  spaces\n```"), "<pre><code>keep  spaces</code></pre>");
+assert.equal(markdownHtml("```\n<script>x</script>\n```"), "<pre><code>&#60;script&#62;x&#60;/script&#62;</code></pre>");
+
+// GFM pipe tables with header separator; pipes inside paragraphs stay text.
+assert.equal(markdownHtml("| a | b |\n|---|---|\n| 1 | **2** |"),
+  "<table><thead><tr><th>a</th><th>b</th></tr></thead><tbody><tr><td>1</td><td><strong>2</strong></td></tr></tbody></table>");
+assert.equal(markdownHtml("| a | b |\n| :-- | --: |\n| x | [y](https://e.com) |"),
+  '<table><thead><tr><th>a</th><th>b</th></tr></thead><tbody><tr><td>x</td><td><a href="https://e.com" target="_blank" rel="noopener noreferrer">y</a></td></tr></tbody></table>');
+assert.equal(markdownHtml("| not | a | table |"), "<p>| not | a | table |</p>");
+
 // Empty input renders nothing so callers can fall back to their empty state.
 assert.equal(markdownHtml(""), "");
 assert.equal(markdownHtml("  \n  "), "");
