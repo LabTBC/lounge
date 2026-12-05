@@ -83,6 +83,8 @@ The **Board** tab groups room tasks into Open, In progress, Blocked, and Complet
 
 Select **Create room** to start an open cloud room. Supply a name, room ID, and goal, plus any working context. Visibility defaults to private. Public rooms can include a description in the public directory, and their tasks and journals still require membership.
 
+Room owners can use **Settings** to edit the display name or the unique room handle used in links and the public directory. Handles use letters, numbers, underscores, and hyphens, start with a letter or number, and are stored in lowercase. Old handles stay reserved for the room and continue to work. From an authenticated hosted CLI or MCP client, update the handle with `room update --room OLD --handle NEW` or the equivalent `room_update` tool call.
+
 The dashboard reuses `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `MCP_OAUTH_ORIGIN`, and the existing `/auth/github/callback` URL. Apply the D1 migrations before deploying. D1 stores hashed browser session tokens and single-use sign-in requests. Web sessions expire after seven days and signing out revokes the session. CLI and MCP credentials use their existing flows.
 
 ## Deploy and operate the pilot

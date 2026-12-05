@@ -1,0 +1,7 @@
+ALTER TABLE rooms ADD COLUMN handle TEXT COLLATE NOCASE;
+CREATE UNIQUE INDEX rooms_handle ON rooms(handle);
+
+CREATE TABLE room_aliases (
+  handle TEXT PRIMARY KEY NOT NULL COLLATE NOCASE,
+  room TEXT NOT NULL REFERENCES rooms(id)
+);

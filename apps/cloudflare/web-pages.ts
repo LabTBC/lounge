@@ -193,7 +193,7 @@ function roomMeta(room: MemberRoom) {
 function roomGroup(id: string, title: string, rooms: MemberRoom[], empty: string, collapsed = false) {
   const count = `<span class="group-count">${rooms.length} ${rooms.length === 1 ? "room" : "rooms"}</span>`;
   const list = rooms.length ? `<ul class="list" role="list">${rooms.map(room => `
-      <li><a class="row room-link" href="/rooms/${encodeURIComponent(room.id)}">
+      <li><a class="row room-link" href="/rooms/${encodeURIComponent(room.handle)}">
         <div><strong>${esc(room.name)}</strong><p>${esc(room.goal)}</p></div>${roomMeta(room)}
       </a></li>`).join("")}</ul>` : `<p class="group-empty">${empty}</p>`;
   return `<section class="room-group ${id}" aria-labelledby="${id}-rooms">
@@ -235,8 +235,8 @@ export function createRoomPage(login: string, draft = emptyDraft, error?: { mess
         <div class="identity-fields">
           <div class="field"><label for="name">Room name</label><input id="name" name="name" required value="${esc(draft.name)}"></div>
           <div class="field"><label for="room">Room ID</label><input id="room" name="room" required maxlength="64"
-            pattern="[a-z0-9][a-z0-9\\-]{0,63}" aria-describedby="id-hint" autocapitalize="none" spellcheck="false" value="${esc(draft.room)}">
-            <p class="hint" id="id-hint">Used in the room link. Use lowercase letters, numbers, and hyphens.</p></div>
+            pattern="[a-z0-9][a-z0-9_\\-]{0,63}" aria-describedby="id-hint" autocapitalize="none" spellcheck="false" value="${esc(draft.room)}">
+            <p class="hint" id="id-hint">The unique handle for the room link. Use lowercase letters, numbers, underscores, and hyphens.</p></div>
         </div>
         <div class="field"><label for="goal">Goal</label><textarea id="goal" name="goal" rows="2" required>${esc(draft.goal)}</textarea></div>
         <fieldset><legend>Visibility</legend>
@@ -315,11 +315,32 @@ export function roomBoardUrl(room: string, project: string | null = null) {
   return `/rooms/${encodeURIComponent(room)}/board${project === null ? "" : `?project=${encodeURIComponent(project)}`}`;
 }
 
-function roomTabs(room: string, view: "overview" | "board") {
+export function roomSettingsUrl(handle: string) {
+  return `/rooms/${encodeURIComponent(handle)}/settings`;
+}
+
+function roomTabs(room: string, view: "overview" | "board" | "settings", owner = false) {
   return `<nav class="room-tabs" aria-label="Room views">
     <a href="/rooms/${encodeURIComponent(room)}"${view === "overview" ? ' aria-current="page"' : ""}>Overview</a>
     <a href="${roomBoardUrl(room)}"${view === "board" ? ' aria-current="page"' : ""}>Board</a>
+    ${owner ? `<a href="${roomSettingsUrl(room)}"${view === "settings" ? ' aria-current="page"' : ""}>Settings</a>` : ""}
   </nav>`;
+}
+
+export function roomSettingsPage(login: string, room: Pick<MemberRoom, "name" | "handle">, draft = room,
+  error?: { message: string; status: number }) {
+  return page("Room settings", `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
+    <h1>Room settings</h1><p class="lead">${esc(room.name)}</p>${roomTabs(room.handle, "settings", true)}
+    <form class="room-form" method="post" action="${roomSettingsUrl(room.handle)}">
+      ${error ? `<p class="form-error" role="alert">${esc(error.message)}</p>` : ""}
+      <div class="fields">
+        <div class="field"><label for="name">Display name</label><input id="name" name="name" required value="${esc(draft.name)}"></div>
+        <div class="field"><label for="handle">Room handle</label><input id="handle" name="handle" required maxlength="64"
+          pattern="[A-Za-z0-9][A-Za-z0-9_\\-]{0,63}" aria-describedby="handle-hint" autocapitalize="none" spellcheck="false" value="${esc(draft.handle)}">
+          <p class="hint" id="handle-hint">This unique name appears in room links. Start with a letter or number. Use letters, numbers, underscores, and hyphens. Old links still work.</p></div>
+      </div>
+      <div class="form-actions"><button class="primary" type="submit">Save changes</button><a href="/rooms/${encodeURIComponent(room.handle)}">Cancel</a></div>
+    </form>`, login, error?.status);
 }
 
 function projectOptions(projects: RoomProject[], selected: string) {
@@ -335,14 +356,14 @@ export type BoardFeedback = {
 export function roomBoardPage(login: string, data: MemberRoomBoard, project: string | null, feedback?: BoardFeedback) {
   const { room, projects, tasks } = data;
   const closed = room.status === "closed";
-  const formUrl = esc(roomBoardUrl(room.id, project));
+  const formUrl = esc(roomBoardUrl(room.handle, project));
   const options = projectOptions(projects, project ?? "all");
   const names = new Map(projects.map(item => [item.id, item.name]));
   const states = [["open", "Open"], ["in_progress", "In progress"], ["blocked", "Blocked"], ["complete", "Complete"]] as const;
   return page(`${room.name} board`, `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
-    <h1>${esc(room.name)}</h1><div class="room-meta">${roomMeta(room)}</div>${roomTabs(room.id, "board")}
+    <h1>${esc(room.name)}</h1><div class="room-meta">${roomMeta(room)}</div>${roomTabs(room.handle, "board", room.role === "owner")}
     <div class="board-tools">
-      <form class="board-filter" method="get" action="${roomBoardUrl(room.id)}">
+      <form class="board-filter" method="get" action="${roomBoardUrl(room.handle)}">
         <label for="project-filter">Project</label><select id="project-filter" name="project">
           <option value="all"${project === null ? " selected" : ""}>All projects</option>${options}</select>
         <button class="sign-out" type="submit">Filter</button>
@@ -387,9 +408,9 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
 
 export function roomPage(login: string, detail: MemberRoomDetail, before: number | null) {
   const { room, tasks, projects, people, participants, history, older } = detail;
-  const roomUrl = `/rooms/${encodeURIComponent(room.id)}`;
+  const roomUrl = `/rooms/${encodeURIComponent(room.handle)}`;
   return page(room.name, `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
-    <h1>${esc(room.name)}</h1><p class="lead">${esc(room.goal)}</p><div class="room-meta">${roomMeta(room)}</div>${roomTabs(room.id, "overview")}
+    <h1>${esc(room.name)}</h1><p class="lead">${esc(room.goal)}</p><div class="room-meta">${roomMeta(room)}</div>${roomTabs(room.handle, "overview", room.role === "owner")}
     <section class="people-section" aria-labelledby="people"><h2 id="people">People</h2>
       <ul class="people-list" role="list">${people.map(person => `<li>
         <strong>${person.github_login ? `@${esc(person.github_login)}` : `GitHub user ${esc(person.github_id)}`}</strong>
@@ -400,7 +421,7 @@ export function roomPage(login: string, detail: MemberRoomDetail, before: number
     </section>
     ${projects.length > 1 ? `<section class="projects-section" aria-labelledby="projects"><h2 id="projects">Projects</h2>
       <ul class="people-list project-links" role="list">${projects.map(project =>
-        `<li><a href="${esc(roomBoardUrl(room.id, project.id))}">${esc(project.name)}</a></li>`,
+        `<li><a href="${esc(roomBoardUrl(room.handle, project.id))}">${esc(project.name)}</a></li>`,
       ).join("")}</ul>
     </section>` : ""}
     <div class="room-layout">

@@ -6,7 +6,8 @@ export class LoungeError extends Error {
 
 const text = (description: string) => ({ type: "string", description });
 const flag = (description: string) => ({ type: "boolean", description });
-const room = text("Room ID (slug)");
+const room = text("Room ID or handle");
+const roomHandle = text("New unique hosted room handle, using letters, numbers, underscores, or hyphens");
 const task = text("Task ID");
 const project = text("Project ID");
 const actor = text("Participant ID");
@@ -36,7 +37,7 @@ export const operations = {
   room_list: operation("List active rooms", { all: { type: "boolean", description: "Include closed rooms" } }, ["all"]),
   room_show: operation("Read a room, its participants, and recent activity", { room }),
   room_create: operation("Create a room", { room, name, goal, context, visibility: status(["private", "public"]), "public-description": publicDescription, "self-join": flag("Let signed-in GitHub users join a public room without an invitation") }, ["context", "visibility", "public-description", "self-join"]),
-  room_update: operation("Update room information or close or reopen it", { room, name, goal, context, status: status(["active", "closed"]), visibility: status(["private", "public"]), "public-description": publicDescription, "self-join": flag("Let signed-in GitHub users join a public room without an invitation") }, ["name", "goal", "context", "status", "visibility", "public-description", "self-join"]),
+  room_update: operation("Update room information or close or reopen it", { room, name, handle: roomHandle, goal, context, status: status(["active", "closed"]), visibility: status(["private", "public"]), "public-description": publicDescription, "self-join": flag("Let signed-in GitHub users join a public room without an invitation") }, ["name", "handle", "goal", "context", "status", "visibility", "public-description", "self-join"]),
   room_invite: operation("Invite a GitHub account to a hosted room", { room, github: text("GitHub username") }),
   room_join: operation("Join a room", { room, actor, name: agentName }, ["name"]),
   room_leave: operation("Leave a room", { room, actor }),
@@ -97,8 +98,9 @@ export function validate(method: string, input: unknown) {
   if ((args["public-description"]?.length ?? 0) > 500) {
     throw new LoungeError("invalid_request", "Use a public description of up to 500 characters");
   }
-  if (args.room && !/^[a-z0-9][a-z0-9-]{0,63}$/.test(args.room)) {
-    throw new LoungeError("invalid_request", "Use a room ID of 1–64 lowercase letters, digits, or hyphens, starting with a letter or digit");
+  if ((args.room && !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(args.room)) ||
+      (args.handle && !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(args.handle))) {
+    throw new LoungeError("invalid_request", "Use a room handle of 1–64 letters, numbers, underscores, or hyphens, starting with a letter or number");
   }
   return args as Record<string, string> & { all?: boolean };
 }

@@ -60,6 +60,7 @@ export function openStore(path: string) {
     const a = validate(method, input);
     const hostedOnly = ["room_invite", "room_mod_grant", "room_mod_revoke", "room_member_remove", "room_unban",
       "project_create", "project_archive", "project_restore", "project_delete", "task_move"];
+    if (a.handle !== undefined) throw new LoungeError("invalid_request", "Renaming a room handle is available on hosted Lounge");
     if (hostedOnly.includes(method) || a.visibility !== undefined ||
         a["public-description"] !== undefined || a["self-join"] !== undefined) {
       throw new LoungeError("invalid_request", "Room visibility, self-join, roles, projects, and GitHub invitations are available on hosted Lounge");

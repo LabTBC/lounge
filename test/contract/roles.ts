@@ -50,6 +50,7 @@ export async function verifyRoomRoles(origin: string, credentials: RolesCredenti
   await succeeds("content", "task_restore", { room, task: memberTask.id });
 
   await succeeds("full", "room_update", { room, name: "Roles test renamed" });
+  await fails("full", "room_update", { room, handle: "roles_new" }, "forbidden", 403);
   await fails("content", "room_update", { room, name: "Nope" }, "forbidden", 403);
 
   const granted = await succeeds("full", "room_mod_grant", { room, github: "plain-member", grants: "content" });
@@ -108,6 +109,13 @@ export async function verifyRoomRoles(origin: string, credentials: RolesCredenti
     "project_created", "project_archived", "project_deleted"]) {
     assert.ok(kinds.has(kind), `The journal should record ${kind}`);
   }
+  const renamed = await succeeds("owner", "room_update", { room, handle: "Room_Roles-2026" });
+  assert.equal(renamed.id, "room_roles-2026");
+  const oldHandle = await succeeds("owner", "room_show", { room });
+  const newHandle = await succeeds("owner", "room_show", { room: "room_roles-2026" });
+  assert.equal(oldHandle.id, newHandle.id);
+  assert.equal(newHandle.name, "Roles test renamed");
+  await fails("owner", "room_create", { room: "room_roles-2026", name: "Collision", goal: "Test collision" }, "conflict", 409);
   await succeeds("owner", "room_update", { room, status: "closed" });
 
   const publicRoom = { room: "public-join-test", name: "Public join", goal: "Try self-join", visibility: "public" };

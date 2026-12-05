@@ -173,6 +173,34 @@ export async function verifyWebRooms(origin: string) {
   assert.match(updatedOverview, /Project created[\s\S]*source-web/);
   assert.match(updatedOverview, /Task project changed[\s\S]*Moved to Release planning/);
 
+  const settings = "/rooms/web-created-public/settings";
+  const update = (path: string, name: string, handle: string, credential = cookie) => call(path, {
+    method: "POST", headers: { Origin: origin, Cookie: credential }, body: new URLSearchParams({ name, handle }),
+  });
+  assert.match(await (await callWith(settings, cookie)).text(), /<h1>Room settings<\/h1>/);
+  assert.equal((await update(settings, "No access", "no_access", visitor)).status, 404);
+  assert.equal((await update(settings, "Invalid", "invalid/handle")).status, 400);
+  assert.equal((await update(settings, "Duplicate", "WEB-OWNED")).status, 409);
+  const renamed = await update(settings, "Release updates", "Release_Updates-2026");
+  assert.equal(renamed.status, 303);
+  assert.equal(renamed.headers.get("Location"), "/rooms/release_updates-2026");
+  assert.match(await (await callWith("/rooms/web-created-public", cookie)).text(), /<h1>Release updates<\/h1>/);
+  assert.match(await (await callWith("/rooms/release_updates-2026", cookie)).text(), /href="\/rooms\/release_updates-2026\/board"/);
+  assert.equal((await update("/rooms/web-owned/settings", "Private collision", "RELEASE_UPDATES-2026")).status, 409);
+  assert.equal((await update(settings, "Renamed again", "release-final")).status, 303);
+  assert.match(await (await callWith("/rooms/release_updates-2026", cookie)).text(), /<h1>Renamed again<\/h1>/);
+  const afterRename = (await (await call("/v1/public/rooms")).json()).rooms;
+  assert.ok(afterRename.some((room: { id: string; name: string }) => room.id === "release-final" && room.name === "Renamed again"));
+  assert.doesNotMatch(JSON.stringify(afterRename), /web-created-public|release_updates-2026/);
+  assert.equal((await post({ ...draft, room: "release_updates-2026" }, cookie)).status, 409);
+
+  assert.equal((await update("/rooms/web-owned/settings", "Renamed project room", "planning_room")).status, 303);
+  assert.match(await loadBoard("/rooms/planning_room/board"), /Prepare release/);
+  assert.match(await loadBoard("/rooms/web-owned/board"), /Prepare release/);
+  const projectOverview = await (await callWith("/rooms/planning_room", cookie)).text();
+  assert.match(projectOverview, /\/rooms\/planning_room\/board\?project=/);
+  assert.match(projectOverview, /Moved to Release planning/);
+
   const mcp = await call("/mcp", {
     method: "POST", headers: { Cookie: cookie, "Content-Type": "application/json" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
@@ -183,5 +211,5 @@ export async function verifyWebRooms(origin: string) {
   const signedOut = await call("/auth/web/sign-out", { method: "POST", headers: { Cookie: cookie, Origin: origin } });
   assert.equal(signedOut.status, 303);
   assert.match(await (await callWith("/rooms", cookie)).text(), /Sign in with GitHub/);
-  console.log("Web rooms passed: sign-in, membership, room creation, board projects and tasks, and sign-out.");
+  console.log("Web rooms passed: sign-in, membership, room creation and renaming, board projects and tasks, and sign-out.");
 }
