@@ -1,4 +1,4 @@
-import type { MemberRoom, MemberRoomBoard, MemberRoomDetail, MemberRoomKnowledge, RoomProject, RoomTask } from "./store";
+import type { MemberRoom, MemberRoomBoard, MemberRoomDetail, MemberRoomKnowledge, RoomInvitation, RoomMembershipRoster, RoomProject, RoomTask } from "./store";
 
 const esc = (value: string) => value.replace(/[&<>"']/g, char => `&#${char.charCodeAt(0)};`);
 export const createRoomPath = "/rooms/new/";
@@ -69,6 +69,15 @@ function page(title: string, content: string, login: string | null, status = 200
     .list li + li { border-top:1px solid var(--line); }
     .room-groups { display:grid; gap:1.5rem; margin-top:2rem; }
     .room-group { border:1px solid var(--line); border-radius:.65rem; background:white; }
+    .roster { display:grid; grid-template-columns:minmax(0,1.25fr) minmax(0,1fr); gap:1.25rem; align-items:start; margin-top:2rem; }
+    .roster .list { border-top:0; }
+    .roster .row { grid-template-columns:minmax(0,1fr) auto; align-items:center; padding:.9rem 1rem; }
+    .roster .tag { justify-self:end; }
+    .roster-account { min-width:0; overflow-wrap:anywhere; }
+    .roster-account p { margin-top:.15rem; color:var(--muted); font-size:.88rem; }
+    .roster .pending { background:#f9efdb; color:#624713; }
+    @media(max-width:760px) { .roster { grid-template-columns:1fr; } }
+    .room-group.invitations { --group-ink:#624713; --group-wash:#f9efdb; }
     .room-group.private { --group-ink:#245543; --group-wash:#e4f1e9; }
     .room-group.public { --group-ink:#473384; --group-wash:#eee8fa; }
     .room-group.closed { --group-ink:#454d60; --group-wash:#e9ecf2; }
@@ -226,10 +235,23 @@ function roomGroup(id: string, title: string, rooms: MemberRoom[], empty: string
   </section>`;
 }
 
-export function roomsPage(login: string | null, rooms: MemberRoom[], returnPath?: string) {
+function invitationGroup(invitations: RoomInvitation[]) {
+  const count = invitations.length;
+  return `<section class="room-group invitations" aria-labelledby="pending-invitations">
+    <div class="group-heading"><h2 class="group-title" id="pending-invitations">Invitations</h2>
+      <span class="group-count">${count} pending</span></div>
+    ${count ? `<ul class="list" role="list">${invitations.map(room => `
+      <li><a class="row room-link" href="/rooms/${encodeURIComponent(room.id)}">
+        <strong>${esc(room.name)}</strong>
+        <span class="tag">${room.visibility === "public" ? "Public" : "Private"}</span>
+      </a></li>`).join("")}</ul>` : '<p class="group-empty">No pending invitations for this GitHub account.</p>'}
+  </section>`;
+}
+
+export function roomsPage(login: string | null, rooms: MemberRoom[], invitations: RoomInvitation[], returnPath?: string) {
   if (!login) {
     const next = returnPath ? "?next=" + encodeURIComponent(returnPath) : "";
-    return page("My rooms", `<h1>My rooms</h1><p class="lead">Sign in with GitHub to see the cloud rooms you own or have joined.</p>
+    return page("My rooms", `<h1>My rooms</h1><p class="lead">Sign in with GitHub to see your rooms and invitations.</p>
       <a class="primary" href="/auth/web/github${next}">Sign in with GitHub</a>`, null);
   }
   const openPrivate = rooms.filter(room => room.status === "active" && room.visibility === "private");
@@ -239,11 +261,14 @@ export function roomsPage(login: string | null, rooms: MemberRoom[], returnPath?
     <div><h1>My rooms</h1><p class="lead">Cloud rooms you own or have joined.</p></div>
     <a class="primary" href="${createRoomPath}">Create room</a>
     </div>
-    ${rooms.length ? `<div class="room-groups">
+    <div class="room-groups">
+      ${invitationGroup(invitations)}
+      ${rooms.length ? `
       ${roomGroup("private", "Open private rooms", openPrivate, "No open private rooms.")}
       ${roomGroup("public", "Open public rooms", openPublic, "No open public rooms.")}
       ${roomGroup("closed", "Closed rooms", closed, "No closed rooms.", true)}
-    </div>` : '<p class="empty">You haven’t joined any cloud rooms yet. Create one or ask a member to invite your GitHub account.</p>'}`, login);
+    ` : '<p class="empty">You haven’t joined any cloud rooms yet.</p>'}
+    </div>`, login);
 }
 
 export function createRoomPage(login: string, draft = emptyDraft, error?: { message: string; status: number }) {
@@ -281,14 +306,15 @@ export function createRoomPage(login: string, draft = emptyDraft, error?: { mess
     </form>`, login, error?.status);
 }
 
-export function publicRoomJoinPage(login: string, room: { id: string; name: string; public_description: string | null }) {
+export function roomJoinPage(login: string, room: RoomInvitation & { public_description: string | null; role: "invited" | null }) {
+  const invited = room.role === "invited";
   return page(room.name, `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
     <h1>${esc(room.name)}</h1>
     ${room.public_description ? `<p class="lead">${esc(room.public_description)}</p>` : ""}
-    <p class="lead">This public room lets signed-in GitHub accounts join without an invitation. The goal, tasks, and journal become available once you join.</p>
+    <p class="lead">${invited ? "You’ve been invited to join this room." : "This public room is open to signed-in GitHub accounts."} The goal, tasks, and journal become available once you join.</p>
     <form method="post" action="/rooms/${encodeURIComponent(room.id)}">
       <input type="hidden" name="action" value="join">
-      <div class="form-actions"><button class="primary" type="submit">Join ${esc(room.name)}</button><a href="/rooms">Not now</a></div>
+      <div class="form-actions"><button class="primary" type="submit">${invited ? "Accept invitation" : `Join ${esc(room.name)}`}</button><a href="/rooms">Not now</a></div>
     </form>`, login);
 }
 
@@ -340,19 +366,48 @@ export function roomSettingsUrl(handle: string) {
   return `/rooms/${encodeURIComponent(handle)}/settings`;
 }
 
-function roomTabs(room: string, view: "overview" | "board" | "knowledge" | "settings", owner = false) {
+function roomTabs(room: string, view: "overview" | "board" | "knowledge" | "members" | "settings",
+  access: Pick<MemberRoom, "role" | "grants">) {
+  const owner = access.role === "owner";
   return `<nav class="room-tabs" aria-label="Room views">
     <a href="/rooms/${encodeURIComponent(room)}"${view === "overview" ? ' aria-current="page"' : ""}>Overview</a>
     <a href="${roomBoardUrl(room)}"${view === "board" ? ' aria-current="page"' : ""}>Board</a>
     <a href="${roomKnowledgeUrl(room)}"${view === "knowledge" ? ' aria-current="page"' : ""}>Knowledge</a>
+    ${owner || access.grants ? `<a href="/rooms/${encodeURIComponent(room)}/members"${view === "members" ? ' aria-current="page"' : ""}>Members</a>` : ""}
     ${owner ? `<a href="${roomSettingsUrl(room)}"${view === "settings" ? ' aria-current="page"' : ""}>Settings</a>` : ""}
   </nav>`;
+}
+
+export function roomMembersPage(login: string, { room, members, invitations }: RoomMembershipRoster) {
+  const accountName = (person: (typeof members)[number]) =>
+    person.github_login ? `@${esc(person.github_login)}` : `GitHub user ${esc(person.github_id)}`;
+  return page(`${room.name} members`, `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
+    <h1>${esc(room.name)}</h1>${roomTabs(room.handle, "members", room)}
+    <div class="roster">
+      <section class="room-group private" aria-labelledby="joined-members">
+        <div class="group-heading"><h2 class="group-title" id="joined-members">Joined members</h2>
+          <span class="group-count">${members.length} joined</span></div>
+        <ul class="list" role="list">${members.map(person => `<li class="row">
+          <div class="roster-account"><strong>${accountName(person)}</strong>
+            <p>${person.joined_at
+              ? `Joined <time datetime="${esc(person.joined_at)}">${esc(person.joined_at.slice(0, 10))}</time>`
+              : "Join date unavailable"}</p></div>
+          ${roleTag(person.role)}</li>`).join("")}</ul>
+      </section>
+      <section class="room-group invitations" aria-labelledby="room-invitations">
+        <div class="group-heading"><h2 class="group-title" id="room-invitations">Open invitations</h2>
+          <span class="group-count">${invitations.length} pending</span></div>
+        ${invitations.length ? `<ul class="list" role="list">${invitations.map(person => `<li class="row">
+          <strong class="roster-account">${accountName(person)}</strong><span class="tag pending">Pending</span></li>`).join("")}</ul>`
+          : '<p class="group-empty">No pending invitations.</p>'}
+      </section>
+    </div>`, login);
 }
 
 export function roomSettingsPage(login: string, room: Pick<MemberRoom, "name" | "handle" | "goal" | "context">, draft = room,
   error?: { message: string; status: number }) {
   return page("Room settings", `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
-    <h1>Room settings</h1><p class="lead">${esc(room.name)}</p>${roomTabs(room.handle, "settings", true)}
+    <h1>Room settings</h1><p class="lead">${esc(room.name)}</p>${roomTabs(room.handle, "settings", { role: "owner", grants: null })}
     <form class="room-form" method="post" action="${roomSettingsUrl(room.handle)}">
       ${error ? `<p class="form-error" role="alert">${esc(error.message)}</p>` : ""}
       <div class="fields">
@@ -397,7 +452,7 @@ export function roomKnowledgePage(login: string, data: MemberRoomKnowledge, quer
     item.keywords.split(",").map(keyword => keyword.trim()).filter(keyword => keyword && keyword.length <= 60),
   ))].slice(0, 8);
   return page(`${room.name} knowledge`, `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
-    <h1>${esc(room.name)}</h1><p class="lead">${esc(room.goal)}</p>${roomTabs(room.handle, "knowledge", room.role === "owner")}
+    <h1>${esc(room.name)}</h1><p class="lead">${esc(room.goal)}</p>${roomTabs(room.handle, "knowledge", room)}
     ${workingContext(room)}
     <div class="knowledge-layout">
       <section aria-labelledby="knowledge-list"><h2 id="knowledge-list">Knowledge base</h2>
@@ -453,7 +508,7 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
   const names = new Map(projects.map(item => [item.id, item.name]));
   const states = [["open", "Open"], ["in_progress", "In progress"], ["blocked", "Blocked"], ["complete", "Complete"]] as const;
   return page(`${room.name} board`, `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
-    <h1>${esc(room.name)}</h1><div class="room-meta">${roomMeta(room)}</div>${roomTabs(room.handle, "board", room.role === "owner")}${workingContext(room, true)}
+    <h1>${esc(room.name)}</h1><div class="room-meta">${roomMeta(room)}</div>${roomTabs(room.handle, "board", room)}${workingContext(room, true)}
     <div class="board-tools">
       <form class="board-filter" method="get" action="${roomBoardUrl(room.handle)}">
         <label for="project-filter">Project</label><select id="project-filter" name="project">
@@ -502,7 +557,7 @@ export function roomPage(login: string, detail: MemberRoomDetail, before: number
   const { room, tasks, projects, people, participants, history, older } = detail;
   const roomUrl = `/rooms/${encodeURIComponent(room.handle)}`;
   return page(room.name, `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
-    <h1>${esc(room.name)}</h1><p class="lead">${esc(room.goal)}</p><div class="room-meta">${roomMeta(room)}</div>${roomTabs(room.handle, "overview", room.role === "owner")}${workingContext(room)}
+    <h1>${esc(room.name)}</h1><p class="lead">${esc(room.goal)}</p><div class="room-meta">${roomMeta(room)}</div>${roomTabs(room.handle, "overview", room)}${workingContext(room)}
     <section class="people-section" aria-labelledby="people"><h2 id="people">People</h2>
       <ul class="people-list" role="list">${people.map(person => `<li>
         <strong>${person.github_login ? `@${esc(person.github_login)}` : `GitHub user ${esc(person.github_id)}`}</strong>

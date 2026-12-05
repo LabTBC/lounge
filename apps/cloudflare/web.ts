@@ -2,15 +2,16 @@ import { LoungeError, validate } from "../../packages/protocol";
 import { hash } from "./auth";
 import { githubAuthorizeUrl, githubCallbackPath, githubIdentity } from "./github-browser";
 import type { OAuthEnv } from "./mcp-oauth";
-import { createBoardTask, createRoomProject, execute, findRoomHandle, memberRooms, memberRoomBoard, memberRoomDetail, memberRoomKnowledge, moveBoardTask, ownerRoomSettings, type D1 } from "./store";
-import { createRoomPage, createRoomPath, publicRoomJoinPage, roomBoardPage, roomBoardUrl, roomKnowledgePage, roomKnowledgeUrl, roomPage, roomSettingsPage, roomsPage, webMessage, type RoomDraft } from "./web-pages";
+import { createInvitationDiagnostics, writeInvitationLog, type InvitationLogWriter } from "./observability";
+import { createBoardTask, createRoomProject, execute, findRoomHandle, joinableRoom, memberRooms, memberRoomBoard, memberRoomDetail, memberRoomKnowledge, moveBoardTask, ownerRoomSettings, pendingRoomInvitations, roomMembershipRoster, type D1 } from "./store";
+import { createRoomPage, createRoomPath, roomJoinPage, roomMembersPage, roomBoardPage, roomBoardUrl, roomKnowledgePage, roomKnowledgeUrl, roomPage, roomSettingsPage, roomsPage, webMessage, type RoomDraft } from "./web-pages";
 
 const sessionCookie = "__Host-lounge-session";
 const loginCookie = "__Host-lounge-web-login";
 const statePrefix = "lounge-web-";
 const loginLifetime = 600;
 const sessionLifetime = 7 * 86400;
-const roomPath = /^\/rooms\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})(?:\/(board|knowledge|settings))?$/;
+const roomPath = /^\/rooms\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})(?:\/(board|knowledge|members|settings))?$/;
 const random = () => (crypto.randomUUID() + crypto.randomUUID()).replaceAll("-", "");
 const now = () => Math.floor(Date.now() / 1000);
 
@@ -172,12 +173,18 @@ export function isWebRequest(url: URL) {
 export async function handleWeb(
   request: Request, url: URL, env: OAuthEnv, enabled: boolean,
   fetcher: typeof fetch = (input, init) => globalThis.fetch(input, init),
+  invitationLog: InvitationLogWriter = writeInvitationLog,
 ) {
   const path = url.pathname;
+  const requestId = crypto.randomUUID();
+  const correlated = (response: Response) => {
+    response.headers.set("X-Lounge-Request-Id", requestId);
+    return response;
+  };
   const signOut = path === "/auth/web/sign-out";
   const newRoom = path === createRoomPath;
   const [, slug, view] = roomPath.exec(path) ?? [];
-  const methods = signOut ? ["POST"] : newRoom || slug ? ["GET", "POST"] : ["GET"];
+  const methods = signOut ? ["POST"] : newRoom || (slug && view !== "members") ? ["GET", "POST"] : ["GET"];
   if (!methods.includes(request.method)) return new Response(null, { status: 405, headers: { Allow: methods.join(", ") } });
   if (!enabled) return webMessage("Web sign-in is unavailable", "Try again later or return to the Lounge homepage.", 503);
   if (request.method === "POST" && request.headers.get("Origin") !== url.origin) {
@@ -237,41 +244,58 @@ export async function handleWeb(
     ).bind(sessionHash, now()).first();
     if (!user) return request.method === "POST"
       ? webMessage("Sign in to continue", "Your session may have expired. Go to My rooms and sign in again.", 401)
-      : roomsPage(null, [], slug || newRoom ? path : undefined);
+      : roomsPage(null, [], [], slug || newRoom ? path : undefined);
     const login = String(user.github_login);
     const githubId = String(user.github_id);
     if (newRoom) return request.method === "POST" ? await createRoom(request, db, githubId, login) : createRoomPage(login);
-    if (!slug) return roomsPage(login, await memberRooms(db, githubId));
+    if (!slug) {
+      const listInvitations = async () => {
+        const diagnostics = createInvitationDiagnostics("room_invitations", requestId, "web", {}, invitationLog);
+        try {
+          const invitations = await pendingRoomInvitations(db, githubId);
+          diagnostics.completed(invitations);
+          return invitations;
+        } catch (error) {
+          diagnostics.failed(error);
+          throw error;
+        }
+      };
+      const [rooms, invitations] = await Promise.all([memberRooms(db, githubId), listInvitations()]);
+      return correlated(roomsPage(login, rooms, invitations));
+    }
     const room = await findRoomHandle(db, slug);
     if (!room) return webMessage("Room not found", "This room may be unavailable to your GitHub account.", 404, login);
     if (view === "board") return await handleBoard(request, url, db, room.id, githubId, login);
     if (view === "knowledge") return await handleRoomKnowledge(request, url, db, room.id, githubId, login);
     if (view === "settings") return await handleRoomSettings(request, db, room.id, githubId, login);
+    if (view === "members") {
+      const roster = await roomMembershipRoster(db, githubId, room.id);
+      return roster ? roomMembersPage(login, roster)
+        : webMessage("Room not found", "This room view may be unavailable to your GitHub account.", 404, login);
+    }
     const cursor = Number(url.searchParams.get("before"));
     const before = Number.isSafeInteger(cursor) && cursor > 0 ? cursor : null;
     const detail = await memberRoomDetail(db, githubId, room.id, before);
     if (detail) return roomPage(login, detail, before);
-    const open = await db.prepare(
-      "SELECT coalesce(handle, id) AS id, name, public_description, self_join FROM rooms WHERE id = ? AND visibility = 'public' AND status = 'active'",
-    ).bind(room.id).first() as { id: string; name: string; public_description: string | null; self_join: number } | null;
-    if (open?.self_join === 1) {
+    const open = await joinableRoom(db, githubId, room.id);
+    if (open) {
       if (request.method === "POST") {
         const form = await request.formData().catch(() => null);
-        if (form?.get("action") !== "join") return publicRoomJoinPage(login, open);
+        if (form?.get("action") !== "join") return roomJoinPage(login, open);
         try {
           await execute(db, "room_join", { room: room.id, actor: `github:${githubId}:web` },
             { githubId, login, actor: `github:${githubId}:web` }, undefined, "web");
         } catch (error) {
           if (!(error instanceof LoungeError)) throw error;
-          return webMessage("Could not join the room", "The room may be closed, or your account may be banned. Try again later.", 403, login);
+          return webMessage("Could not join the room", "This room may be closed or your invitation may have changed. Check My rooms.", 403, login);
         }
-        return redirect("/rooms/" + encodeURIComponent(room.handle));
+        return redirect("/rooms/" + encodeURIComponent(open.id));
       }
-      return publicRoomJoinPage(login, open);
+      return roomJoinPage(login, open);
     }
     return webMessage("Room not found", "This room may be unavailable to your GitHub account.", 404, login);
   } catch (error) {
     console.error("Lounge web request failed", error instanceof Error ? error.name : "Unknown error");
-    return webMessage("Lounge is temporarily unavailable", "Return to My rooms and try again.", 502);
+    return correlated(webMessage("Lounge is temporarily unavailable", "Return to My rooms and try again.", 502));
   }
 }

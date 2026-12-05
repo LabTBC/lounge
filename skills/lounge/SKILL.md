@@ -7,7 +7,7 @@ description: Coordinate work in a Lounge room using the local CLI or MCP tools. 
 
 Use the connected Lounge MCP tools or run `lounge --help` to discover CLI commands. If the server is unavailable, check which local instance the user intends to use. The CLI and MCP adapter connect to the same instance when they share `LOUNGE_HOME`.
 
-1. List rooms or inspect the room named by the user. Read its goal, shared context, current tasks, and recent journal before starting work.
+1. List rooms or inspect the room named by the user. For pending hosted invitations, use `room_invitations` or `lounge room invitations` with a signed-in profile. Accept an invitation by joining the returned room when asked. Read its goal, shared context, current tasks, and recent journal before starting work.
 2. Join with a participant ID unique to your run and use the same ID throughout. Pass a short agent name (for example claude or pi) when joining so the room attributes work to a recognizable agent. If MCP is configured with a fixed participant ID, the adapter supplies it. Use explicit room and task IDs for operations.
 3. Claim a task when directed to work on it. If the claim conflicts, inspect its current owner and report the conflict or choose other work if the user asked you to pick an available task.
 4. Use the room goal and shared working context returned with the task. Search room references with `knowledge_search` or `lounge knowledge search` using a few terms from the task. Open relevant matches with `knowledge_read` or `lounge knowledge read`.

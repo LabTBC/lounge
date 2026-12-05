@@ -38,6 +38,7 @@ function operation(summary: string, properties: Record<string, object> = {}, opt
 
 export const operations = {
   room_list: operation("List active rooms", { all: { type: "boolean", description: "Include closed rooms" } }, ["all"]),
+  room_invitations: operation("List pending invitations you can accept with your signed-in GitHub account"),
   room_show: operation("Read a room, its participants, and recent activity", { room }),
   room_create: operation("Create a room", { room, name, goal, context, visibility: status(["private", "public"]), "public-description": publicDescription, "self-join": flag("Let signed-in GitHub users join a public room without an invitation") }, ["context", "visibility", "public-description", "self-join"]),
   room_update: operation("Update room information or close or reopen it", { room, name, handle: roomHandle, goal, context, status: status(["active", "closed"]), visibility: status(["private", "public"]), "public-description": publicDescription, "self-join": flag("Let signed-in GitHub users join a public room without an invitation") }, ["name", "handle", "goal", "context", "status", "visibility", "public-description", "self-join"]),

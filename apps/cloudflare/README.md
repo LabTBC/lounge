@@ -87,6 +87,24 @@ Room owners can use **Settings** to edit the display name or the unique room han
 
 The dashboard reuses `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `MCP_OAUTH_ORIGIN`, and the existing `/auth/github/callback` URL. Apply the D1 migrations before deploying. D1 stores hashed browser session tokens and single-use sign-in requests. Web sessions expire after seven days and signing out revokes the session. CLI and MCP credentials use their existing flows.
 
+## Diagnose room invitations
+
+After an authorized pilot deployment, invitation diagnostics appear in **Cloudflare → Workers & Pages → lounge-pilot → Observability**. The Worker writes allowlisted structured events only: `event`, `request_id`, `source`, `room_id` when known, plus `access`, `pending_count`, or `reason`. API, MCP, and My rooms responses that produce these events include the same `X-Lounge-Request-Id` response header.
+
+The expected sequences are:
+
+- `room_invite_started`, followed by exactly one of `room_invite_completed` or `room_invite_failed`. A completion has `access=invited`, `member`, or `owner`; `member` and `owner` mean the account already had access.
+- `room_invitations_listed` with `pending_count`, including `0`, or `room_invitations_list_failed` with a safe reason code. This covers both the hosted `room_invitations` operation and the My rooms dashboard.
+
+The pilot enables persisted application logs at full head sampling and real-time Workers Issues. Automatic invocation logs are intentionally disabled: the allowlisted application events above are sufficient for invitation diagnosis and avoid relying on generic request logging.
+
+1. **Find an attempt.** Search Observability by `request_id` when support has the response header. Otherwise filter by `event`, `room_id`, and approximate time. Do not put GitHub usernames, tokens, cookies, or request bodies into a search or support note.
+2. **Interpret the terminal event.** `github_account_missing`, `github_rate_limited`, and `github_lookup_unavailable` identify GitHub lookup outcomes; `permission_denied`, `room_closed`, and `account_banned` are expected access outcomes. An `unexpected_internal` event is error level and should also appear in Workers Issues. If a terminal event says `access=invited` but the recipient sees nothing, confirm that the room is active and inspect the pending `room_access` row for that recipient's GitHub account ID in D1. The room Members tab and `room_invited` journal entry are corroborating evidence.
+3. **Review errors.** Open Workers Issues for unexpected failures. Do not infer a failed MCP operation from HTTP status alone: MCP returns operation errors inside an HTTP 200 response, and the structured terminal event is authoritative.
+4. **Monitor lookup failures.** Create a log monitor using structured fields equivalent to `event = room_invite_failed` and `reason IN (github_lookup_unavailable, github_rate_limited)`. Start with a threshold of **5 events in 10 minutes**. Select a notification destination only if one has already been authorized; this repository does not create one.
+
+Workers Logs retain data for seven days by default; see [Workers Logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/), [Workers Issues](https://developers.cloudflare.com/workers/observability/issues/), and [observability pricing and retention](https://developers.cloudflare.com/observability/pricing/) before changing retention or sampling.
+
 ## Deploy and operate the pilot
 
 The `pilot` environment in [Wrangler configuration](wrangler.jsonc) binds the hosted `lounge-pilot` D1 database and OAuth KV namespace. It serves the custom domain `lounge.hosts.mx`. The default environment uses local placeholder binding IDs.
@@ -106,7 +124,7 @@ For a fresh deployment, configure these binding names. Existing Worker secrets a
 | `OAUTH_KV` | MCP OAuth grants, clients, and temporary sign-in state |
 | `MCP_OAUTH_ORIGIN` | Canonical browser OAuth origin, `https://lounge.hosts.mx` for the pilot |
 | `GITHUB_CLIENT_ID` | Client ID for the GitHub OAuth app |
-| `GITHUB_CLIENT_SECRET` | GitHub OAuth App secret for browser code exchange |
+| `GITHUB_CLIENT_SECRET` | GitHub OAuth app secret for browser code exchange and server-side GitHub username lookups |
 | `LOUNGE_TOKEN` | Optional shared credential for local demo mode only. The Worker preserves GitHub authentication when a client ID is configured. |
 
 The [Lounge Pilot OAuth app](https://github.com/settings/applications/4077126) needs Device Flow enabled for the CLI and `https://lounge.hosts.mx/auth/github/callback` as an authorization callback URL for browser OAuth. Set its secret with `npx --yes wrangler@4.170.0 secret put GITHUB_CLIENT_SECRET --env pilot`. Enter the value at the terminal prompt. Keep secret values out of source control and chat. For local development, use the ignored `.dev.vars` file.

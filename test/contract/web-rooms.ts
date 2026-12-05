@@ -52,7 +52,11 @@ export async function verifyWebRooms(origin: string) {
     assert.equal([...group[2].matchAll(/href="\/rooms\//g)].length, 1);
     assert.match(group[2], /class="group-count">1 room</);
   }
-  assert.doesNotMatch(rooms, /Invited room|Unrelated room|Lounge demo/);
+  const invitationGroup = /<section class="room-group invitations"[^>]*>([\s\S]*?)<\/section>/.exec(rooms)?.[1];
+  assert.ok(invitationGroup);
+  assert.match(invitationGroup, /Invitations[\s\S]*1 pending[\s\S]*href="\/rooms\/web-invited"[\s\S]*Invited room/);
+  assert.doesNotMatch(groups.map(group => group[2]).join(""), /Invited room/);
+  assert.doesNotMatch(rooms, /Private goal|Unrelated room|Lounge demo/);
   assert.match(rooms, /href="\/rooms\/new\/">Create room/);
 
   const room = await callWith("/rooms/web-owned", cookie);
@@ -67,6 +71,29 @@ export async function verifyWebRooms(origin: string) {
   assert.match(roomHtml, /Agent and CLI participants \(1\)/);
   assert.match(roomHtml, /Verification agent[\s\S]*source-mcp[\s\S]*MCP verification note &\#60;safe&\#62;/);
   assert.match(await (await callWith("/rooms/web-member", cookie)).text(), /No tasks in this room yet/);
+  const rosterPath = "/rooms/web-owned/members";
+  assert.match(await (await call(rosterPath)).text(), /next=%2Frooms%2Fweb-owned%2Fmembers/);
+  assert.match(roomHtml, /href="\/rooms\/web-owned\/members">Members/);
+  const roster = await callWith(rosterPath, cookie);
+  assert.equal(roster.status, 200);
+  const rosterHtml = await roster.text();
+  assert.match(rosterHtml, /Joined members[\s\S]*2 joined[\s\S]*@oauth-test[\s\S]*Owner[\s\S]*@teammate[\s\S]*Join date unavailable/);
+  assert.match(rosterHtml, /Open invitations[\s\S]*1 pending[\s\S]*@pending-invitee[\s\S]*>Pending</);
+  assert.doesNotMatch(rosterHtml, /Verification agent|joined-room-invitee/);
+  const modRoster = await callWith("/rooms/web-member/members", cookie);
+  assert.equal(modRoster.status, 200);
+  assert.match(await modRoster.text(), /Moderator[\s\S]*@joined-room-invitee/);
+  const invitee = "__Host-lounge-session=" + "c".repeat(64);
+  assert.equal((await callWith(rosterPath, invitee)).status, 404);
+  assert.equal((await call("/rooms/web-owned", {
+    method: "POST", headers: { Origin: origin, Cookie: invitee }, body: new URLSearchParams({ action: "join" }),
+  })).status, 303);
+  const joinedRoster = await (await callWith(rosterPath, cookie)).text();
+  assert.match(joinedRoster, /3 joined[\s\S]*@pending-invitee[\s\S]*Joined <time datetime="\d{4}-\d{2}-\d{2}T/);
+  assert.match(joinedRoster, /0 pending[\s\S]*No pending invitations/);
+  assert.equal((await callWith(rosterPath, invitee)).status, 404);
+  assert.doesNotMatch(await (await callWith("/rooms/web-owned", invitee)).text(), /href="\/rooms\/web-owned\/members"/);
+  assert.equal((await call(rosterPath, { method: "POST", headers: { Origin: origin, Cookie: cookie } })).status, 405);
   const closed = await callWith("/rooms/web-closed", cookie);
   assert.equal(closed.status, 200);
   const closedHtml = await closed.text();
@@ -76,7 +103,7 @@ export async function verifyWebRooms(origin: string) {
   const olderHtml = await (await callWith(older, cookie)).text();
   assert.match(olderHtml, /Archived entry 1</);
   assert.doesNotMatch(olderHtml, /Archived entry 2</);
-  for (const id of ["web-invited", "web-unrelated", "demo", "does-not-exist"]) {
+  for (const id of ["web-unrelated", "demo", "does-not-exist"]) {
     assert.equal((await callWith("/rooms/" + id, cookie)).status, 404);
   }
 
@@ -102,6 +129,8 @@ export async function verifyWebRooms(origin: string) {
   const createdRoom = await callWith(created.headers.get("Location")!, cookie);
   assert.equal(createdRoom.status, 200);
   const createdHtml = await createdRoom.text();
+  assert.match(await (await callWith("/rooms/web-created-private/members", cookie)).text(),
+    /@oauth-test[\s\S]*Joined <time datetime="\d{4}-\d{2}-\d{2}T[\s\S]*Owner/);
   assert.match(createdHtml, /Web-created private room[\s\S]*Owner[\s\S]*Private[\s\S]*No tasks/);
   assert.match(createdHtml, /Room created[\s\S]*@oauth-test[\s\S]*source-web/);
   assert.equal((await post(draft, cookie)).status, 409);
@@ -126,6 +155,9 @@ export async function verifyWebRooms(origin: string) {
   });
   assert.equal(joinedOnWeb.status, 303);
   assert.match(await (await callWith("/rooms/web-created-public", visitor)).text(), /@web-visitor[\s\S]*No tasks/);
+  assert.match(await (await callWith("/rooms/web-created-public/members", cookie)).text(),
+    /@web-visitor[\s\S]*Joined <time datetime="\d{4}-\d{2}-\d{2}T/);
+  assert.equal((await callWith("/rooms/web-created-public/members", visitor)).status, 404);
   const browse = await (await callWith(kbPath, visitor)).text();
   assert.match(browse, /Browse by keyword[\s\S]*q=architecture[\s\S]*Recent entries[\s\S]*Release checklist/);
   const results = await (await callWith(kbPath + "?q=ROLLBACK", visitor)).text();
@@ -166,7 +198,27 @@ export async function verifyWebRooms(origin: string) {
     return { id, location };
   };
   assert.match(await loadBoard(boardPath), /Unassigned[\s\S]*Confirm &\#60;release&\#62;/);
-  assert.equal((await callWith("/rooms/web-invited/board", cookie)).status, 404);
+  const invitation = "/rooms/web-invited";
+  const accept = (credential: string, source = origin) => call(invitation, {
+    method: "POST", headers: { Origin: source, Cookie: credential }, body: new URLSearchParams({ action: "join" }),
+  });
+  assert.equal((await callWith(invitation + "/board", cookie)).status, 404);
+  assert.equal((await callWith(invitation + "/knowledge", cookie)).status, 404);
+  assert.equal((await callWith(invitation, visitor)).status, 404);
+  assert.equal((await accept(visitor)).status, 404);
+  const invitationHtml = await (await callWith(invitation, cookie)).text();
+  assert.match(invitationHtml, /Accept invitation/);
+  assert.doesNotMatch(invitationHtml, /Private goal/);
+  assert.equal((await accept(cookie, "https://example.com")).status, 403);
+  const accepted = await accept(cookie);
+  assert.equal(accepted.status, 303);
+  assert.equal(accepted.headers.get("Location"), invitation);
+  const joinedRoom = await (await callWith(invitation, cookie)).text();
+  assert.match(joinedRoom, /Private goal/);
+  assert.match(joinedRoom, /Joined the room[\s\S]*source-web/);
+  const updatedDashboard = await (await callWith("/rooms", cookie)).text();
+  assert.match(updatedDashboard, /No pending invitations for this GitHub account/);
+  assert.match(updatedDashboard, /Open private rooms[\s\S]*href="\/rooms\/web-invited"/);
   assert.equal((await callWith("/rooms/demo/board", cookie)).status, 404);
   assert.equal((await boardPost({ action: "create_project", name: "Blocked request" }, boardPath, "https://example.com")).status, 403);
   assert.equal((await boardPost({ action: "create_project", name: "Closed project" }, "/rooms/web-closed/board")).status, 409);
@@ -244,5 +296,5 @@ export async function verifyWebRooms(origin: string) {
   const signedOut = await call("/auth/web/sign-out", { method: "POST", headers: { Cookie: cookie, Origin: origin } });
   assert.equal(signedOut.status, 303);
   assert.match(await (await callWith("/rooms", cookie)).text(), /Sign in with GitHub/);
-  console.log("Web rooms passed: sign-in, membership, room creation and renaming, board projects and tasks, and sign-out.");
+  console.log("Web rooms passed: sign-in, invitations, membership roster, room creation and renaming, board projects and tasks, and sign-out.");
 }

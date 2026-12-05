@@ -2,14 +2,18 @@ import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { hash } from "../../apps/cloudflare/auth";
+import type { InvitationLogEvent, InvitationLogWriter } from "../../apps/cloudflare/observability";
 import { createWorker } from "../../apps/cloudflare/worker";
 
-function fixtures() {
+const joinDatesMigration = "0012_room_member_join_dates.sql";
+
+function fixtures(includeJoinDates = true, invitationLog?: InvitationLogWriter) {
   const db = new Database(":memory:");
   db.exec("PRAGMA foreign_keys = ON");
   for (const migration of ["0001_demo.sql", "0002_workflow.sql", "0003_auth.sql", "0004_room_access.sql",
     "0005_web_sessions.sql", "0006_room_activity_attribution.sql", "0007_room_projects.sql", "0008_room_roles.sql",
-    "0009_public_self_join.sql", "0010_room_handles.sql", "0011_room_knowledge.sql"]) {
+    "0009_public_self_join.sql", "0010_room_handles.sql", "0011_room_knowledge.sql", ...(includeJoinDates ? [joinDatesMigration] : [])]) {
     db.exec(readFileSync(join("apps/cloudflare/migrations", migration), "utf8"));
   }
   function prepare(sql: string) {
@@ -32,6 +36,8 @@ function fixtures() {
   let tokenRequests = 0;
   let userId = 101;
   let pendingOnce = true;
+  let activeInvitationLog: InvitationLogWriter | undefined = invitationLog;
+  const switchableInvitationLog: InvitationLogWriter = (level, event) => activeInvitationLog?.(level, event);
   const worker = createWorker((async (url: string, init?: RequestInit) => {
     if (url.endsWith("/device/code")) {
       expect((init?.body as URLSearchParams).get("client_id")).toBe("test-app");
@@ -49,12 +55,14 @@ function fixtures() {
       }
       return Response.json({ access_token: "upstream-github-token" });
     }
+    if (lookupAccount && url.startsWith("https://api.github.com/users/")) return lookupAccount(url, init);
     const lookup = /^https:\/\/api\.github\.com\/users\/user-(101|102|103)$/.exec(url);
     if (lookup) return Response.json({ id: Number(lookup[1]), login: "user-" + lookup[1], type: "User" });
     expect(url).toBe("https://api.github.com/user");
     expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer upstream-github-token");
     return Response.json({ id: userId, login: "github-user-" + userId });
-  }) as typeof fetch);
+  }) as typeof fetch, invitationLog ? switchableInvitationLog : undefined);
+  let lookupAccount: ((url: string, init?: RequestInit) => Response) | undefined;
   function request(path: string, body: object = {}, token?: string) {
     return worker.fetch(new Request("https://lounge.example" + path, {
       method: "POST",
@@ -64,8 +72,10 @@ function fixtures() {
   }
   return {
     db, env, worker, request,
+    set lookupAccount(value: (url: string, init?: RequestInit) => Response) { lookupAccount = value; },
     get tokenRequests() { return tokenRequests; },
     set userId(value: number) { userId = value; },
+    __setInvitationLog: (writer: InvitationLogWriter) => { activeInvitationLog = writer; },
     allowPoll: () => db.exec("UPDATE github_device_logins SET poll_after = 0"),
     approveImmediately: () => { pendingOnce = false; },
   };
@@ -129,8 +139,17 @@ test("GitHub device sign-in issues scoped participant tokens and enforces revoca
     expect((await api(b.token, "room_invite", { room: privateRoom.room, github: "user-103" })).status).toBe(403);
     const invitedRooms = (await (await api(b.token, "room_list")).json()).result;
     expect(invitedRooms.find(r => r.id === privateRoom.room)).toMatchObject({ access: "invited", goal: null });
+    const invitations = async (token: string) => (await (await api(token, "room_invitations")).json()).result;
+    expect(await invitations(a.token)).toEqual([]);
+    expect(await invitations(c.token)).toEqual([]);
+    expect(await invitations(b.token)).toEqual([{ id: "secret-room", name: "Secret", visibility: "private" }]);
+    expect((await api(a.token, "room_update", { room: privateRoom.room, status: "closed" })).status).toBe(200);
+    expect(await invitations(b.token)).toEqual([]);
+    expect((await api(a.token, "room_update", { room: privateRoom.room, status: "active", handle: "renamed-secret" })).status).toBe(200);
+    expect(await invitations(b.token)).toEqual([{ id: "renamed-secret", name: "Secret", visibility: "private" }]);
     expect((await api(b.token, "room_journal", { room: privateRoom.room })).status).toBe(403);
-    expect((await api(b.token, "room_join", { room: privateRoom.room })).status).toBe(200);
+    expect((await api(b.token, "room_join", { room: "renamed-secret" })).status).toBe(200);
+    expect(await invitations(b.token)).toEqual([]);
     expect((await api(b.token, "room_invite", { room: privateRoom.room, github: "user-103" })).status).toBe(403);
     expect((await api(a.token, "room_mod_grant", { room: privateRoom.room, github: "user-102", grants: "members" })).status).toBe(200);
     expect((await api(b.token, "room_invite", { room: privateRoom.room, github: "user-103" })).status).toBe(200);
@@ -140,16 +159,228 @@ test("GitHub device sign-in issues scoped participant tokens and enforces revoca
     expect((await api(a.token, "room_update", { room: privateRoom.room, visibility: "public", "public-description": "Curated summary" })).status).toBe(200);
     const request = new Request("https://lounge.example/v1/public/rooms");
     const directory = (await (await f.worker.fetch(request, f.env)).json()).rooms;
-    expect(directory.find(r => r.id === privateRoom.room)).toEqual({ id: privateRoom.room, name: "Secret", description: "Curated summary" });
+    expect(directory.find(r => r.id === "renamed-secret")).toEqual({ id: "renamed-secret", name: "Secret", description: "Curated summary" });
     expect((await api(a.token, "room_update", { room: privateRoom.room, visibility: "private" })).status).toBe(200);
     const after = (await (await f.worker.fetch(request, f.env)).json()).rooms;
-    expect(after.find(r => r.id === privateRoom.room)).toBeUndefined();
+    expect(after.find(r => r.id === "renamed-secret")).toBeUndefined();
     expect((await f.request("/v1/auth/revoke", {}, a.token)).status).toBe(200);
     expect((await api(a.token, "room_list")).status).toBe(401);
     f.db.exec("UPDATE lounge_tokens SET expires_at = 0");
     expect((await api(b.token, "room_list")).status).toBe(401);
   } finally {
     f.db.close();
+  }
+});
+
+test("hosted invitations authenticate GitHub lookups and report rate limits without writing invitations", async () => {
+  const f = fixtures();
+  try {
+    Object.assign(f.env, { GITHUB_CLIENT_SECRET: "test-secret" });
+    f.approveImmediately();
+    f.db.exec("INSERT INTO room_access (room, github_id, role) VALUES ('demo','101','owner')");
+    const device = (await (await f.request("/v1/auth/github/start", { label: "owner" })).json()).result.device_code;
+    f.allowPoll();
+    const { token } = (await (await f.request("/v1/auth/github/poll", { device_code: device })).json()).result;
+    const invite = (github: string) => f.request("/v1/operations", { method: "room_invite", args: { room: "demo", github } }, token);
+    const pending = () => f.db.query("SELECT github_id FROM room_access WHERE role = 'invited'").values();
+    f.lookupAccount = (url, init) => {
+      expect(url).toBe("https://api.github.com/users/test-invitee");
+      expect(new Headers(init?.headers).get("Authorization")).toBe("Basic " + btoa("test-app:test-secret"));
+      expect(init?.redirect).toBe("manual");
+      return Response.json({ message: "API rate limit exceeded" }, { status: 403, headers: { "x-ratelimit-remaining": "0" } });
+    };
+    const limited = await invite("test-invitee");
+    expect(limited.status).toBe(502);
+    expect(await limited.json()).toMatchObject({ code: "github_unavailable", message: expect.stringContaining("rate-limiting") });
+    expect(pending()).toEqual([]);
+
+    f.lookupAccount = () => new Response(null, { status: 404 });
+    expect(await (await invite("test-invitee")).json()).toMatchObject({ code: "not_found" });
+    f.lookupAccount = () => new Response("invalid JSON");
+    expect(await (await invite("test-invitee")).json()).toMatchObject({ code: "github_unavailable" });
+    expect(pending()).toEqual([]);
+
+    f.lookupAccount = () => Response.json({ id: 202, login: "Test-invitee", type: "User" });
+    const success = await invite("test-invitee");
+    expect(success.status).toBe(200);
+    expect(await success.json()).toMatchObject({ result: { github: "Test-invitee", access: "invited" } });
+    expect(pending()).toEqual([["202"]]);
+  } finally {
+    f.db.close();
+  }
+});
+
+test("invitation operations emit structured, correlated diagnostics", async () => {
+  const f = fixtures(true, () => {});
+  const log: InvitationLogEvent[] = [];
+  f.__setInvitationLog?.((level, event) => {
+    expect(["info", "warn", "error"]).toContain(level);
+    log.push(event);
+  });
+  try {
+    Object.assign(f.env, { GITHUB_CLIENT_SECRET: "test-secret" });
+    f.approveImmediately();
+    f.db.exec("INSERT INTO room_access (room, github_id, role) VALUES ('demo','101','owner')");
+    const device = (await (await f.request("/v1/auth/github/start", { label: "owner" })).json()).result.device_code;
+    f.allowPoll();
+    const { token } = (await (await f.request("/v1/auth/github/poll", { device_code: device })).json()).result;
+    const api = (method: string, args: object = {}, bearer?: string) => f.request("/v1/operations", { method, args }, bearer ?? token);
+    const lastId = () => log.at(-1)!.request_id;
+
+    const success = await api("room_invite", { room: "demo", github: "user-102" });
+    expect(success.status).toBe(200);
+    expect(success.headers.get("X-Lounge-Request-Id")).toBe(lastId());
+    expect(log.slice(-2)).toEqual([
+      { event: "room_invite_started", request_id: lastId(), source: "api", room_id: "demo" },
+      { event: "room_invite_completed", request_id: lastId(), source: "api", room_id: "demo", access: "invited" },
+    ]);
+
+    f.db.exec("UPDATE room_access SET role = 'member' WHERE room = 'demo' AND github_id = '102'");
+    const member = await api("room_invite", { room: "demo", github: "user-102" });
+    expect(member.status).toBe(200);
+    expect(await member.json()).toMatchObject({ result: { access: "member" } });
+    expect(log.at(-1)).toEqual({ event: "room_invite_completed", request_id: lastId(), source: "api", room_id: "demo", access: "member" });
+
+    f.userId = 102;
+    const deviceB = (await (await f.request("/v1/auth/github/start", { label: "agent-b" })).json()).result.device_code;
+    f.allowPoll();
+    const b = (await (await f.request("/v1/auth/github/poll", { device_code: deviceB })).json()).result;
+    const denied = await api("room_invite", { room: "demo", github: "user-103" }, b.token);
+    expect(denied.status).toBe(403);
+    expect(denied.headers.get("X-Lounge-Request-Id")).toBe(lastId());
+    expect(log.at(-1)).toEqual({ event: "room_invite_failed", request_id: lastId(), source: "api", room_id: "demo", reason: "permission_denied" });
+
+    f.lookupAccount = () => new Response(null, { status: 403, headers: { "x-ratelimit-remaining": "0" } });
+    const limited = await api("room_invite", { room: "demo", github: "test-invitee" });
+    expect(limited.status).toBe(502);
+    expect(log.at(-1)).toEqual({ event: "room_invite_failed", request_id: lastId(), source: "api", room_id: "demo", reason: "github_rate_limited" });
+
+    f.lookupAccount = () => new Response(null, { status: 404 });
+    expect((await api("room_invite", { room: "demo", github: "nobody-here" })).status).toBe(404);
+    expect(log.at(-1)).toEqual({ event: "room_invite_failed", request_id: lastId(), source: "api", room_id: "demo", reason: "github_account_missing" });
+
+    f.lookupAccount = () => { throw new Error("simulated lookup failure"); };
+    const outage = await api("room_invite", { room: "demo", github: "user-103" });
+    expect(outage.status).toBe(502);
+    expect(await outage.json()).toMatchObject({ code: "github_unavailable" });
+    expect(log.at(-1)).toEqual({ event: "room_invite_failed", request_id: lastId(), source: "api", room_id: "demo", reason: "github_lookup_unavailable" });
+
+    const realPrepare = f.env.DB.prepare;
+    f.env.DB.prepare = (sql: string) => {
+      if (sql.includes("FROM room_access")) throw new Error("simulated D1 failure");
+      return realPrepare(sql);
+    };
+    const internal = await api("room_invite", { room: "demo", github: "user-103" });
+    f.env.DB.prepare = realPrepare;
+    expect(internal.status).toBe(500);
+    expect(await internal.json()).toMatchObject({ code: "internal_error" });
+    expect(internal.headers.get("X-Lounge-Request-Id")).toBe(lastId());
+    expect(log.at(-1)).toEqual({ event: "room_invite_failed", request_id: lastId(), source: "api", room_id: "demo", reason: "unexpected_internal" });
+
+    const emptyList = await api("room_invitations", {}, b.token);
+    expect(emptyList.status).toBe(200);
+    expect(await emptyList.json()).toMatchObject({ result: [] });
+    expect(emptyList.headers.get("X-Lounge-Request-Id")).toBe(lastId());
+    expect(log.at(-1)).toEqual({ event: "room_invitations_listed", request_id: lastId(), source: "api", pending_count: 0 });
+
+    f.db.exec("INSERT INTO room_access (room, github_id, role) VALUES ('demo','103','invited')");
+    f.userId = 103;
+    const deviceC = (await (await f.request("/v1/auth/github/start", { label: "agent-c" })).json()).result.device_code;
+    f.allowPoll();
+    const c = (await (await f.request("/v1/auth/github/poll", { device_code: deviceC })).json()).result;
+    const pending = await api("room_invitations", {}, c.token);
+    expect(pending.status).toBe(200);
+    expect(await pending.json()).toMatchObject({ result: [{ id: "demo" }] });
+    expect(log.at(-1)).toEqual({ event: "room_invitations_listed", request_id: lastId(), source: "api", pending_count: 1 });
+
+    const mcp = await f.request("/mcp", {
+      jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "room_invitations", arguments: {} },
+    }, b.token);
+    expect(mcp.status).toBe(200);
+    expect(mcp.headers.get("X-Lounge-Request-Id")).toBe(lastId());
+    expect(log.at(-1)).toEqual({ event: "room_invitations_listed", request_id: lastId(), source: "mcp", pending_count: 0 });
+    expect(log.filter(entry => entry.request_id === lastId())).toHaveLength(1);
+  } finally {
+    f.db.close();
+  }
+});
+
+test("MCP invitation errors return HTTP 200 with error-level diagnostics", async () => {
+  const f = fixtures(true, () => {});
+  const levels: Array<{ level: string; event: InvitationLogEvent }> = [];
+  f.__setInvitationLog?.((level, event) => levels.push({ level, event }));
+  try {
+    Object.assign(f.env, { GITHUB_CLIENT_SECRET: "test-secret" });
+    f.approveImmediately();
+    f.db.exec("INSERT INTO room_access (room, github_id, role) VALUES ('demo','101','owner')");
+    const device = (await (await f.request("/v1/auth/github/start", { label: "owner" })).json()).result.device_code;
+    f.allowPoll();
+    const { token } = (await (await f.request("/v1/auth/github/poll", { device_code: device })).json()).result;
+    const realPrepare = f.env.DB.prepare;
+    f.env.DB.prepare = (sql: string) => {
+      if (sql.includes("FROM room_access")) throw new Error("simulated D1 failure");
+      return realPrepare(sql);
+    };
+    const response = await f.request("/mcp", {
+      jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "room_invite", arguments: { room: "demo", github: "user-103" } },
+    }, token);
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.result.isError).toBe(true);
+    expect(JSON.parse(body.result.content[0].text)).toMatchObject({ code: "internal_error" });
+    expect(response.headers.get("X-Lounge-Request-Id")).toBe(levels.at(-1)!.event.request_id);
+    expect(levels.at(-1)).toMatchObject({ level: "error", event: { event: "room_invite_failed", reason: "unexpected_internal", source: "mcp", room_id: "demo" } });
+    const requestId = levels.at(-1)!.event.request_id;
+    expect(levels.filter(entry => entry.event.request_id === requestId)).toHaveLength(2);
+  } finally {
+    f.db.close();
+  }
+});
+
+test("My rooms invitation listing emits web-source diagnostics", async () => {
+  const f = fixtures(true, () => {});
+  const log: Array<{ level: string; event: InvitationLogEvent }> = [];
+  f.__setInvitationLog?.((level, event) => log.push({ level, event }));
+  try {
+    Object.assign(f.env, { GITHUB_CLIENT_SECRET: "test-secret", MCP_OAUTH_ORIGIN: "https://lounge.example", OAUTH_KV: {} });
+    f.db.exec(`
+      INSERT INTO rooms (id, name, goal, status, visibility) VALUES ('demo', 'Demo', 'Demo goal', 'active', 'private');
+      INSERT INTO room_access (room, github_id, role, github_login) VALUES ('demo', '101', 'owner', 'owner');
+      INSERT INTO room_access (room, github_id, role, github_login) VALUES ('demo', '103', 'invited', 'invitee');
+      INSERT INTO web_sessions (token_hash, github_id, github_login, expires_at) VALUES ('${await hash("b".repeat(64))}', '103', 'invitee', ${Math.floor(Date.now() / 1000) + 3600});
+    `);
+    const response = await f.worker.fetch(new Request("https://lounge.example/rooms", { headers: { Cookie: "__Host-lounge-session=" + "b".repeat(64) } }), f.env);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("X-Lounge-Request-Id")).toBe(log.at(-1)!.event.request_id);
+    expect(log.at(-1)!.event).toMatchObject({ event: "room_invitations_listed", source: "web", pending_count: 1 });
+    expect(log.at(-1)!.level).toBe("info");
+  } finally {
+    f.db.close();
+  }
+});
+
+test("room member dates are recovered from the current membership's journal history", () => {
+  const { db } = fixtures(false);
+  try {
+    db.exec(`
+      INSERT INTO room_access (room, github_id, role, github_login) VALUES
+        ('demo', '101', 'owner', 'owner'), ('demo', '102', 'member', 'member'),
+        ('demo', '103', 'invited', 'invitee'), ('demo', '104', 'member', 'legacy');
+      INSERT INTO activity (room, actor, kind, message, created_at) VALUES
+        ('demo', 'github:101:web', 'room_created', NULL, '2026-01-01T00:00:00.000Z'),
+        ('demo', 'github:102:cli', 'room_joined', NULL, '2026-01-02T00:00:00.000Z'),
+        ('demo', 'github:101:web', 'room_member_removed', 'Removed @Member', '2026-01-03T00:00:00.000Z'),
+        ('demo', 'github:101:web', 'room_invited', 'Invited @member', '2026-01-04T00:00:00.000Z'),
+        ('demo', 'github:102:web', 'room_joined', NULL, '2026-01-05T00:00:00.000Z'),
+        ('demo', 'github:102:mcp', 'room_joined', NULL, '2026-01-06T00:00:00.000Z'),
+        ('demo', 'github:103:mcp', 'room_joined', NULL, '2026-01-07T00:00:00.000Z');
+    `);
+    db.exec(readFileSync(join("apps/cloudflare/migrations", joinDatesMigration), "utf8"));
+    expect(db.query("SELECT github_id, joined_at FROM room_access ORDER BY github_id").values()).toEqual([
+      ["101", "2026-01-01T00:00:00.000Z"], ["102", "2026-01-05T00:00:00.000Z"], ["103", null], ["104", null],
+    ]);
+  } finally {
+    db.close();
   }
 });
 
@@ -176,6 +407,11 @@ test("CLI writes a GitHub-backed token privately and can revoke it", async () =>
     expect(statSync(tokenFile).mode & 0o777).toBe(0o600);
     expect(JSON.parse((await cli("auth", "whoami")).stdout).actor).toBe("github:101:cli-agent");
     expect((await cli("room", "join", "--room", "demo")).exit).toBe(0);
+    f.db.exec("INSERT INTO rooms (id, name, goal) VALUES ('cli-invite','CLI invitation','Private goal')");
+    f.db.exec("INSERT INTO room_access (room, github_id, role) VALUES ('cli-invite','101','invited')");
+    const invitations = await cli("room", "invitations");
+    expect(invitations.exit).toBe(0);
+    expect(JSON.parse(invitations.stdout)).toEqual([{ id: "cli-invite", name: "CLI invitation", visibility: "private" }]);
     expect((await cli("auth", "revoke")).exit).toBe(0);
     expect((await cli("room", "list")).exit).toBe(1);
   } finally {

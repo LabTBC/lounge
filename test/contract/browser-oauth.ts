@@ -94,6 +94,10 @@ export async function verifyBrowserOAuth(origin: string) {
   assert.equal(tools.status, 200);
   const { result } = await tools.json();
   assert.ok(result.tools.some((tool: { name: string }) => tool.name === "room_list"));
+  assert.ok(result.tools.some((tool: { name: string }) => tool.name === "room_invitations"));
+  const invitations = await (await rpc(access_token, "tools/call", { name: "room_invitations", arguments: {} })).json();
+  assert.deepEqual(JSON.parse(invitations.result.content[0].text),
+    [{ id: "web-invited", name: "Invited room", visibility: "private" }]);
   const callResult = await (await rpc(access_token, "tools/call", { name: "room_list", arguments: {} })).json();
   assert.ok(JSON.parse(callResult.result.content[0].text).some((room: { id: string }) => room.id === "demo"));
   const cli = await call("/v1/operations", {

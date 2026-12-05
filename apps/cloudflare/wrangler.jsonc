@@ -10,6 +10,11 @@
   "env": {
     "pilot": {
       "name": "lounge-pilot",
+      "observability": {
+        "enabled": true,
+        "logs": { "enabled": true, "head_sampling_rate": 1, "persist": true, "invocation_logs": false },
+        "issues": { "enabled": true }
+      },
       "workers_dev": true,
       "preview_urls": false,
       "routes": [{ "pattern": "lounge.hosts.mx", "custom_domain": true }],
