@@ -142,8 +142,7 @@ function page(title: string, content: string, login: string | null, status = 200
     .participants summary { color:var(--deep); cursor:pointer; font-weight:650; }
     .participant-id { color:var(--muted); overflow-wrap:anywhere; }
     .activity-section { margin-top:2.45rem; }
-    .timeline { list-style:none; margin:1.15rem 0 0; padding:0; border-block:1px solid var(--line); }
-    .timeline li { padding:.85rem 0; overflow-wrap:anywhere; }
+    .timeline { list-style:none; margin:1.15rem 0 0; padding:0; border-block:1px solid var(--line); }    .timeline li { padding:.85rem 0; overflow-wrap:anywhere; }
     .timeline li + li { border-top:1px solid var(--line); }
     .event-head { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:baseline; gap:.25rem .6rem; }
     .event-head time { font-size:.79rem; color:var(--muted); }
@@ -186,6 +185,10 @@ function page(title: string, content: string, login: string | null, status = 200
     .board-move summary { color:var(--deep); cursor:pointer; }
     .board-move form { display:grid; gap:.4rem; margin-top:.45rem; }
     .board-move button { justify-self:start; }
+    .activity-more { margin-top:.9rem; }
+    .activity-more summary { color:var(--deep); cursor:pointer; font-weight:650; }
+    .activity-more summary:hover { text-decoration:underline; text-underline-offset:.2em; }
+    .activity-more .timeline { margin-top:.7rem; border-top:0; }
     .working-context { margin-top:1.3rem; padding:.75rem 1rem; border:1px solid var(--line); border-radius:.5rem; background:white; }
     .working-context summary,.knowledge-form summary { color:var(--deep); cursor:pointer; font-weight:650; }
     .working-context p,.entry-body { white-space:pre-wrap; overflow-wrap:anywhere; }
@@ -604,6 +607,8 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
 export function roomPage(login: string, detail: MemberRoomDetail, before: number | null) {
   const { room, tasks, projects, people, participants, history, older } = detail;
   const roomUrl = `/rooms/${encodeURIComponent(room.handle)}`;
+  const recent = history.slice(0, 5);
+  const earlier = history.slice(5);
   return page(room.name, `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
     <h1>${esc(room.name)}</h1><p class="lead">${esc(room.goal)}</p><div class="room-meta">${roomMeta(room)}</div>${roomTabs(room.handle, "overview", room)}${workingContext(room)}
     <section class="people-section" aria-labelledby="people"><h2 id="people">People</h2>
@@ -626,7 +631,10 @@ export function roomPage(login: string, detail: MemberRoomDetail, before: number
         <p class="task-more">Open, review, blocked, and completed tasks are on the <a href="${esc(roomBoardUrl(room.handle))}">board</a>.</p>`
       : `<p class="empty">No tasks in development right now. All tasks are on the <a href="${esc(roomBoardUrl(room.handle))}">board</a>.</p>`}</section>
       <section class="activity-section" aria-labelledby="activity"><h2 id="activity">Activity</h2>
-        ${history.length ? `<ol class="timeline" role="list">${history.map(activityEvent).join("")}</ol>` : '<p class="empty">No activity has been recorded here yet.</p>'}
+        ${history.length ? `<ol class="timeline" role="list">${recent.map(activityEvent).join("")}</ol>
+        ${earlier.length ? `<details class="activity-more"><summary>Show ${earlier.length} earlier event${earlier.length === 1 ? "" : "s"}</summary>
+          <ol class="timeline" role="list">${earlier.map(activityEvent).join("")}</ol></details>` : ""}`
+        : '<p class="empty">No activity has been recorded here yet.</p>'}
         ${before || older ? `<nav class="history-links" aria-label="Activity pages">
           ${before ? `<a href="${roomUrl}#activity">Latest activity</a>` : ""}
           ${older ? `<a href="${roomUrl}?before=${older}#activity">Older activity</a>` : ""}</nav>` : ""}
