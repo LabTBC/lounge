@@ -462,6 +462,7 @@ function activityEvent(event: MemberRoomDetail["history"][number]) {
     task_in_progress: "Task moved to in progress", task_blocked: "Task blocked", task_complete: "Task completed", task_note: "Task note",
     task_review: "Task submitted for review", task_changes_requested: "Changes requested", task_unblocked: "Task unblocked",
     project_created: "Project created", task_project_changed: "Task project changed", knowledge_saved: "Knowledge entry saved",
+    knowledge_deleted: "Knowledge entry removed",
     room_mod_granted: "Moderator granted", room_mod_revoked: "Moderator removed",
     room_member_removed: "Member removed", room_member_banned: "Member banned", room_member_unbanned: "Member unbanned",
     task_archived: "Task archived", task_restored: "Task restored", task_deleted: "Task deleted",

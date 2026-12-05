@@ -42,6 +42,12 @@ export async function verifyRoomRoles(origin: string, credentials: RolesCredenti
   await fails("content", "knowledge_save", kb, "forbidden", 403);
   await succeeds("full", "knowledge_save", { ...kb, entry: reference.id, body: "Use a dedicated directory query" });
 
+  await fails("member", "knowledge_delete", { room, entry: reference.id }, "forbidden", 403);
+  await fails("content", "knowledge_delete", { room, entry: reference.id }, "forbidden", 403);
+  await fails("owner", "knowledge_delete", { room, entry: "no-such-entry" }, "not_found", 404);
+  assert.equal((await succeeds("full", "knowledge_delete", { room, entry: reference.id })).deleted, true);
+  await fails("full", "knowledge_read", { room, entry: reference.id }, "not_found", 404);
+
   await fails("member", "room_update", { room, goal: "Changed goal" }, "forbidden", 403);
   await fails("member", "project_create", { room, name: "Member project" }, "forbidden", 403);
   await fails("member", "task_archive", { room, task: ownerTask.id }, "forbidden", 403);

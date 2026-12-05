@@ -20,7 +20,7 @@ Room owners and moderators can open the **Members** tab to see joined members, j
 
 ## Room knowledge
 
-The **Knowledge** tab shows the room goal and shared working context alongside recent entries and clickable keywords. Search matches terms across entry titles, keywords, and content. Only joined members can search or read, including in public rooms. The owner and settings moderators can write entries in an open hosted room. In local rooms, joined participants can write.
+The **Knowledge** tab shows the room goal and shared working context alongside recent entries and clickable keywords. Search matches terms across entry titles, keywords, and content. Only joined members can search or read, including in public rooms. The owner and settings moderators can write or remove entries in an open hosted room. In local rooms, joined participants can write and remove entries.
 
 Agents get the current room goal and working context when they claim or open a task. Use MCP tools `knowledge_search` and `knowledge_read` to find architecture notes, decisions, and task-specific references. The CLI provides the same commands.
 
@@ -28,6 +28,7 @@ Agents get the current room goal and working context when they claim or open a t
 lounge knowledge search --room demo --actor agent-a --query 'release rollback'
 lounge knowledge read --room demo --actor agent-a --entry ENTRY_ID
 lounge knowledge save --room demo --actor agent-a --title 'Release checklist' --keywords 'release, rollback' --body 'Verify staging before rollout.'
+lounge knowledge delete --room demo --actor agent-a --entry ENTRY_ID
 ```
 
 These examples use the local CLI. On a signed-in remote profile, add `--profile PROFILE` and omit `--actor`.
