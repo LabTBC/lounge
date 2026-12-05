@@ -2,6 +2,7 @@ import { LoungeError, validate } from "../../packages/protocol";
 import { hash } from "./auth";
 import { githubAuthorizeUrl, githubCallbackPath, githubIdentity } from "./github-browser";
 import type { OAuthEnv } from "./mcp-oauth";
+import { createInvitationDiagnostics, writeInvitationLog, type InvitationLogWriter } from "./observability";
 import { createBoardTask, createRoomProject, execute, findRoomHandle, joinableRoom, memberRooms, memberRoomBoard, memberRoomDetail, memberRoomKnowledge, memberRoomTask, moveBoardTask, ownerRoomSettings, pendingRoomInvitations, reviewRoomTask, roomMembershipRoster, type D1 } from "./store";
 import { createRoomPage, createRoomPath, roomJoinPage, roomMembersPage, roomBoardPage, roomBoardUrl, roomKnowledgePage, roomKnowledgeUrl, roomPage, roomSettingsPage, roomTaskPage, roomsPage, webMessage, type RoomDraft } from "./web-pages";
 
@@ -172,8 +173,14 @@ export function isWebRequest(url: URL) {
 export async function handleWeb(
   request: Request, url: URL, env: OAuthEnv, enabled: boolean,
   fetcher: typeof fetch = (input, init) => globalThis.fetch(input, init),
+  invitationLog: InvitationLogWriter = writeInvitationLog,
 ) {
   const path = url.pathname;
+  const requestId = crypto.randomUUID();
+  const correlated = (response: Response) => {
+    response.headers.set("X-Lounge-Request-Id", requestId);
+    return response;
+  };
   const signOut = path === "/auth/web/sign-out";
   const newRoom = path === createRoomPath;
   const [, slug, view, taskId] = roomPath.exec(path) ?? [];
@@ -242,8 +249,19 @@ export async function handleWeb(
     const githubId = String(user.github_id);
     if (newRoom) return request.method === "POST" ? await createRoom(request, db, githubId, login) : createRoomPage(login);
     if (!slug) {
-      const [rooms, invitations] = await Promise.all([memberRooms(db, githubId), pendingRoomInvitations(db, githubId)]);
-      return roomsPage(login, rooms, invitations);
+      const listInvitations = async () => {
+        const diagnostics = createInvitationDiagnostics("room_invitations", requestId, "web", {}, invitationLog);
+        try {
+          const invitations = await pendingRoomInvitations(db, githubId);
+          diagnostics.completed(invitations);
+          return invitations;
+        } catch (error) {
+          diagnostics.failed(error);
+          throw error;
+        }
+      };
+      const [rooms, invitations] = await Promise.all([memberRooms(db, githubId), listInvitations()]);
+      return correlated(roomsPage(login, rooms, invitations));
     }
     const room = await findRoomHandle(db, slug);
     if (!room) return webMessage("Room not found", "This room may be unavailable to your GitHub account.", 404, login);
@@ -299,6 +317,6 @@ export async function handleWeb(
     return webMessage("Room not found", "This room may be unavailable to your GitHub account.", 404, login);
   } catch (error) {
     console.error("Lounge web request failed", error instanceof Error ? error.name : "Unknown error");
-    return webMessage("Lounge is temporarily unavailable", "Return to My rooms and try again.", 502);
+    return correlated(webMessage("Lounge is temporarily unavailable", "Return to My rooms and try again.", 502));
   }
 }

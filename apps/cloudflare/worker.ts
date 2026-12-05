@@ -4,6 +4,7 @@ import { execute, publicRooms } from "./store";
 import { homepage } from "./homepage";
 import { actingAs, authenticate, authRoute, type Identity } from "./auth";
 import { handleWeb, isWebRequest } from "./web";
+import { InvitationError, createInvitationDiagnostics, writeInvitationLog, type InvitationLogWriter } from "./observability";
 
 import type { createBrowserOAuth, OAuthEnv as Env } from "./mcp-oauth";
 
@@ -59,7 +60,7 @@ async function mcp(identity: Identity | "demo", request: Record<string, unknown>
   }
 }
 
-export function createWorker(githubFetch?: typeof fetch) {
+export function createWorker(githubFetch?: typeof fetch, invitationLog: InvitationLogWriter = writeInvitationLog) {
   async function findGitHubUser(env: Env, username: string) {
     const fetcher = githubFetch ?? ((input, init) => globalThis.fetch(input, init)) as typeof fetch;
     const headers = new Headers({ Accept: "application/vnd.github+json", "User-Agent": "Lounge" });
@@ -73,31 +74,38 @@ export function createWorker(githubFetch?: typeof fetch) {
         headers, redirect: "manual", signal: AbortSignal.timeout(8000),
       });
     } catch {
-      console.warn("GitHub user lookup failed before receiving a response");
-      throw new LoungeError("github_unavailable", "Could not reach GitHub to look up the account. Try again shortly.");
+      throw new InvitationError("github_unavailable", "Could not reach GitHub to look up the account. Try again shortly.", "github_lookup_unavailable");
     }
-    if (response.status === 404) throw new LoungeError("not_found", "GitHub username was not found");
+    if (response.status === 404) {
+      throw new InvitationError("not_found", "GitHub username was not found", "github_account_missing");
+    }
     if (!response.ok) {
       const rateLimited = response.status === 429 || (response.status === 403 &&
         (response.headers.get("x-ratelimit-remaining") === "0" || response.headers.has("retry-after")));
-      console.warn("GitHub user lookup failed", { status: response.status, rateLimited });
-      throw new LoungeError("github_unavailable", rateLimited
+      throw new InvitationError("github_unavailable", rateLimited
         ? "GitHub is rate-limiting account lookups. Try the invitation again later."
-        : "GitHub could not look up the account. Try again shortly.");
+        : "GitHub could not look up the account. Try again shortly.", rateLimited ? "github_rate_limited" : "github_lookup_unavailable");
     }
 
     const user = await response.json().catch(() => null);
     if (!user || !Number.isSafeInteger(user.id) || user.id < 1 || typeof user.login !== "string" || typeof user.type !== "string") {
-      throw new LoungeError("github_unavailable", "GitHub did not return a valid account. Try again shortly.");
+      throw new InvitationError("github_unavailable", "GitHub did not return a valid account. Try again shortly.", "github_lookup_unavailable");
     }
-    if (user.type !== "User") throw new LoungeError("invalid_request", "Invite an individual GitHub account");
+    if (user.type !== "User") {
+      throw new InvitationError("invalid_request", "Invite an individual GitHub account", "github_account_not_individual");
+    }
     return { id: String(user.id), login: user.login as string };
   }
   async function authenticatedRequest(request: Request, env: Env, identity: Identity | "demo") {
     const path = new URL(request.url).pathname;
-    if (request.method !== "POST") return new Response(null, { status: 405, headers: { Allow: "POST" } });
+    const requestId = crypto.randomUUID();
+    const correlated = (response: Response) => {
+      response.headers.set("X-Lounge-Request-Id", requestId);
+      return response;
+    };
+    if (request.method !== "POST") return correlated(new Response(null, { status: 405, headers: { Allow: "POST" } }));
     if (request.headers.has("Origin")) {
-      return new Response(null, { status: 403 });
+      return correlated(new Response(null, { status: 403 }));
     }
 
     let body;
@@ -106,22 +114,39 @@ export function createWorker(githubFetch?: typeof fetch) {
       if (!body || typeof body !== "object" || Array.isArray(body)) throw invalid("Expected a JSON object");
     } catch {
       if (path === "/mcp") {
-        return Response.json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Expected a JSON request" } }, { status: 400 });
+        return correlated(Response.json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Expected a JSON request" } }, { status: 400 }));
       }
-      return Response.json({ ok: false, ...failure(invalid("Expected a JSON object")) }, { status: 400 });
+      return correlated(Response.json({ ok: false, ...failure(invalid("Expected a JSON object")) }, { status: 400 }));
     }
-    const run: Operation = (method, args) => execute(
-      env.DB, method, authenticatedArgs(method, identity, args), identity === "demo" ? undefined : identity,
-      username => findGitHubUser(env, username), path === "/mcp" ? "mcp" : "api",
-    );
-    if (path === "/mcp") return mcp(identity, body, run);
+    const source = path === "/mcp" ? "mcp" : "api";
+    const run: Operation = async (method, args) => {
+      const diagnostics = method === "room_invite" || method === "room_invitations"
+        ? createInvitationDiagnostics(method, requestId, source, args, invitationLog)
+        : undefined;
+      diagnostics?.started();
+      try {
+        const data = await execute(
+          env.DB, method, authenticatedArgs(method, identity, args), identity === "demo" ? undefined : identity,
+          username => findGitHubUser(env, username), source,
+        );
+        diagnostics?.completed(data);
+        return data;
+      } catch (error) {
+        diagnostics?.failed(error);
+        if (diagnostics && !(error instanceof LoungeError)) {
+          throw new LoungeError("internal_error", "Lounge could not complete the operation");
+        }
+        throw error;
+      }
+    };
+    if (path === "/mcp") return correlated(await mcp(identity, body, run));
     try {
       if (typeof body.method !== "string") throw invalid("Expected an operation name");
-      return Response.json({ ok: true, result: await run(body.method, body.args) });
+      return correlated(Response.json({ ok: true, result: await run(body.method, body.args) }));
     } catch (error) {
       const result = failure(error);
       const status = { conflict: 409, not_found: 404, membership_required: 403, forbidden: 403, github_unavailable: 502, internal_error: 500 }[result.code] ?? 400;
-      return Response.json({ ok: false, ...result }, { status });
+      return correlated(Response.json({ ok: false, ...result }, { status }));
     }
   }
 
@@ -145,7 +170,7 @@ export function createWorker(githubFetch?: typeof fetch) {
     if (path === "/v1/public/rooms" && request.method === "GET") {
       return Response.json({ rooms: await publicRooms(env.DB) }, { headers: { "Cache-Control": "no-store" } });
     }
-    if (isWebRequest(url)) return handleWeb(request, url, env, enabled, githubFetch);
+    if (isWebRequest(url)) return handleWeb(request, url, env, enabled, githubFetch, invitationLog);
     if (authPaths.has(path)) return authRoute(env, request, path, githubFetch);
     if (enabled && ctx && oauthPath) {
       return browserOAuth(ctx);
