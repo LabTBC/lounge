@@ -1,4 +1,4 @@
-import type { MemberRoom, MemberRoomBoard, MemberRoomDetail, MemberRoomKnowledge, RoomInvitation, RoomMembershipRoster, RoomProject, RoomTask } from "./store";
+import type { MemberRoom, MemberRoomBoard, MemberRoomDetail, MemberRoomKnowledge, RoomInvitation, RoomMembershipRoster, RoomProject, memberRoomTask } from "./store";
 
 const esc = (value: string) => value.replace(/[&<>"']/g, char => `&#${char.charCodeAt(0)};`);
 export const createRoomPath = "/rooms/new/";
@@ -106,6 +106,10 @@ function page(title: string, content: string, login: string | null, status = 200
     .tag.blocked { color:#782f1d; background:#f6e2d9; }
     .tag.complete { color:#245744; background:#dfefe7; }
     .task-section { margin-top:2.45rem; }
+    .task-link { display:block; padding:.65rem .4rem; font-weight:650; overflow-wrap:anywhere; }
+    .task-detail h1 { font-size:clamp(1.9rem,5vw,3rem); text-wrap:wrap; }
+    .task-detail .meta { margin-top:1rem; }
+    .task-description { margin-top:1.1rem; white-space:pre-wrap; }
     .room-layout { display:grid; grid-template-columns:minmax(0,1.1fr) minmax(0,1fr); gap:clamp(1.5rem,4vw,3.5rem); align-items:start; }
     .people-section,.projects-section { margin-top:2.45rem; }
     .people-list { display:flex; flex-wrap:wrap; gap:.6rem; list-style:none; padding:0; margin-top:.9rem; }
@@ -318,17 +322,39 @@ export function roomJoinPage(login: string, room: RoomInvitation & { public_desc
     </form>`, login);
 }
 
-function taskRow(task: RoomTask) {
-  const statusLabel = { open: "Open", in_progress: "In progress", blocked: "Blocked", complete: "Complete" };
-  const label = Object.hasOwn(statusLabel, task.status) ? statusLabel[task.status as keyof typeof statusLabel] : task.status;
-  const tone = task.status === "blocked" || task.status === "complete" ? " " + task.status : "";
-  return `<li class="row">
-    <div><strong>${esc(task.title)}</strong>
-      ${task.description.trim() ? `<p>${esc(task.description)}</p>` : ""}
-      ${task.owner ? `<span class="owner">Assigned to ${esc(task.owner)}</span>` : ""}
-    </div>
-    <span class="meta"><span class="tag${tone}">${esc(label)}</span></span>
-  </li>`;
+function roomTaskUrl(room: string, task: string) {
+  return `/rooms/${encodeURIComponent(room)}/tasks/${encodeURIComponent(task)}`;
+}
+
+export function roomTaskPage(login: string, room: string, task: NonNullable<Awaited<ReturnType<typeof memberRoomTask>>>,
+  fromBoard: boolean, project: string | null) {
+  const statuses = new Map([["open", "Open"], ["in_progress", "In progress"], ["review", "Review"], ["blocked", "Blocked"], ["complete", "Complete"]]);
+  const tone = task.status === "blocked" || task.status === "complete" ? ` ${task.status}` : "";
+  const back = fromBoard ? roomBoardUrl(room, project) : `/rooms/${encodeURIComponent(room)}#tasks`;
+  return page(task.title, `<a class="breadcrumb" href="${esc(back)}">${fromBoard ? "Back to board" : "Back to room tasks"}</a>
+    <article class="task-detail">
+      <h1>${esc(task.title)}</h1>
+      <div class="meta"><span class="tag${tone}">${esc(statuses.get(task.status) ?? task.status)}</span>
+        <span class="tag">${esc(task.project ?? "Unassigned")}</span>
+        ${task.archived ? '<span class="tag">Archived</span>' : ""}
+        ${task.owner ? `<span>Assigned to ${esc(task.owner)}</span>` : ""}
+      </div>
+      ${task.description.trim() ? `<p class="task-description">${esc(task.description)}</p>` : ""}
+      ${task.submission ? `<section aria-labelledby="review-evidence"><h2 id="review-evidence">Submitted for review</h2>
+        <p class="task-description">${esc(task.submission)}</p>
+        ${task.status === "review" && task.canReview ? `<form method="post" class="review-actions">
+          <input type="hidden" name="submission" value="${esc(String(task.submission_id))}">
+          <label for="review-note">Review note</label><textarea id="review-note" name="message" required maxlength="4000"></textarea>
+          <button name="action" value="approve">Approve and complete</button>
+          <button name="action" value="changes">Request changes</button>
+        </form>` : ""}
+      </section>` : ""}
+      <section aria-labelledby="task-history"><h2 id="task-history">Progress and conversation</h2>
+        ${task.history.length ? `<ol class="timeline">${task.history.map(event => `<li><strong>${esc(event.kind.replaceAll("_", " "))}</strong>
+          <span> · ${esc(event.actor_login ? `@${event.actor_login}` : event.actor ?? "Unknown")} · ${esc(event.created_at)}</span>
+          ${event.message ? `<p class="task-description">${esc(event.message)}</p>` : ""}</li>`).join("")}</ol>` : '<p>No activity yet.</p>'}
+      </section>
+    </article>`, login);
 }
 
 function activityEvent(event: MemberRoomDetail["history"][number]) {
@@ -506,7 +532,7 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
   const formUrl = esc(roomBoardUrl(room.handle, project));
   const options = projectOptions(projects, project ?? "all");
   const names = new Map(projects.map(item => [item.id, item.name]));
-  const states = [["open", "Open"], ["in_progress", "In progress"], ["blocked", "Blocked"], ["complete", "Complete"]] as const;
+  const states = [["open", "Open"], ["in_progress", "In progress"], ["review", "Review"], ["blocked", "Blocked"], ["complete", "Complete"]] as const;
   return page(`${room.name} board`, `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
     <h1>${esc(room.name)}</h1><div class="room-meta">${roomMeta(room)}</div>${roomTabs(room.handle, "board", room)}${workingContext(room, true)}
     <div class="board-tools">
@@ -539,7 +565,7 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
       return `<section class="board-column ${state}" aria-labelledby="column-${state}">
         <div class="column-title"><h2 id="column-${state}">${label}</h2><span class="group-count">${cards.length}</span></div>
         ${cards.length ? `<ul class="board-cards" role="list">${cards.map(task => `<li class="board-card">
-          <strong>${esc(task.title)}</strong>${task.description ? `<p>${esc(task.description)}</p>` : ""}
+          <strong><a href="${esc(roomTaskUrl(room.handle, task.id) + "?from=board" + (project === null ? "" : `&project=${encodeURIComponent(project)}`))}">${esc(task.title)}</a></strong>${task.description ? `<p>${esc(task.description)}</p>` : ""}
           ${task.owner ? `<span class="owner">Assigned to ${esc(task.owner)}</span>` : ""}
           <div class="meta"><span class="tag">${esc(names.get(task.project_id ?? "") ?? "Unassigned")}</span></div>
           ${!closed && projects.length ? `<details class="board-move"><summary>Change project</summary>
@@ -573,7 +599,8 @@ export function roomPage(login: string, detail: MemberRoomDetail, before: number
     </section>` : ""}
     <div class="room-layout">
       <section class="task-section" aria-labelledby="tasks"><h2 id="tasks">Tasks</h2>
-      ${tasks.length ? `<ul class="list" role="list">${tasks.map(taskRow).join("")}</ul>` : '<p class="empty">No tasks in this room yet.</p>'}</section>
+      ${tasks.length ? `<ul class="list" role="list">${tasks.map(task =>
+        `<li><a class="task-link" href="${esc(roomTaskUrl(room.handle, task.id))}">${esc(task.title)}</a><span class="meta">${esc(({ open: "Open", in_progress: "In progress", review: "Review", blocked: "Blocked", complete: "Complete" } as Record<string, string>)[task.status] ?? task.status)}</span></li>`).join("")}</ul>` : '<p class="empty">No tasks in this room yet.</p>'}</section>
       <section class="activity-section" aria-labelledby="activity"><h2 id="activity">Activity</h2>
         ${history.length ? `<ol class="timeline" role="list">${history.map(activityEvent).join("")}</ol>` : '<p class="empty">No activity has been recorded here yet.</p>'}
         ${before || older ? `<nav class="history-links" aria-label="Activity pages">

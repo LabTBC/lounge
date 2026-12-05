@@ -45,13 +45,20 @@ export async function verifyWorkflow(cli: Client) {
   expect((await cli("room", "leave", "--room", build, "--actor", winner)).data.code).toBe("conflict");
   expect((await cli("room", "update", "--room", build, "--status", "closed")).data.code).toBe("conflict");
   await ok("task", "log", ...args, "--actor", winner, "--message", "Started on branch fix/tests");
-  await ok("task", "status", ...args, "--actor", winner, "--status", "blocked", "--message", "Waiting for input");
-  const released = await ok("task", "release", ...args, "--actor", winner, "--message", "Uncommitted work in /tmp/work");
-  expect(released).toMatchObject({ status: "blocked", owner: null });
-  await ok("room", "leave", "--room", build, "--actor", winner);
-  await ok("task", "claim", ...args, "--actor", other);
-  await ok("task", "status", ...args, "--actor", other, "--status", "complete");
+  const blocked = await ok("task", "status", ...args, "--actor", winner, "--status", "blocked", "--message", "Waiting for input; next action: check with user");
+  expect(blocked).toMatchObject({ status: "blocked", owner: null });
   expect((await cli("task", "claim", ...args, "--actor", other)).data.code).toBe("conflict");
+  await ok("task", "unblock", ...args, "--actor", other, "--message", "Input arrived");
+  const reviewClaim = await ok("task", "claim", ...args, "--actor", other);
+  expect(reviewClaim.owner).toBe(other);
+  const submitted = await ok("task", "status", ...args, "--actor", other, "--status", "review", "--message", "Summary: fixed tests; validation: bun test; no known limitations");
+  expect(submitted).toMatchObject({ status: "review", owner: null });
+  const submission = String((await ok("task", "show", ...args)).activity.at(-1).id);
+  expect((await cli("task", "claim", ...args, "--actor", winner)).data.code).toBe("conflict");
+  expect((await cli("task", "claim", ...args, "--actor", other)).data.code).toBe("conflict");
+  expect((await cli("task", "review", ...args, "--actor", other, "--submission", submission, "--decision", "approve", "--message", "Reviewed")).exit).not.toBe(0);
+  expect((await cli("task", "review", ...args, "--actor", winner, "--submission", "999999999", "--decision", "approve", "--message", "Reviewed")).exit).not.toBe(0);
+  await ok("task", "review", ...args, "--actor", winner, "--submission", submission, "--decision", "approve", "--message", "Reviewed and accepted");
   await ok("room", "log", "--room", build, "--actor", other, "--message", "Ready for review");
   await ok("room", "update", "--room", review, "--status", "closed");
   expect((await ok("room", "list")).map(x => x.id)).not.toContain(review);
@@ -62,12 +69,12 @@ export async function verifyWorkflow(cli: Client) {
   const saved = await ok("task", "show", ...args);
   expect(saved).toMatchObject({ status: "complete", owner: null, room_context: roomContext });
   expect(saved.activity.map(x => x.kind)).toEqual([
-    "task_created", "task_claimed", "task_note", "task_blocked", "task_released", "task_claimed", "task_complete",
+    "task_created", "task_claimed", "task_note", "task_blocked", "task_unblocked", "task_claimed", "task_review", "task_complete",
   ]);
-  expect(saved.activity[4].message).toBe("Uncommitted work in /tmp/work");
+  expect(saved.activity[3].message).toBe("Waiting for input; next action: check with user");
   const journal = await ok("room", "journal", "--room", build);
   expect(journal.filter(x => x.task === task.id)).toEqual(saved.activity);
-  expect(journal.filter(x => x.kind === "room_left")).toHaveLength(1);
+  expect(journal.filter(x => x.kind === "room_left")).toHaveLength(0);
   expect(journal.at(-1).message).toBe("Ready for review");
   const kb = ["--room", build, "--actor", other];
   const entry = await ok("knowledge", "save", ...kb, "--title", "Release plan", "--keywords", "architecture, distribución",
@@ -76,7 +83,6 @@ export async function verifyWorkflow(cli: Client) {
   expect(matches).toMatchObject({ entries: [{ id: entry.id, title: "Release plan" }], more: false });
   expect(matches.entries[0]).not.toHaveProperty("body");
   expect(await ok("knowledge", "read", ...kb, "--entry", entry.id)).toEqual(entry);
-  expect((await cli("knowledge", "search", "--room", build, "--actor", winner)).data.code).toBe("membership_required");
   expect((await cli("knowledge", "read", "--room", review, "--actor", "agent-a", "--entry", entry.id)).data.code).toBe("not_found");
   const updated = await ok("knowledge", "save", ...kb, "--entry", entry.id, "--title", "Release plan", "--keywords", "deployment",
     "--body", "Use a canary environment");

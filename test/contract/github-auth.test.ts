@@ -115,8 +115,8 @@ test("GitHub device sign-in issues scoped participant tokens and enforces revoca
       jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "room_join", arguments: { room: "demo" } },
     }, b.token);
     expect(JSON.parse((await join.json()).result.content[0].text).actor).toBe(b.actor);
-    expect((await api(b.token, "task_status", { room: "demo", task, status: "blocked" })).status).toBe(409);
-    expect((await api(a.token, "task_status", { room: "demo", task, status: "blocked" })).status).toBe(200);
+    expect((await api(b.token, "task_status", { room: "demo", task, status: "blocked", message: "Waiting for owner; next action: ask owner" })).status).toBe(409);
+    expect((await api(a.token, "task_status", { room: "demo", task, status: "blocked", message: "Waiting for owner; next action: ask owner" })).status).toBe(200);
     const history = (await (await api(b.token, "room_journal", { room: "demo" })).json()).result;
     expect(history.at(-1)).toMatchObject({ kind: "task_blocked", actor: a.actor });
     expect(history).toContainEqual(expect.objectContaining({ kind: "room_invited", actor: a.actor, source: "api", message: "Invited @user-102" }));

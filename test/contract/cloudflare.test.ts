@@ -89,7 +89,7 @@ test.skipIf(!url || !token)("Cloudflare CLI and MCP share one D1 task claim and 
     expect(entries.map(x => x.source)).toEqual(["api", owner === cliActor ? "api" : "mcp", "mcp"]);
     expect(entries[1].actor).toBe(owner);
     expect(entries[2].message).toBe(message);
-    await ok("task", "status", "--room", room, "--task", task, "--actor", owner, "--status", "complete");
+    await ok("task", "status", "--room", room, "--task", task, "--actor", owner, "--status", "review", "--message", "Summary: shared workflow verified; validation: contract run");
     await ok("room", "update", "--room", room, "--status", "closed");
     const { args } = await verifyWorkflow((...args) => cli("--profile", "test", ...args));
     await ok("room", "update", "--room", args[1], "--status", "closed");
