@@ -109,8 +109,8 @@ export async function memberRoomDetail(db: D1, githubId: string, roomId: string,
   const moderator = contentModerator(await memberAccess(db, githubId, roomId)) ? 1 : 0;
   const [room, tasks, projects, people, participants, events] = await db.batch([
     db.prepare(`SELECT ${memberFields} ${joinedRooms} AND r.id = ?`).bind(githubId, roomId),
-    db.prepare(`SELECT title, description, status, owner, archived FROM tasks WHERE room IN (${allowedRoom})
-      AND (? = 1 OR archived = 0) ORDER BY rowid`).bind(githubId, roomId, moderator),
+    db.prepare(`SELECT id, title FROM tasks WHERE room IN (${allowedRoom})
+      AND status = 'in_progress' AND (? = 1 OR archived = 0) ORDER BY rowid`).bind(githubId, roomId, moderator),
     memberProjects(db, githubId, roomId, 0),
     db.prepare(`SELECT github_id, github_login, CASE WHEN grants IS NOT NULL THEN 'moderator' ELSE role END AS role, grants
       FROM room_access WHERE room IN (${allowedRoom}) AND role IN ('owner', 'member')
@@ -128,7 +128,7 @@ export async function memberRoomDetail(db: D1, githubId: string, roomId: string,
   if (!details) return null;
   const history = events.results.slice(0, pageSize) as RoomEvent[];
   return {
-    room: details, tasks: tasks.results as RoomTask[], projects: projects.results as RoomProject[], people: people.results as RoomPerson[],
+    room: details, tasks: tasks.results as RoomTaskSummary[], projects: projects.results as RoomProject[], people: people.results as RoomPerson[],
     participants: participants.results as RoomParticipant[], history,
     older: events.results.length > pageSize ? history.at(-1)!.id : null,
   };
@@ -155,6 +155,17 @@ export type MemberRoomDetail = NonNullable<Awaited<ReturnType<typeof memberRoomD
 
 export type RoomProject = { id: string; name: string; status: string };
 type BoardTask = RoomTask & { id: string; project_id: string | null };
+export type RoomTaskSummary = { id: string; title: string };
+
+export async function memberRoomTask(db: D1, githubId: string, roomId: string, taskId: string) {
+  const moderator = contentModerator(await memberAccess(db, githubId, roomId)) ? 1 : 0;
+  return await db.prepare(`SELECT t.title, t.description, t.status, t.owner, t.archived, p.name AS project
+    FROM tasks t LEFT JOIN room_projects p ON p.id = t.project_id AND p.room = t.room
+    WHERE t.room IN (${allowedRoom}) AND t.id = ? AND (? = 1 OR t.archived = 0)`)
+    .bind(githubId, roomId, taskId, moderator).first() as (RoomTask & { project: string | null }) | null;
+}
+
+export type RoomTaskDetail = NonNullable<Awaited<ReturnType<typeof memberRoomTask>>>;
 
 export async function memberRoomBoard(db: D1, githubId: string, roomId: string, project: string | null) {
   const moderator = contentModerator(await memberAccess(db, githubId, roomId)) ? 1 : 0;
