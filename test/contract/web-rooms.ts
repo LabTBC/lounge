@@ -86,6 +86,10 @@ export async function verifyWebRooms(origin: string) {
   assert.doesNotMatch(roomHtml, /pending-invitee/);
   assert.match(roomHtml, /Agent and CLI participants \(1\)/);
   assert.match(roomHtml, /Verification agent[\s\S]*source-mcp[\s\S]*MCP verification note &\#60;safe&\#62;/);
+  const roomActivity = /<section class="activity-section"[^>]*>([\s\S]*?)<\/section>/.exec(roomHtml)?.[1];
+  assert.ok(roomActivity);
+  assert.doesNotMatch(roomActivity, /<details class="activity-more">/);
+  assert.equal([...roomActivity.matchAll(/<li>/g)].length, 3);
   assert.match(await (await callWith("/rooms/web-member", cookie)).text(), /No tasks in development right now/);
   const rosterPath = "/rooms/web-owned/members";
   assert.match(await (await call(rosterPath)).text(), /next=%2Frooms%2Fweb-owned%2Fmembers/);
@@ -114,11 +118,24 @@ export async function verifyWebRooms(origin: string) {
   assert.equal(closed.status, 200);
   const closedHtml = await closed.text();
   assert.match(closedHtml, /Source unavailable/);
+  const closedActivity = /<section class="activity-section"[^>]*>([\s\S]*?)<\/section>/.exec(closedHtml)?.[1];
+  assert.ok(closedActivity);
+  assert.match(closedActivity, /<summary>Show 25 earlier events<\/summary>/);
+  const closedTimelines = [...closedActivity.matchAll(/<ol class="timeline" role="list">([\s\S]*?)<\/ol>/g)];
+  assert.equal(closedTimelines.length, 2);
+  assert.equal([...closedTimelines[0][1].matchAll(/<li>/g)].length, 5);
+  assert.match(closedTimelines[0][1], /Archived entry 31</);
+  assert.doesNotMatch(closedTimelines[0][1], /Archived entry 26</);
+  assert.equal([...closedTimelines[1][1].matchAll(/<li>/g)].length, 25);
   const older = /href="(\/rooms\/web-closed\?before=\d+)#activity">Older activity/.exec(closedHtml)?.[1];
   assert.ok(older);
   const olderHtml = await (await callWith(older, cookie)).text();
   assert.match(olderHtml, /Archived entry 1</);
   assert.doesNotMatch(olderHtml, /Archived entry 2</);
+  const olderActivity = /<section class="activity-section"[^>]*>([\s\S]*?)<\/section>/.exec(olderHtml)?.[1];
+  assert.ok(olderActivity);
+  assert.doesNotMatch(olderActivity, /activity-more/);
+  assert.equal([...olderActivity.matchAll(/<li>/g)].length, 1);
   for (const id of ["web-unrelated", "demo", "does-not-exist"]) {
     assert.equal((await callWith("/rooms/" + id, cookie)).status, 404);
   }
