@@ -267,6 +267,18 @@ export async function verifyWebRooms(origin: string) {
   const movedBoard = await loadBoard(release.location);
   assert.match(movedBoard, /id="column-in_progress"[\s\S]*Confirm &\#60;release&\#62;/);
   assert.match(movedBoard, /href="\/rooms\/web-owned\/tasks\/web-task\?from=board&#38;project=/);
+  const story = await boardPost({ action: "create_task", title: "Story with markdown", project: release.id,
+    description: "## Goal\n\n- Ship the **detail** view\n- See [the docs](https://example.com/guide) or `bun test`\n\n<script>alert(1)</script>" });
+  assert.equal(story.status, 303);
+  const storyBoard = await loadBoard(release.location);
+  const storyHref = /href="(\/rooms\/web-owned\/tasks\/[^"?]+)\?from=board[^>]*>Story with markdown<\/a>/.exec(storyBoard)?.[1];
+  assert.ok(storyHref);
+  const storyHtml = await (await callWith(storyHref + "?from=board", cookie)).text();
+  assert.match(storyHtml, /<h1 id="task-title">Story with markdown<\/h1>/);
+  assert.match(storyHtml, /<div class="task-md"><h3>Goal<\/h3><ul><li>Ship the <strong>detail<\/strong> view<\/li>/);
+  assert.match(storyHtml, /<a href="https:\/\/example.com\/guide" target="_blank" rel="noopener noreferrer">the docs<\/a> or <code>bun test<\/code><\/li><\/ul>/);
+  assert.match(storyHtml, /&#60;script&#62;alert\(1\)&#60;\/script&#62;/);
+  assert.doesNotMatch(storyHtml, /<script>/);
   assert.doesNotMatch(await loadBoard(boardPath + "?project="), /Confirm &\#60;release&\#62;/);
   const updatedOverview = await (await callWith("/rooms/web-owned", cookie)).text();
   assert.match(updatedOverview, /Project created[\s\S]*source-web/);
