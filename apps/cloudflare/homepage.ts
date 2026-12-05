@@ -213,7 +213,7 @@ codex</code></pre></div>
                   <div class="snippet"><button class="copy" type="button" aria-label="Copy hosted room commands">Copy</button><pre tabindex="0"><code translate="no">./dist/lounge --profile lounge room create --room workshop --name Workshop --goal "Coordinate the workshop"
 ./dist/lounge --profile lounge room invite --room workshop --github teammate
 ./dist/lounge --profile lounge room join --room workshop</code></pre></div>
-                  <p>Members can invite others. Only the creator can publish the room listing. Its tasks, context, and journal stay visible to members.</p>
+                  <p>The owner and moderators with the members permission can invite others. Publishing the room listing requires the settings permission. Tasks, context, and the journal stay visible to members.</p>
                 </details>
               </div>
             </details>
