@@ -1,3 +1,4 @@
+import { markdownHtml } from "./markdown";
 import type { MemberRoom, MemberRoomBoard, MemberRoomDetail, MemberRoomKnowledge, RoomInvitation, RoomMembershipRoster, RoomProject, RoomTaskDetail, RoomTaskSummary } from "./store";
 
 const esc = (value: string) => value.replace(/[&<>"']/g, char => `&#${char.charCodeAt(0)};`);
@@ -113,7 +114,17 @@ function page(title: string, content: string, login: string | null, status = 200
     .task-detail h2 { font-size:1.2rem; margin-top:2.1rem; }
     .task-detail .meta { margin-top:1rem; }
     .task-detail .assignee { color:var(--muted); }
-    .task-description { margin-top:1.1rem; max-width:70ch; color:var(--ink); white-space:pre-wrap; }
+    .task-md { margin-top:1.1rem; max-width:70ch; color:var(--ink); }
+    .task-md > :first-child { margin-top:0; }
+    .task-md h2,.task-md h3,.task-md h4,.task-md h5 { margin:1.5rem 0 .5rem; letter-spacing:-.01em; line-height:1.2; }
+    .task-md h2 { font-size:1.3rem; }
+    .task-md h3 { font-size:1.12rem; }
+    .task-md h4,.task-md h5 { font-size:1rem; }
+    .task-md p { margin:.65rem 0; color:var(--ink); }
+    .task-md ul,.task-md ol { margin:.65rem 0; padding-left:1.4rem; }
+    .task-md li { margin:.25rem 0; }
+    .task-md code { padding:.08rem .35rem; border:1px solid var(--line); border-radius:.3rem; background:white; font-size:.9em; overflow-wrap:anywhere; }
+    .task-md a { overflow-wrap:anywhere; }
     .tag.review { color:#624713; background:#f9efdb; }
     .review-actions { display:grid; gap:.65rem; margin-top:1rem; max-width:32rem; }
     .review-actions label { font-weight:700; }
@@ -344,6 +355,7 @@ export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, 
   const tone = task.status === "blocked" || task.status === "complete" || task.status === "review" ? ` ${task.status}` : "";
   const back = fromBoard ? roomBoardUrl(room, project) : `/rooms/${encodeURIComponent(room)}#tasks`;
   const backLabel = fromBoard ? "Back to board" : "Back to room";
+  const description = markdownHtml(task.description);
   return page(task.title, `<a class="breadcrumb" href="${esc(back)}">${backLabel}</a>
     <article class="task-detail" aria-labelledby="task-title">
       <h1 id="task-title">${esc(task.title)}</h1>
@@ -351,9 +363,9 @@ export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, 
         <span class="tag">${esc(task.project ?? "Unassigned")}</span>
         ${task.archived ? '<span class="tag">Archived</span>' : ""}
         ${task.owner ? `<span class="assignee">Assigned to ${esc(task.owner)}</span>` : ""}</div>
-      ${task.description.trim() ? `<p class="task-description">${esc(task.description)}</p>` : '<p class="empty">No description.</p>'}
+      ${description ? `<div class="task-md">${description}</div>` : '<p class="empty">No description.</p>'}
       ${task.submission ? `<section aria-labelledby="review-evidence"><h2 id="review-evidence">Submitted for review</h2>
-        <p class="task-description">${esc(task.submission)}</p>
+        <div class="task-md">${markdownHtml(task.submission ?? "")}</div>
         ${task.status === "review" && task.canReview ? `<form method="post" class="review-actions">
           <input type="hidden" name="submission" value="${esc(String(task.submission_id))}">
           <label for="review-note">Review note</label><textarea id="review-note" name="message" required maxlength="4000"></textarea>
