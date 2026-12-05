@@ -68,7 +68,7 @@ export async function verifyWebRooms(origin: string) {
   assert.match(taskSection, /<h2 id="tasks">In development<\/h2>/);
   assert.ok(taskSection.includes('href="/rooms/web-owned/tasks/web-task" title="Confirm &#60;release&#62;">Confirm &#60;release&#62;</a>'));
   assert.doesNotMatch(taskSection, /Verify the release build|In progress|Assigned to|class="tag"/);
-  assert.match(roomHtml, /Open, blocked, and completed tasks are on the <a href="\/rooms\/web-owned\/board">board<\/a>/);
+  assert.match(roomHtml, /Open, review, blocked, and completed tasks are on the <a href="\/rooms\/web-owned\/board">board<\/a>/);
   assert.match(roomHtml, /href="\/rooms\/web-owned\/board">Board/);
   assert.match(await (await call("/rooms/web-owned/tasks/web-task")).text(), /Sign in with GitHub/);
   const taskResponse = await callWith("/rooms/web-owned/tasks/web-task", cookie);
@@ -81,7 +81,7 @@ export async function verifyWebRooms(origin: string) {
   assert.match(taskHtml, /href="\/rooms\/web-owned#tasks">Back to room</);
   assert.equal((await callWith("/rooms/web-owned/tasks/missing-task", cookie)).status, 404);
   assert.equal((await callWith("/rooms/web-member/tasks/web-task", cookie)).status, 404);
-  assert.equal((await call("/rooms/web-owned/tasks/web-task", { method: "POST", headers: { Cookie: cookie, Origin: origin } })).status, 405);
+  assert.equal((await call("/rooms/web-owned/tasks/web-task", { method: "POST", headers: { Cookie: cookie, Origin: origin } })).status, 400);
   assert.match(roomHtml, /@teammate/);
   assert.doesNotMatch(roomHtml, /pending-invitee/);
   assert.match(roomHtml, /Agent and CLI participants \(1\)/);

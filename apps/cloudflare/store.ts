@@ -157,15 +157,39 @@ export type RoomProject = { id: string; name: string; status: string };
 type BoardTask = RoomTask & { id: string; project_id: string | null };
 export type RoomTaskSummary = { id: string; title: string };
 
+export type RoomTaskDetail = NonNullable<Awaited<ReturnType<typeof memberRoomTask>>>;
+
 export async function memberRoomTask(db: D1, githubId: string, roomId: string, taskId: string) {
-  const moderator = contentModerator(await memberAccess(db, githubId, roomId)) ? 1 : 0;
-  return await db.prepare(`SELECT t.title, t.description, t.status, t.owner, t.archived, p.name AS project
+  const access = await memberAccess(db, githubId, roomId);
+  const moderator = contentModerator(access) ? 1 : 0;
+  const task = await db.prepare(`SELECT t.id, t.title, t.description, t.status, t.owner, t.archived, p.name AS project,
+      (SELECT id FROM activity a WHERE a.room = t.room AND a.task = t.id AND a.kind = 'task_review' ORDER BY id DESC LIMIT 1) AS submission_id,
+      (SELECT message FROM activity a WHERE a.room = t.room AND a.task = t.id AND a.kind = 'task_review' ORDER BY id DESC LIMIT 1) AS submission
     FROM tasks t LEFT JOIN room_projects p ON p.id = t.project_id AND p.room = t.room
     WHERE t.room IN (${allowedRoom}) AND t.id = ? AND (? = 1 OR t.archived = 0)`)
-    .bind(githubId, roomId, taskId, moderator).first() as (RoomTask & { project: string | null }) | null;
+    .bind(githubId, roomId, taskId, moderator).first() as (RoomTask & { id: string; project: string | null; submission_id: number | null; submission: string | null }) | null;
+  if (!task) return null;
+  const history = await db.prepare(`SELECT id, actor, actor_login, kind, message, created_at, source FROM activity
+    WHERE room = ? AND task = ? ORDER BY id`).bind(roomId, taskId).all();
+  return { ...task, canReview: Boolean(access && ["owner", "member"].includes(access.role)), history: history.results as RoomEvent[] };
 }
 
-export type RoomTaskDetail = NonNullable<Awaited<ReturnType<typeof memberRoomTask>>>;
+export async function reviewRoomTask(db: D1, githubId: string, login: string, roomId: string, taskId: string,
+  submission: number, decision: "complete" | "open", message: string) {
+  const author = webAuthor(githubId, login);
+  const kind = decision === "complete" ? "task_complete" : "task_changes_requested";
+  const [updated] = await db.batch([
+    db.prepare(`UPDATE tasks SET status = ?, owner = NULL WHERE room = ? AND id = ? AND status = 'review' AND archived = 0
+      AND EXISTS (SELECT 1 FROM activity a WHERE a.id = ? AND a.room = tasks.room AND a.task = tasks.id AND a.kind = 'task_review' AND a.actor <> ?)
+      AND NOT EXISTS (SELECT 1 FROM activity newer WHERE newer.room = tasks.room AND newer.task = tasks.id
+        AND newer.kind = 'task_review' AND newer.id > ?)
+      AND EXISTS (SELECT 1 FROM rooms WHERE id = ? AND status = 'active')
+      AND ${accountMember} RETURNING *`)
+      .bind(decision, roomId, taskId, submission, author.actor, submission, roomId, roomId, githubId),
+    eventStatement(db, roomId, author, kind, taskId, message),
+  ]);
+  return updated.results[0] ?? null;
+}
 
 export async function memberRoomBoard(db: D1, githubId: string, roomId: string, project: string | null) {
   const moderator = contentModerator(await memberAccess(db, githubId, roomId)) ? 1 : 0;
@@ -704,6 +728,18 @@ export async function execute(
   if (!(await memberRow())) throw membershipRequired();
 
   switch (method) {
+    case "task_review": {
+      const submission = Number(a.submission);
+      if (!Number.isSafeInteger(submission) || submission < 1) throw new LoungeError("invalid_request", "Supply a submission activity ID");
+      const [updated] = await db.batch([
+        sql(`UPDATE tasks SET status = ?, owner = NULL WHERE room = ? AND id = ? AND status = 'review' AND archived = 0
+          AND EXISTS (SELECT 1 FROM activity s WHERE s.id = ? AND s.room = tasks.room AND s.task = tasks.id AND s.kind = 'task_review' AND s.actor <> ?)
+          AND NOT EXISTS (SELECT 1 FROM activity newer WHERE newer.room = tasks.room AND newer.task = tasks.id AND newer.kind = 'task_review' AND newer.id > ?)
+          AND ${active} AND ${member} RETURNING *`, a.decision === "approve" ? "complete" : "open", room, task, submission, actor, submission, room, room, actor),
+        eventSql(a.decision === "approve" ? "task_complete" : "task_changes_requested", task, message),
+      ]);
+      return updated.results[0] ?? rejected("Submission changed or you submitted it; another participant must review the current submission");
+    }
     case "room_leave": {
       const [, logged] = await db.batch([
         sql(`DELETE FROM members WHERE room = ? AND actor = ? AND ${active}
@@ -724,7 +760,7 @@ export async function execute(
     }
     case "task_claim": {
       const [updated] = await db.batch([sql(`UPDATE tasks SET owner = ?, status = 'in_progress'
-        WHERE room = ? AND id = ? AND owner IS NULL AND status IN ('open', 'blocked') AND archived = 0
+        WHERE room = ? AND id = ? AND owner IS NULL AND status = 'open' AND archived = 0
         AND ${active} AND ${member} RETURNING *`, actor, room, task, room, room, actor),
         // The existing trigger records the claim. Tag that entry in the same transaction.
         sql(`UPDATE activity SET source = ?, actor_login = ? WHERE changes() > 0 AND id = (
@@ -734,14 +770,28 @@ export async function execute(
       if (!updated.results[0]) return rejected("Task is already claimed or complete");
       return { ...updated.results[0], room_context: { goal: currentRoom.goal, context: currentRoom.context } };
     }
+    case "task_unblock": {
+      const [updated] = await db.batch([
+        sql(`UPDATE tasks SET status = 'open', owner = NULL WHERE room = ? AND id = ? AND status = 'blocked'
+          AND owner IS NULL AND archived = 0 AND ${active} AND ${member} RETURNING *`, room, task, room, room, actor),
+        eventSql("task_unblocked", task, message),
+      ]);
+      return updated.results[0] ?? rejected("Only an unarchived blocked task can be unblocked");
+    }
     case "task_release":
     case "task_status": {
       const release = method === "task_release";
+      if (!release && !await db.prepare(`SELECT id FROM tasks WHERE room = ? AND id = ? AND owner = ? AND ${active}`).bind(room, task, actor, room).first()) {
+        return rejected("You must own the task");
+      }
+      if (!release && status === "blocked" && !message?.trim()) throw new LoungeError("invalid_request", "Blocking requires a reason and next action");
+      if (!release && status === "review" && !message?.trim()) throw new LoungeError("invalid_request", "Submitting for review requires a summary and validation evidence");
+      if (!release && status === "complete") throw new LoungeError("forbidden", "Another participant must review the submission");
       const [updated] = await db.batch([
         sql(`UPDATE tasks SET status = CASE WHEN ? THEN CASE WHEN status = 'blocked' THEN 'blocked' ELSE 'open' END ELSE ? END,
-          owner = CASE WHEN ? THEN NULL ELSE owner END
-          WHERE room = ? AND id = ? AND owner = ? AND ${active} RETURNING *`,
-          Number(release), status ?? null, Number(release || status === "complete"), room, task, actor, room),
+          owner = CASE WHEN ? OR ? IN ('review', 'blocked', 'complete') THEN NULL ELSE owner END
+          WHERE room = ? AND id = ? AND owner = ? AND archived = 0 AND ${active} RETURNING *`,
+          Number(release), status ?? null, Number(release), status ?? null, room, task, actor, room),
         eventSql(release ? "task_released" : `task_${status}`, task, message ?? null),
       ]);
       return updated.results[0] ?? rejected("You must own the task");

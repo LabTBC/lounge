@@ -4,7 +4,7 @@ import { knowledgeFields, knowledgePageSize, knowledgeSearch, knowledgeTerms, no
 
 type Value = string | number | null;
 type Room = { id: string; goal: string; context: string; status: "active" | "closed" };
-type Task = { id: string; title: string; status: string; owner: string | null };
+type Task = { id: string; title: string; status: string; owner: string | null; archived: number };
 
 export function openStore(path: string) {
   const db = new Database(path);
@@ -188,8 +188,23 @@ export function openStore(path: string) {
       }
       case "task_log":
         return event(room, task, actor, "task_note", message);
+      case "task_review": {
+        const submission = get<{ id: number; actor: string }>("SELECT id, actor FROM activity WHERE room = ? AND task = ? AND kind = 'task_review' ORDER BY id DESC LIMIT 1", room, task);
+        if (currentTask?.status !== "review" || !submission || String(submission.id) !== a.submission) throw new LoungeError("conflict", "Submission changed; reload the task");
+        if (submission.actor === actor) throw new LoungeError("forbidden", "Another participant must review this submission");
+        const result = run("UPDATE tasks SET status = ? WHERE room = ? AND id = ? AND status = 'review' AND archived = 0", a.decision === "approve" ? "complete" : "open", room, task);
+        if (!result.changes) throw new LoungeError("conflict", "Task is unavailable for review");
+        event(room, task, actor, a.decision === "approve" ? "task_complete" : "task_changes_requested", message);
+        return get("SELECT * FROM tasks WHERE id = ?", task);
+      }
+      case "task_unblock": {
+        const result = run("UPDATE tasks SET status = 'open', owner = NULL WHERE room = ? AND id = ? AND status = 'blocked' AND owner IS NULL AND archived = 0", room, task);
+        if (!result.changes) throw new LoungeError("conflict", "Only an unarchived blocked task can be unblocked");
+        event(room, task, actor, "task_unblocked", message);
+        return get("SELECT * FROM tasks WHERE id = ?", task);
+      }
       case "task_claim": {
-        const result = run("UPDATE tasks SET owner = ?, status = 'in_progress' WHERE id = ? AND owner IS NULL AND status IN ('open', 'blocked') AND archived = 0", actor, task);
+        const result = run("UPDATE tasks SET owner = ?, status = 'in_progress' WHERE id = ? AND owner IS NULL AND status = 'open' AND archived = 0", actor, task);
         if (!result.changes) throw new LoungeError("conflict", "Task is already claimed or complete");
         event(room, task, actor, "task_claimed");
         return { ...get("SELECT * FROM tasks WHERE id = ?", task),
@@ -198,8 +213,12 @@ export function openStore(path: string) {
       case "task_release":
       case "task_status": {
         if (currentTask?.owner !== actor) throw new LoungeError("conflict", "You must own the task");
+        if (currentTask.archived) throw new LoungeError("conflict", "Restore the task before changing its status");
+        if (status === "complete") throw new LoungeError("forbidden", "Another participant must review the submission");
+        if (status === "blocked" && !message?.trim()) throw new LoungeError("invalid_request", "Blocking requires a reason and next action");
+        if (status === "review" && !message?.trim()) throw new LoungeError("invalid_request", "Submitting for review requires a summary and validation evidence");
         const next = method === "task_release" ? (currentTask.status === "blocked" ? "blocked" : "open") : status;
-        const owner = method === "task_release" || next === "complete" ? null : actor;
+        const owner = method === "task_release" || next === "blocked" || next === "review" || next === "complete" ? null : actor;
         run("UPDATE tasks SET status = ?, owner = ? WHERE id = ?", next, owner, task);
         event(room, task, actor, method === "task_release" ? "task_released" : `task_${next}`, message ?? null);
         break;
