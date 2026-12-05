@@ -3,7 +3,7 @@ import { hash } from "./auth";
 import { githubAuthorizeUrl, githubCallbackPath, githubIdentity } from "./github-browser";
 import type { OAuthEnv } from "./mcp-oauth";
 import { createInvitationDiagnostics, writeInvitationLog, type InvitationLogWriter } from "./observability";
-import { createBoardTask, createRoomProject, execute, findRoomHandle, joinableRoom, memberRooms, memberRoomBoard, memberRoomDetail, memberRoomKnowledge, memberRoomTask, moveBoardTask, ownerRoomSettings, pendingRoomInvitations, reviewRoomTask, roomMembershipRoster, type D1 } from "./store";
+import { createBoardTask, createRoomProject, claimBoardTask, execute, findRoomHandle, joinableRoom, memberRooms, memberRoomBoard, memberRoomDetail, memberRoomKnowledge, memberRoomTask, moveBoardTask, ownerRoomSettings, pendingRoomInvitations, reviewRoomTask, roomMembershipRoster, statusBoardTask, unblockBoardTask, type D1 } from "./store";
 import { createRoomPage, createRoomPath, roomJoinPage, roomMembersPage, roomBoardPage, roomBoardUrl, roomKnowledgePage, roomKnowledgeUrl, roomPage, roomSettingsPage, roomTaskPage, roomsPage, webMessage, type RoomDraft } from "./web-pages";
 
 const sessionCookie = "__Host-lounge-session";
@@ -67,21 +67,36 @@ async function createRoom(request: Request, db: D1, githubId: string, login: str
 async function handleBoard(request: Request, url: URL, db: D1, room: string, githubId: string, login: string) {
   const filter = url.searchParams.get("project");
   const project = filter === "all" ? null : filter;
+  const actor = `github:${githubId}:web`;
   const board = await memberRoomBoard(db, githubId, room, project);
   if (!board) return webMessage("Room not found", "This room may be unavailable to your GitHub account.", 404, login);
   if (project && !board.projects.some(item => item.id === project)) {
-    return roomBoardPage(login, board, null, { message: "That project is unavailable. Choose a project from the list.", status: 404 });
+    return roomBoardPage(login, board, null, { message: "That project is unavailable. Choose a project from the list.", status: 404 }, actor);
   }
-  if (request.method === "GET") return roomBoardPage(login, board, project);
-  if (board.room.status === "closed") return roomBoardPage(login, board, project, { message: "This room is closed.", status: 409 });
+  if (request.method === "GET") return roomBoardPage(login, board, project, undefined, actor);
+  if (board.room.status === "closed") return roomBoardPage(login, board, project, { message: "This room is closed.", status: 409 }, actor);
 
   const form = await request.formData().catch(() => null);
-  if (!form) return roomBoardPage(login, board, project, { message: "Enter the board details and try again.", status: 400 });
+  if (!form) return roomBoardPage(login, board, project, { message: "Enter the board details and try again.", status: 400 }, actor);
   const action = formText(form, "action");
   const draft = { action, name: formText(form, "name"), title: formText(form, "title"),
     description: formText(form, "description"), project: formText(form, "project") };
-  const fail = (message: string, status: number) => roomBoardPage(login, board, project, { ...draft, message, status });
+  const fail = (message: string, status: number) => roomBoardPage(login, board, project, { ...draft, message, status }, actor);
   const handle = board.room.handle;
+  if (action === "task_claim" || action === "task_block" || action === "task_submit" || action === "task_unblock") {
+    const task = formText(form, "task");
+    if (!task) return fail("Choose a task to update.", 400);
+    if ((action === "task_block" || action === "task_submit") && !draft.description) {
+      return fail(action === "task_block"
+        ? "Describe what is blocking the task so the room can help."
+        : "Summarize the work and the validation evidence for the review.", 400);
+    }
+    const updated = action === "task_claim" ? await claimBoardTask(db, room, githubId, login, task)
+      : action === "task_unblock" ? await unblockBoardTask(db, room, githubId, login, task)
+      : await statusBoardTask(db, room, githubId, login, task, action === "task_block" ? "blocked" : "review", draft.description);
+    if (!updated) return fail("The task changed before it could be updated. Refresh the board to see its current state.", 409);
+    return redirect(roomBoardUrl(handle, project));
+  }
   if (action === "create_project") {
     if (!draft.name || draft.name.length > 100) return fail("Enter a project name with 1 to 100 characters.", 400);
     const id = await createRoomProject(db, room, githubId, login, draft.name);

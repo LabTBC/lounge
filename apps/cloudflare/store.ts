@@ -154,7 +154,7 @@ export type RoomMembershipRoster = NonNullable<Awaited<ReturnType<typeof roomMem
 export type MemberRoomDetail = NonNullable<Awaited<ReturnType<typeof memberRoomDetail>>>;
 
 export type RoomProject = { id: string; name: string; status: string };
-type BoardTask = RoomTask & { id: string; project_id: string | null };
+type BoardTask = RoomTask & { id: string; project_id: string | null; owner_name: string | null };
 export type RoomTaskSummary = { id: string; title: string };
 
 export type RoomTaskDetail = NonNullable<Awaited<ReturnType<typeof memberRoomTask>>>;
@@ -162,12 +162,14 @@ export type RoomTaskDetail = NonNullable<Awaited<ReturnType<typeof memberRoomTas
 export async function memberRoomTask(db: D1, githubId: string, roomId: string, taskId: string) {
   const access = await memberAccess(db, githubId, roomId);
   const moderator = contentModerator(access) ? 1 : 0;
-  const task = await db.prepare(`SELECT t.id, t.title, t.description, t.status, t.owner, t.archived, p.name AS project,
+  const task = await db.prepare(`SELECT t.id, t.title, t.description, t.status, t.owner, t.archived, p.name AS project, m.name AS owner_name,
       (SELECT id FROM activity a WHERE a.room = t.room AND a.task = t.id AND a.kind = 'task_review' ORDER BY id DESC LIMIT 1) AS submission_id,
       (SELECT message FROM activity a WHERE a.room = t.room AND a.task = t.id AND a.kind = 'task_review' ORDER BY id DESC LIMIT 1) AS submission
-    FROM tasks t LEFT JOIN room_projects p ON p.id = t.project_id AND p.room = t.room
+    FROM tasks t
+    LEFT JOIN room_projects p ON p.id = t.project_id AND p.room = t.room
+    LEFT JOIN members m ON m.room = t.room AND m.actor = t.owner
     WHERE t.room IN (${allowedRoom}) AND t.id = ? AND (? = 1 OR t.archived = 0)`)
-    .bind(githubId, roomId, taskId, moderator).first() as (RoomTask & { id: string; project: string | null; submission_id: number | null; submission: string | null }) | null;
+    .bind(githubId, roomId, taskId, moderator).first() as (RoomTask & { id: string; project: string | null; owner_name: string | null; submission_id: number | null; submission: string | null }) | null;
   if (!task) return null;
   const history = await db.prepare(`SELECT id, actor, actor_login, kind, message, created_at, source FROM activity
     WHERE room = ? AND task = ? ORDER BY id`).bind(roomId, taskId).all();
@@ -196,12 +198,14 @@ export async function memberRoomBoard(db: D1, githubId: string, roomId: string, 
   const [room, projects, tasks] = await db.batch([
     db.prepare(`SELECT ${memberFields} ${joinedRooms} AND r.id = ?`).bind(githubId, roomId),
     memberProjects(db, githubId, roomId, moderator),
-    db.prepare(`SELECT id, title, description, status, owner, project_id, archived FROM tasks
-      WHERE room IN (${allowedRoom}) AND (? = 1 OR archived = 0)
-        AND (? = 1 OR project_id IS NULL OR
-          EXISTS (SELECT 1 FROM room_projects p WHERE p.id = tasks.project_id AND p.status = 'active'))
-        AND (? IS NULL OR coalesce(project_id, '') = ?)
-      ORDER BY rowid`).bind(githubId, roomId, moderator, moderator, project, project),
+    db.prepare(`SELECT t.id, t.title, t.description, t.status, t.owner, t.project_id, t.archived, m.name AS owner_name
+      FROM tasks t
+      LEFT JOIN members m ON m.room = t.room AND m.actor = t.owner
+      WHERE t.room IN (${allowedRoom}) AND (? = 1 OR t.archived = 0)
+        AND (? = 1 OR t.project_id IS NULL OR
+          EXISTS (SELECT 1 FROM room_projects p WHERE p.id = t.project_id AND p.status = 'active'))
+        AND (? IS NULL OR coalesce(t.project_id, '') = ?)
+      ORDER BY t.rowid`).bind(githubId, roomId, moderator, moderator, project, project),
   ]);
   const details = room.results[0] as MemberRoom | undefined;
   return details ? { room: details, projects: projects.results as RoomProject[], tasks: tasks.results as BoardTask[] } : null;
@@ -251,6 +255,44 @@ async function insertTask(db: D1, room: string, title: string, description: stri
 
 export function createBoardTask(db: D1, room: string, githubId: string, login: string, title: string, description: string, project: string | null) {
   return insertTask(db, room, title, description, webAuthor(githubId, login), project, githubId);
+}
+
+export async function claimBoardTask(db: D1, room: string, githubId: string, login: string, task: string) {
+  const author = webAuthor(githubId, login);
+  const [, updated] = await db.batch([
+    // Materialize the member row: room owners and access members can act on the
+    // board without a prior join, and tasks.owner references members(room, actor).
+    db.prepare(`INSERT INTO members (room, actor, name) SELECT ?, ?, ? WHERE ${accountMember}
+      AND NOT EXISTS (SELECT 1 FROM members WHERE room = ? AND actor = ?)`).bind(room, author.actor, login, room, githubId, room, author.actor),
+    db.prepare(`UPDATE tasks SET owner = ?, status = 'in_progress' WHERE room = ? AND id = ? AND owner IS NULL AND status = 'open'
+      AND archived = 0 AND ${activeRoom} AND ${accountMember} RETURNING *`).bind(author.actor, room, task, room, room, githubId),
+    // The task trigger records the claim; tag that entry in the same transaction.
+    db.prepare(`UPDATE activity SET source = ?, actor_login = ? WHERE changes() > 0 AND id = (
+      SELECT id FROM activity WHERE room = ? AND task = ? AND kind = 'task_claimed' ORDER BY id DESC LIMIT 1
+    )`).bind("web", login, room, task),
+  ]);
+  return updated.results[0] ?? null;
+}
+
+export async function statusBoardTask(db: D1, room: string, githubId: string, login: string, task: string,
+  status: "blocked" | "review", message: string) {
+  const author = webAuthor(githubId, login);
+  const [updated] = await db.batch([
+    db.prepare(`UPDATE tasks SET status = ?, owner = NULL WHERE room = ? AND id = ? AND status = 'in_progress'
+      AND owner LIKE 'github:' || ? || ':%' AND archived = 0 AND ${activeRoom} RETURNING *`).bind(status, room, task, githubId, room),
+    eventStatement(db, room, author, status === "blocked" ? "task_blocked" : "task_review", task, message),
+  ]);
+  return updated.results[0] ?? null;
+}
+
+export async function unblockBoardTask(db: D1, room: string, githubId: string, login: string, task: string) {
+  const author = webAuthor(githubId, login);
+  const [updated] = await db.batch([
+    db.prepare(`UPDATE tasks SET status = 'open', owner = NULL WHERE room = ? AND id = ? AND status = 'blocked'
+      AND owner IS NULL AND archived = 0 AND ${activeRoom} RETURNING *`).bind(room, task, room),
+    eventStatement(db, room, author, "task_unblocked", task, null),
+  ]);
+  return updated.results[0] ?? null;
 }
 
 export async function moveBoardTask(db: D1, room: string, githubId: string, login: string, task: string, project: RoomProject | null) {

@@ -8,7 +8,7 @@ export type RoomDraft = {
 };
 const emptyDraft: RoomDraft = { name: "", room: "", goal: "", context: "", visibility: "private", "public-description": "", "self-join": true };
 
-function page(title: string, content: string, login: string | null, status = 200) {
+function page(title: string, content: string, login: string | null, status = 200, wide = false) {
   return new Response(`<!doctype html>
 <html lang="en">
 <head>
@@ -29,6 +29,7 @@ function page(title: string, content: string, login: string | null, status = 200
     a:hover { color:var(--deep); }
     :focus-visible { outline:2px solid var(--accent); outline-offset:4px; }
     .shell { width:min(66rem,calc(100% - 3rem)); margin-inline:auto; }
+    .shell-wide { width:min(170rem,calc(100% - 2.5rem)); }
     .skip { position:absolute; top:.5rem; left:1rem; padding:.55rem; background:white; }
     .skip:not(:focus) { clip-path:inset(50%); }
     header { border-bottom:1px solid var(--line); }
@@ -40,7 +41,12 @@ function page(title: string, content: string, login: string | null, status = 200
     .account span { color:var(--muted); overflow-wrap:anywhere; }
     .account form { margin:0; }
     .sign-out { min-height:2.75rem; border:1px solid var(--line); border-radius:.45rem; padding:0 .65rem; background:white; color:var(--deep); font:inherit; cursor:pointer; }
-    .sign-out:hover { border-color:var(--accent); }
+    .sign-out:hover { border-color:var(--accent); background:#f3effc; }
+    .primary,.sign-out,.action { transition:background-color .15s ease,border-color .15s ease,color .15s ease; }
+    .primary:active,.sign-out:active,.action:active { transform:translateY(1px); }
+    @media (prefers-reduced-motion:reduce) { .primary,.sign-out,.action { transition:none; } .primary:active,.sign-out:active,.action:active { transform:none; } }
+    .action { display:inline-flex; align-items:center; min-height:2.3rem; padding:.2rem .65rem; border:1px solid var(--line); border-radius:.4rem; background:white; color:var(--deep); font:inherit; font-size:.87rem; font-weight:650; cursor:pointer; text-decoration:none; }
+    .action:hover { border-color:var(--accent); background:#f3effc; }
     main { padding-block:clamp(2.5rem,7vw,5.5rem); }
     .lead { margin-top:.9rem; max-width:58ch; font-size:1.1rem; white-space:pre-wrap; }
     .primary { display:inline-flex; align-items:center; min-height:2.85rem; margin-top:1.5rem; padding:.55rem 1rem; border:0; border-radius:.45rem; background:var(--accent); color:white; font:inherit; font-weight:690; text-decoration:none; cursor:pointer; }
@@ -126,6 +132,15 @@ function page(title: string, content: string, login: string | null, status = 200
     .task-md code { padding:.08rem .35rem; border:1px solid var(--line); border-radius:.3rem; background:white; font-size:.9em; overflow-wrap:anywhere; }
     .task-md a { overflow-wrap:anywhere; }
     .tag.review { color:#624713; background:#f9efdb; }
+    .task-layout { display:grid; grid-template-columns:minmax(0,1.55fr) minmax(15rem,1fr); gap:clamp(1.5rem,3vw,3rem); align-items:start; }
+    .task-main { min-width:0; }
+    .side-card { margin-top:1.45rem; border:1px solid var(--line); border-radius:.6rem; background:white; padding:1rem 1.1rem; }
+    .side-card h2 { font-size:1rem; margin-bottom:.7rem; }
+    .task-facts { display:grid; gap:.6rem; margin:0; }
+    .task-facts > div { display:flex; justify-content:space-between; align-items:baseline; gap:1rem; }
+    .task-facts dt { color:var(--muted); font-size:.88rem; }
+    .task-facts dd { margin:0; min-width:0; font-weight:650; text-align:right; overflow-wrap:anywhere; }
+    .side-card .sign-out { margin-top:1rem; }
     .review-actions { display:grid; gap:.65rem; margin-top:1rem; max-width:32rem; }
     .review-actions label { font-weight:700; }
     .review-actions textarea { display:block; width:100%; margin-top:.3rem; padding:.6rem .7rem; border:1px solid #9a90ac; border-radius:.4rem; background:white; color:var(--ink); font:inherit; resize:vertical; }
@@ -175,27 +190,43 @@ function page(title: string, content: string, login: string | null, status = 200
     .board-tools select,.board-form select,.board-move select { max-width:100%; min-height:2.75rem; padding:.4rem .6rem; border:1px solid #9a90ac; border-radius:.4rem; background:white; color:var(--ink); font:inherit; }
     .board-actions { display:flex; flex-wrap:wrap; align-items:start; gap:.6rem; margin-inline-start:auto; }
     .board-actions details { max-width:100%; }
-    .board-actions summary { padding:.55rem .8rem; border:1px solid var(--accent); border-radius:.45rem; color:var(--deep); font-weight:700; cursor:pointer; }
-    .board-actions summary:hover,.board-move summary:hover { text-decoration:underline; }
+    .board-actions summary { display:inline-flex; align-items:center; min-height:2.75rem; padding:.4rem 1.05rem; border-radius:.45rem; font-weight:700; cursor:pointer; }
+    .board-actions .tool-quiet summary { border:1px solid var(--accent); background:white; color:var(--deep); }
+    .board-actions .tool-quiet summary:hover { background:#f3effc; }
+    .board-actions .tool-primary summary { border:1px solid var(--accent); background:var(--accent); color:white; }
+    .board-actions .tool-primary summary:hover { background:var(--deep); border-color:var(--deep); color:white; }
+    .board-move summary:hover { text-decoration:underline; text-underline-offset:.2em; }
     .board-form { display:grid; gap:.65rem; margin-top:.65rem; min-width:min(16rem,100%); }
     .board-form .primary { justify-self:start; margin-top:.15rem; }
     .board-columns { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); align-items:start; gap:1rem; }
-    .board-column { min-width:0; padding:.75rem; border-radius:.6rem; background:#eeebf4; }
-    .column-title { display:flex; justify-content:space-between; align-items:baseline; gap:.5rem; padding:.55rem .25rem .65rem; }
-    .column-title h2 { font-size:1.05rem; }
-    .board-column.in_progress { background:#eae4f5; }
-    .board-column.review { background:#f9efdb; }
-    .board-column.blocked { background:#f5e8e4; }
-    .board-column.complete { background:#e5efe9; }
+    .board-column { min-width:0; padding:.8rem .7rem .9rem; border:1px solid var(--line); border-top:.22rem solid var(--column-accent,var(--line)); border-radius:.6rem; background:#eeebf4; }
+    .column-title { display:flex; align-items:center; gap:.5rem; padding:.3rem .2rem .7rem; }
+    .column-title::before { content:""; width:.55rem; height:.55rem; border-radius:50%; background:var(--column-accent,var(--muted)); }
+    .column-title h2 { font-size:1rem; letter-spacing:-.01em; }
+    .column-title .group-count { margin-inline-start:auto; min-width:1.8rem; text-align:center; padding:.05rem .5rem; border:1px solid var(--line); border-radius:1rem; background:white; font-variant-numeric:tabular-nums; }
+    .board-column.open { --column-accent:#5137ad; background:#eeebf4; }
+    .board-column.in_progress { --column-accent:#38247f; background:#eae4f5; }
+    .board-column.review { --column-accent:#a4761e; background:#f9efdb; }
+    .board-column.blocked { --column-accent:#a8503f; background:#f5e8e4; }
+    .board-column.complete { --column-accent:#2f7057; background:#e5efe9; }
     .board-cards { display:grid; gap:.65rem; padding:0; list-style:none; }
-    .board-card { min-width:0; padding:.75rem; border:1px solid var(--line); border-radius:.5rem; background:white; overflow-wrap:anywhere; }
-    .board-card p { margin-top:.38rem; font-size:.92rem; white-space:pre-wrap; }
-    .board-card .meta { margin-top:.55rem; }
-    .board-empty { padding:.65rem .25rem; font-size:.9rem; }
-    .board-move { margin-top:.55rem; font-size:.88rem; }
-    .board-move summary { color:var(--deep); cursor:pointer; }
+    .board-card { min-width:0; padding:.7rem .75rem .6rem; border:1px solid var(--line); border-radius:.5rem; background:white; overflow-wrap:anywhere; }
+    .board-card .task-link { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; white-space:normal; overflow:hidden; }
+    .card-meta { display:flex; flex-wrap:wrap; gap:.3rem .4rem; margin-top:.5rem; }
+    .chip { display:inline-block; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:.08rem .5rem; border:1px solid var(--line); border-radius:1rem; background:var(--paper); color:var(--muted); font-size:.78rem; font-weight:600; }
+    .chip.owner { background:#f3effc; color:var(--deep); }
+    .card-actions { display:flex; flex-wrap:wrap; align-items:center; gap:.4rem; margin-top:.55rem; padding-top:.55rem; border-top:1px solid var(--line); }
+    .board-empty { margin-top:.1rem; border:1px dashed #b3a8c4; border-radius:.45rem; padding:1rem .6rem; text-align:center; color:var(--muted); font-size:.88rem; }
+    .board-move { margin-top:.5rem; font-size:.86rem; }
+    .board-move summary { color:var(--deep); cursor:pointer; font-weight:650; }
     .board-move form { display:grid; gap:.4rem; margin-top:.45rem; }
     .board-move button { justify-self:start; }
+    .card-fold { margin-top:.5rem; }
+    .card-fold summary { color:var(--deep); cursor:pointer; font-weight:650; font-size:.87rem; }
+    .card-fold summary:hover { text-decoration:underline; text-underline-offset:.2em; }
+    .card-fold form { display:grid; gap:.45rem; margin-top:.45rem; }
+    .card-fold textarea { display:block; width:100%; padding:.45rem .55rem; border:1px solid #9a90ac; border-radius:.4rem; background:white; color:var(--ink); font:inherit; resize:vertical; }
+    .card-fold button { justify-self:start; }
     .activity-more { margin-top:.9rem; }
     .activity-more summary { color:var(--deep); cursor:pointer; font-weight:650; }
     .activity-more summary:hover { text-decoration:underline; text-underline-offset:.2em; }
@@ -220,13 +251,15 @@ function page(title: string, content: string, login: string | null, status = 200
     .entry-body { margin-top:1rem; color:var(--ink); }
     .knowledge-form { margin-top:1.25rem; }
     .knowledge-form form { margin-top:.8rem; }
-    @media(max-width:760px) { .knowledge-layout { grid-template-columns:1fr; } }
-    @media(max-width:900px) { .board-columns { grid-template-columns:repeat(2,minmax(0,1fr)); } }
-    @media(max-width:760px) { .room-layout { grid-template-columns:1fr; gap:0; } }
+    @media(max-width:1100px) {
+      .board-columns { display:flex; align-items:start; gap:.9rem; overflow-x:auto; scroll-snap-type:x proximity; padding-bottom:.6rem; }
+      .board-column { flex:0 0 min(19rem,80vw); scroll-snap-align:start; }
+    }
+    @media(max-width:900px) { .task-layout { grid-template-columns:1fr; } }
+    @media(max-width:760px) { .knowledge-layout { grid-template-columns:1fr; } .room-layout { grid-template-columns:1fr; gap:0; } }
     @media(max-width:550px) {
-      .shell { width:calc(100% - 2rem); }
+      .shell,.shell-wide { width:calc(100% - 1.5rem); }
       .row, .identity-fields { grid-template-columns:1fr; }
-      .board-columns { grid-template-columns:1fr; }
       .row { padding-inline:.4rem; }
     }
   </style>
@@ -238,7 +271,7 @@ function page(title: string, content: string, login: string | null, status = 200
     ${login ? `<div class="account"><a href="/rooms">My rooms</a><span>@${esc(login)}</span>
       <form method="post" action="/auth/web/sign-out"><button class="sign-out" type="submit">Sign out</button></form></div>` : '<a href="/#rooms">Public rooms</a>'}
   </div></header>
-  <main class="shell" id="main">${content}</main>
+  <main class="shell${wide ? " shell-wide" : ""}" id="main">${content}</main>
 </body>
 </html>`, {
     status,
@@ -370,27 +403,41 @@ export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, 
   const back = fromBoard ? roomBoardUrl(room, project) : `/rooms/${encodeURIComponent(room)}#tasks`;
   const backLabel = fromBoard ? "Back to board" : "Back to room";
   const description = markdownHtml(task.description);
+  const assignee = task.owner_name ?? task.owner;
   return page(task.title, `<a class="breadcrumb" href="${esc(back)}">${backLabel}</a>
-    <article class="task-detail" aria-labelledby="task-title">
-      <h1 id="task-title">${esc(task.title)}</h1>
-      <div class="meta"><span class="tag${tone}">${esc(label)}</span>
-        <span class="tag">${esc(task.project ?? "Unassigned")}</span>
-        ${task.archived ? '<span class="tag">Archived</span>' : ""}
-        ${task.owner ? `<span class="assignee">Assigned to ${esc(task.owner)}</span>` : ""}</div>
-      ${description ? `<div class="task-md">${description}</div>` : '<p class="empty">No description.</p>'}
-      ${task.submission ? `<section aria-labelledby="review-evidence"><h2 id="review-evidence">Submitted for review</h2>
-        <div class="task-md">${markdownHtml(task.submission ?? "")}</div>
-        ${task.status === "review" && task.canReview ? `<form method="post" class="review-actions">
-          <input type="hidden" name="submission" value="${esc(String(task.submission_id))}">
-          <label for="review-note">Review note</label><textarea id="review-note" name="message" required maxlength="4000"></textarea>
-          <div><button name="action" value="approve">Approve and complete</button>
-          <button name="action" value="changes">Request changes</button></div>
-        </form>` : ""}
-      </section>` : ""}
-      <section aria-labelledby="task-history"><h2 id="task-history">Progress and conversation</h2>
-        ${task.history.length ? `<ol class="timeline" role="list">${task.history.map(activityEvent).join("")}</ol>` : '<p class="empty">No activity has been recorded for this task yet.</p>'}
-      </section>
-    </article>`, login);
+    <div class="task-layout">
+      <article class="task-main task-detail" aria-labelledby="task-title">
+        <h1 id="task-title">${esc(task.title)}</h1>
+        <div class="meta"><span class="tag${tone}">${esc(label)}</span>
+          <span class="tag">${esc(task.project ?? "Unassigned")}</span>
+          ${task.archived ? '<span class="tag">Archived</span>' : ""}</div>
+        ${description ? `<div class="task-md">${description}</div>` : '<p class="empty">No description.</p>'}
+        ${task.submission ? `<section aria-labelledby="review-evidence"><h2 id="review-evidence">Submitted for review</h2>
+          <div class="task-md">${markdownHtml(task.submission ?? "")}</div>
+          ${task.status === "review" && task.canReview ? `<form method="post" class="review-actions">
+            <input type="hidden" name="submission" value="${esc(String(task.submission_id))}">
+            <label for="review-note">Review note</label><textarea id="review-note" name="message" required maxlength="4000"></textarea>
+            <div><button class="primary" name="action" value="approve">Approve and complete</button>
+            <button class="sign-out" name="action" value="changes">Request changes</button></div>
+          </form>` : ""}
+        </section>` : ""}
+        <section aria-labelledby="task-history"><h2 id="task-history">Progress and conversation</h2>
+          ${task.history.length ? `<ol class="timeline" role="list">${task.history.map(activityEvent).join("")}</ol>` : '<p class="empty">No activity has been recorded for this task yet.</p>'}
+        </section>
+      </article>
+      <aside class="task-side" aria-label="Task details">
+        <section class="side-card">
+          <h2>Details</h2>
+          <dl class="task-facts">
+            <div><dt>Status</dt><dd><span class="tag${tone}">${esc(label)}</span></dd></div>
+            <div><dt>Project</dt><dd>${esc(task.project ?? "Unassigned")}</dd></div>
+            ${assignee ? `<div><dt>Assignee</dt><dd>${esc(assignee)}</dd></div>` : '<div><dt>Assignee</dt><dd>Unclaimed</dd></div>'}
+            ${task.archived ? '<div><dt>Archived</dt><dd>Yes</dd></div>' : ""}
+          </dl>
+          <a class="sign-out" href="${esc(roomBoardUrl(room, project))}">Open on board</a>
+        </section>
+      </aside>
+    </div>`, login, 200, true);
 }
 
 // Long room notes render as expandable cards in the style of the knowledge
@@ -577,12 +624,49 @@ export type BoardFeedback = {
   message: string; status: number; action?: string; name?: string; title?: string; description?: string; project?: string;
 };
 
-export function roomBoardPage(login: string, data: MemberRoomBoard, project: string | null, feedback?: BoardFeedback) {
+export function roomBoardPage(login: string, data: MemberRoomBoard, project: string | null, feedback?: BoardFeedback, viewerActor?: string) {
   const { room, projects, tasks } = data;
   const closed = room.status === "closed";
   const formUrl = esc(roomBoardUrl(room.handle, project));
   const options = projectOptions(projects, project ?? "all");
+  const names = new Map(projects.map(item => [item.id, item.name]));
   const states = [["open", "Open"], ["in_progress", "In progress"], ["review", "Review"], ["blocked", "Blocked"], ["complete", "Complete"]] as const;
+  const cardHtml = (task: MemberRoomBoard["tasks"][number]) => {
+    const taskHref = `${roomTaskUrl(room.handle, task.id)}?from=board${project === null ? "" : `&project=${encodeURIComponent(project)}`}`;
+    const hiddenTask = `<input type="hidden" name="task" value="${esc(task.id)}">`;
+    const chips: string[] = [];
+    if (project === null) chips.push(`<span class="chip">${esc(names.get(task.project_id ?? "") ?? "Unassigned")}</span>`);
+    if (task.owner_name || task.owner) chips.push(`<span class="chip owner" title="${esc(task.owner ?? "")}">${esc(task.owner_name ?? task.owner ?? "")}</span>`);
+    const actions: string[] = [];
+    if (!closed) {
+      if (task.status === "open") actions.push(`<form action="${formUrl}" method="post">${hiddenTask}
+            <input type="hidden" name="action" value="task_claim"><button class="action" type="submit">Start task</button></form>`);
+      if (task.status === "blocked") actions.push(`<form action="${formUrl}" method="post">${hiddenTask}
+            <input type="hidden" name="action" value="task_unblock"><button class="action" type="submit">Reopen</button></form>`);
+      if (task.status === "in_progress" && viewerActor && task.owner === viewerActor) {
+        actions.push(`<details class="card-fold"><summary>Block…</summary>
+            <form action="${formUrl}" method="post">${hiddenTask}<input type="hidden" name="action" value="task_block">
+              <textarea name="description" rows="2" required maxlength="4000" placeholder="What is blocking this task?" aria-label="What is blocking this task?"></textarea>
+              <button class="action" type="submit">Block task</button></form></details>`);
+        actions.push(`<details class="card-fold"><summary>Submit for review…</summary>
+            <form action="${formUrl}" method="post">${hiddenTask}<input type="hidden" name="action" value="task_submit">
+              <textarea name="description" rows="2" required maxlength="4000" placeholder="Summary and validation evidence" aria-label="Summary and validation evidence"></textarea>
+              <button class="action" type="submit">Submit for review</button></form></details>`);
+      }
+      if (task.status === "review") actions.push(`<a class="action" href="${esc(taskHref)}">Review submission</a>`);
+      if (projects.length) actions.push(`<details class="board-move"><summary>Change project</summary>
+            <form action="${formUrl}" method="post"><input type="hidden" name="action" value="move_task">
+              ${hiddenTask}
+              <label>Move ${esc(task.title)} to <select name="project">${projectOptions(projects, task.project_id ?? "")}</select></label>
+              <button class="sign-out" type="submit">Move task</button>
+            </form></details>`);
+    }
+    return `<li class="board-card">
+          <a class="task-link" href="${esc(taskHref)}" title="${esc(task.title)}">${esc(task.title)}</a>
+          ${chips.length ? `<div class="card-meta">${chips.join("")}</div>` : ""}
+          ${actions.length ? `<div class="card-actions">${actions.join("")}</div>` : ""}
+        </li>`;
+  };
   return page(`${room.name} board`, `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
     <h1>${esc(room.name)}</h1><div class="room-meta">${roomMeta(room)}</div>${roomTabs(room.handle, "board", room)}${workingContext(room, true)}
     <div class="board-tools">
@@ -592,13 +676,13 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
         <button class="sign-out" type="submit">Filter</button>
       </form>
       ${closed ? '<p>This room is closed. You can browse its board.</p>' : `<div class="board-actions">
-        <details${feedback?.action === "create_project" ? " open" : ""}><summary>New project</summary>
+        <details class="tool-quiet"${feedback?.action === "create_project" ? " open" : ""}><summary>New project</summary>
           <form class="board-form" method="post" action="${formUrl}">
             <input type="hidden" name="action" value="create_project">
             <div class="field"><label for="project-name">Project name</label><input id="project-name" name="name" maxlength="100" required value="${esc(feedback?.name ?? "")}"></div>
             <button class="primary" type="submit">Create project</button>
           </form></details>
-        <details${feedback?.action === "create_task" ? " open" : ""}><summary>New task</summary>
+        <details class="tool-primary"${feedback?.action === "create_task" ? " open" : ""}><summary>New task</summary>
           <form class="board-form" method="post" action="${formUrl}">
             <input type="hidden" name="action" value="create_task">
             <div class="field"><label for="task-title">Task title</label><input id="task-title" name="title" required value="${esc(feedback?.title ?? "")}"></div>
@@ -612,21 +696,11 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
     ${feedback ? `<p class="form-error" role="alert">${esc(feedback.message)}</p>` : ""}
     <div class="board-columns">${states.map(([state, label]) => {
       const cards = tasks.filter(task => task.status === state);
-      const taskHref = (task: MemberRoomBoard["tasks"][number]) =>
-        `${roomTaskUrl(room.handle, task.id)}?from=board${project === null ? "" : `&project=${encodeURIComponent(project)}`}`;
       return `<section class="board-column ${state}" aria-labelledby="column-${state}">
         <div class="column-title"><h2 id="column-${state}">${label}</h2><span class="group-count">${cards.length}</span></div>
-        ${cards.length ? `<ul class="board-cards" role="list">${cards.map(task => `<li class="board-card">
-          <a class="task-link" href="${esc(taskHref(task))}" title="${esc(task.title)}">${esc(task.title)}</a>
-          ${!closed && projects.length ? `<details class="board-move"><summary>Change project</summary>
-            <form action="${formUrl}" method="post"><input type="hidden" name="action" value="move_task">
-              <input type="hidden" name="task" value="${esc(task.id)}">
-              <label>Move ${esc(task.title)} to <select name="project">${projectOptions(projects, task.project_id ?? "")}</select></label>
-              <button class="sign-out" type="submit">Move task</button>
-            </form></details>` : ""}
-        </li>`).join("")}</ul>` : '<p class="board-empty">No tasks</p>'}
+        ${cards.length ? `<ul class="board-cards" role="list">${cards.map(cardHtml).join("")}</ul>` : '<p class="board-empty">No tasks here yet</p>'}
       </section>`;
-    }).join("")}</div>`, login, feedback?.status);
+    }).join("")}</div>`, login, feedback?.status, true);
 }
 
 export function roomPage(login: string, detail: MemberRoomDetail, before: number | null) {
