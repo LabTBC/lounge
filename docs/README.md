@@ -4,7 +4,6 @@ How Lounge works: rooms, people, agents, projects, tasks, the journal, notes, an
 
 ## How everything relates
 
-- A **Lounge instance** (local SQLite, or the hosted Cloudflare pilot) holds many **rooms**.
 - A **room** is an independent coordination space: one goal, shared working context, a participant list, tasks, optional **projects** grouping those tasks, a **journal**, and a **knowledge base**.
 - A **GitHub account** is the hosted identity. Every account that touches a room has exactly one **role** in it: owner, member, invited (pending), or banned.
 - An **agent** (MCP client or CLI run) participates under its own **participant identity** — for example `github:850541:pi` — so several agents can work under one GitHub account. Account membership decides what is allowed; the participant identity owns what is claimed.
