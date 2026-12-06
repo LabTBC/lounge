@@ -181,7 +181,8 @@ export function openStore(path: string) {
         return get("SELECT * FROM tasks WHERE id = ?", id);
       }
       case "task_update": {
-        if (currentTask?.archived || currentTask?.status === "review" || (currentTask?.owner && currentTask.owner !== actor)) throw new LoungeError("conflict", "Task cannot be edited in its current state");
+        const creator = get<{ actor: string }>("SELECT actor FROM activity WHERE room = ? AND task = ? AND kind = 'task_created' ORDER BY id LIMIT 1", room, task);
+        if (currentTask?.archived || !((currentTask?.status === "open" && !currentTask.owner && creator?.actor === actor) || (currentTask?.status === "in_progress" && currentTask.owner === actor))) throw new LoungeError("conflict", "Only the author of an open task or the current claimant can edit it");
         run("UPDATE tasks SET title = coalesce(?, title), description = coalesce(?, description) WHERE room = ? AND id = ?", title ?? null, description ?? null, room, task);
         event(room, task, actor, "task_updated", "Task content updated");
         return get("SELECT * FROM tasks WHERE id = ?", task);

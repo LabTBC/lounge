@@ -803,8 +803,10 @@ export async function execute(
     case "task_update": {
       const [updated] = await db.batch([
         sql(`UPDATE tasks SET title = coalesce(?, title), description = coalesce(?, description)
-          WHERE room = ? AND id = ? AND archived = 0 AND status <> 'review' AND (owner IS NULL OR owner = ? OR ? = 1)
-          AND ${active} AND ${member} RETURNING *`, title ?? null, description ?? null, room, task, actor, can("content") ? 1 : 0, room, room, actor),
+          WHERE room = ? AND id = ? AND archived = 0 AND status IN ('open', 'in_progress') AND
+          (? = 1 OR (status = 'in_progress' AND owner = ?) OR (status = 'open' AND owner IS NULL AND
+            EXISTS (SELECT 1 FROM activity a WHERE a.room = tasks.room AND a.task = tasks.id AND a.kind = 'task_created' AND a.actor = ?)))
+          AND ${active} AND ${member} RETURNING *`, title ?? null, description ?? null, room, task, can("content") ? 1 : 0, actor, actor, room, room, actor),
         eventSql("task_updated", task, "Task content updated"),
       ]);
       return updated.results[0] ?? rejected("Task cannot be edited in its current state or by this participant");
