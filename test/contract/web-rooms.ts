@@ -318,6 +318,10 @@ export async function verifyWebRooms(origin: string) {
   assert.match(storyHtml, /<a href="https:\/\/example.com\/guide" target="_blank" rel="noopener noreferrer">the docs<\/a> or <code>bun test<\/code><\/li><\/ul>/);
   assert.match(storyHtml, /&#60;script&#62;alert\(1\)&#60;\/script&#62;/);
   assert.doesNotMatch(storyHtml, /<script>/);
+  const note = await call(storyHref, { method: "POST", headers: { Origin: origin, Cookie: cookie }, body: new URLSearchParams({ action: "note", message: "Browser handoff note" }) });
+  assert.equal(note.status, 303);
+  assert.match(await (await callWith(storyHref, cookie)).text(), /Browser handoff note/);
+  assert.match(await (await callWith("/rooms/web-owned", cookie)).text(), /Browser handoff note/);
 
   const prepareId = /Prepare release<\/a>[\s\S]*?name="task" value="([^"]+)"/.exec(allBoard)?.[1];
   assert.ok(prepareId);
@@ -332,8 +336,9 @@ export async function verifyWebRooms(origin: string) {
   assert.equal((await boardPost({ action: "task_block", task: prepareId, description: "Waiting on credentials" })).status, 303);
   const blockedBoard = await loadBoard(release.location);
   assert.match(blockedBoard, /id="column-blocked"[\s\S]*Prepare release/);
-  assert.match(blockedBoard, /Reopen/);
-  assert.equal((await boardPost({ action: "task_unblock", task: prepareId })).status, 303);
+  assert.match(blockedBoard, /Unblock/);
+  assert.equal((await boardPost({ action: "task_unblock", task: prepareId })).status, 400);
+  assert.equal((await boardPost({ action: "task_unblock", task: prepareId, description: "Credentials received" })).status, 303);
   assert.match(await loadBoard(release.location), /id="column-open"[\s\S]*Prepare release/);
   assert.equal((await boardPost({ action: "task_claim", task: prepareId })).status, 303);
   assert.equal((await boardPost({ action: "task_submit", task: prepareId, description: "Validated in staging; checklist green" })).status, 303);

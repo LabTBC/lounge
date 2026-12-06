@@ -436,6 +436,9 @@ export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, 
         </section>` : ""}
         <section aria-labelledby="task-history"><h2 id="task-history">Progress and conversation</h2>
           ${task.history.length ? `<ol class="timeline" role="list">${task.history.map(activityEvent).join("")}</ol>` : '<p class="empty">No activity has been recorded for this task yet.</p>'}
+          ${!task.archived ? `<form method="post"><input type="hidden" name="action" value="note">
+            <label for="task-note">Add a note</label><textarea id="task-note" name="message" maxlength="4000" required></textarea>
+            <button class="primary" type="submit">Post note</button></form>` : ""}
         </section>
       </article>
       <aside class="task-side" aria-label="Task details">
@@ -655,8 +658,8 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
     if (!closed) {
       if (task.status === "open") actions.push(`<form action="${formUrl}" method="post">${hiddenTask}
             <input type="hidden" name="action" value="task_claim"><button class="action" type="submit">Start task</button></form>`);
-      if (task.status === "blocked") actions.push(`<form action="${formUrl}" method="post">${hiddenTask}
-            <input type="hidden" name="action" value="task_unblock"><button class="action" type="submit">Reopen</button></form>`);
+      if (task.status === "blocked") actions.push(`<details class="card-fold"><summary>Unblock…</summary><form action="${formUrl}" method="post">${hiddenTask}
+            <input type="hidden" name="action" value="task_unblock"><label>Resolution <textarea name="description" required maxlength="4000"></textarea></label><button class="action" type="submit">Unblock task</button></form></details>`);
       if (task.status === "in_progress" && viewerActor && task.owner === viewerActor) {
         actions.push(`<details class="card-fold"><summary>Block…</summary>
             <form action="${formUrl}" method="post">${hiddenTask}<input type="hidden" name="action" value="task_block">

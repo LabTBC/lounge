@@ -193,6 +193,14 @@ export async function reviewRoomTask(db: D1, githubId: string, login: string, ro
   return updated.results[0] ?? null;
 }
 
+export async function noteRoomTask(db: D1, githubId: string, login: string, room: string, task: string, message: string) {
+  const author = webAuthor(githubId, login);
+  return await db.prepare(`INSERT INTO activity (room, task, actor, kind, message, source, actor_login)
+    SELECT ?, ?, ?, 'task_note', ?, 'web', ? WHERE ${activeRoom} AND ${accountMember}
+    AND EXISTS (SELECT 1 FROM tasks WHERE room = ? AND id = ? AND archived = 0) RETURNING *`)
+    .bind(room, task, author.actor, message, login, room, room, githubId, room, task).first();
+}
+
 export async function memberRoomBoard(db: D1, githubId: string, roomId: string, project: string | null) {
   const moderator = contentModerator(await memberAccess(db, githubId, roomId)) ? 1 : 0;
   const [room, projects, tasks] = await db.batch([
@@ -285,12 +293,12 @@ export async function statusBoardTask(db: D1, room: string, githubId: string, lo
   return updated.results[0] ?? null;
 }
 
-export async function unblockBoardTask(db: D1, room: string, githubId: string, login: string, task: string) {
+export async function unblockBoardTask(db: D1, room: string, githubId: string, login: string, task: string, message: string) {
   const author = webAuthor(githubId, login);
   const [updated] = await db.batch([
     db.prepare(`UPDATE tasks SET status = 'open', owner = NULL WHERE room = ? AND id = ? AND status = 'blocked'
-      AND owner IS NULL AND archived = 0 AND ${activeRoom} RETURNING *`).bind(room, task, room),
-    eventStatement(db, room, author, "task_unblocked", task, null),
+      AND owner IS NULL AND archived = 0 AND ${activeRoom} AND ${accountMember} RETURNING *`).bind(room, task, room, room, githubId),
+    eventStatement(db, room, author, "task_unblocked", task, message),
   ]);
   return updated.results[0] ?? null;
 }
@@ -546,7 +554,13 @@ export async function execute(
     case "room_journal":
       return all("SELECT * FROM activity WHERE room = ? ORDER BY id", room);
     case "task_list":
-      return all(`SELECT * FROM tasks WHERE room = ? AND (? = 1 OR archived = 0) ORDER BY rowid`, room, can("content") ? 1 : 0);
+      if (a.archived === true && !can("content")) throw forbidden("The content permission is required to list archived tasks");
+      return all(`SELECT * FROM tasks WHERE room = ? AND (? = 1 OR archived = 0)
+        AND (? IS NULL OR status = ?) AND (? IS NULL OR owner = ?) AND (? IS NULL OR project_id = ?)
+        AND (? IS NULL OR instr(lower(title || ' ' || description), lower(?)) > 0)
+        ORDER BY rowid LIMIT ? OFFSET ?`, room, (a.archived === true || (a.archived === undefined && can("content"))) ? 1 : 0, a.status ?? null, a.status ?? null,
+        a.owner ?? null, a.owner ?? null, a.project ?? null, a.project ?? null, a.query ?? null, a.query ?? null,
+        Number(a.limit ?? 100), Number(a.offset ?? 0));
     case "task_show": {
       if (currentTask?.archived && !can("content")) throw missing(`Task ${task} was not found in ${room}`);
       return { ...currentTask, room_context: { goal: currentRoom.goal, context: currentRoom.context },
@@ -786,6 +800,17 @@ export async function execute(
   if (!(await memberRow())) throw membershipRequired();
 
   switch (method) {
+    case "task_update": {
+      const [updated] = await db.batch([
+        sql(`UPDATE tasks SET title = coalesce(?, title), description = coalesce(?, description)
+          WHERE room = ? AND id = ? AND archived = 0 AND status IN ('open', 'in_progress') AND
+          (? = 1 OR (status = 'in_progress' AND owner = ?) OR (status = 'open' AND owner IS NULL AND
+            EXISTS (SELECT 1 FROM activity a WHERE a.room = tasks.room AND a.task = tasks.id AND a.kind = 'task_created' AND a.actor = ?)))
+          AND ${active} AND ${member} RETURNING *`, title ?? null, description ?? null, room, task, can("content") ? 1 : 0, actor, actor, room, room, actor),
+        eventSql("task_updated", task, "Task content updated"),
+      ]);
+      return updated.results[0] ?? rejected("Task cannot be edited in its current state or by this participant");
+    }
     case "task_review": {
       const submission = Number(a.submission);
       if (!Number.isSafeInteger(submission) || submission < 1) throw new LoungeError("invalid_request", "Supply a submission activity ID");

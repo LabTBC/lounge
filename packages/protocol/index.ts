@@ -53,7 +53,8 @@ export const operations = {
   room_member_remove: operation("Remove a member from the room, optionally banning them",
     { room, github: text("GitHub username of the member"), ban: flag("Prevent rejoining until unbanned") }, ["ban"]),
   room_unban: operation("Allow a banned account to be invited again", { room, github: text("GitHub username of the banned account") }),
-  task_list: operation("List room tasks and current owners", { room }),
+  task_list: operation("List tasks; optional filters and bounded pagination use limit and offset", { room, query: text("Search title or description"), status: status(["open", "in_progress", "review", "blocked", "complete"]), project, owner: text("Participant ID"), archived: flag("Include archived tasks where permitted"), limit: text("Maximum results, 1–100"), offset: text("Number of results to skip, 0–10000") }, ["query", "status", "project", "owner", "archived", "limit", "offset"]),
+  task_update: operation("Edit an unarchived task's title or description without changing its state", { room, task, actor, title, description }, ["title", "description"]),
   task_show: operation("Read a task, its history, and the shared room goal and context", { room, task }),
   task_create: operation("Create a task", { room, actor, title, description }, ["description"]),
   task_claim: operation("Claim an available task and get the shared room goal and context", { room, task, actor }),
@@ -113,6 +114,8 @@ export function validate(method: string, input: unknown) {
   if (method === "knowledge_search" && ((args.query?.length ?? 0) > 200 || knowledgeTerms(args.query ?? "").length > 12)) {
     throw new LoungeError("invalid_request", "Use a query of at most 200 characters and 12 terms");
   }
+  if (method === "task_list" && ((args.query?.length ?? 0) > 200 || (args.limit !== undefined && (!/^\d+$/.test(args.limit) || Number(args.limit) < 1 || Number(args.limit) > 100)) || (args.offset !== undefined && (!/^\d+$/.test(args.offset) || Number(args.offset) > 10000)))) throw new LoungeError("invalid_request", "Use a query of at most 200 characters, limit 1–100, and offset 0–10000");
+  if (method === "task_update" && args.title === undefined && args.description === undefined) throw new LoungeError("invalid_request", "Supply a title or description");
   if (method === "knowledge_save" && (args.title.length > 160 || (args.keywords?.length ?? 0) > 500 || args.body.length > 32000)) {
     throw new LoungeError("invalid_request", "Use at most 160 characters for the title, 500 for keywords, and 32,000 for content");
   }
