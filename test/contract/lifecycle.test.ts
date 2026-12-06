@@ -99,8 +99,9 @@ test("MCP subprocess joins and writes to the same instance as the CLI", async ()
         expect(response.id).toBe(id);
         return response.result;
       };
-      expect(await rpc("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } }))
-        .toMatchObject({ protocolVersion: "2025-11-25", capabilities: { tools: {} } });
+      const handshake = await rpc("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } });
+      expect(handshake).toMatchObject({ protocolVersion: "2025-11-25", capabilities: { tools: {} } });
+      expect(handshake.instructions).toContain("Choose a participant ID");
       send({ method: "notifications/initialized" });
       const { tools } = await rpc("tools/list");
       expect(tools.find(x => x.name === "room_join").inputSchema.required).toEqual(["room"]);

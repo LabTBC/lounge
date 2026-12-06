@@ -1,5 +1,5 @@
 import { createInterface } from "node:readline";
-import { LoungeError, operations } from "../../../packages/protocol";
+import { LoungeError, operations, serverInstructions } from "../../../packages/protocol";
 import { call } from "./transport";
 
 const versions = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -34,6 +34,7 @@ export async function runMcp(actor?: string) {
         send({ id, result: {
           protocolVersion: versions.includes(params?.protocolVersion) ? params.protocolVersion : versions[0],
           capabilities: { tools: {} },
+          instructions: serverInstructions("local"),
           serverInfo: { name: "lounge", version: "0.1.0" },
         } });
         break;
