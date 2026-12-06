@@ -137,5 +137,5 @@ export function serverInstructions(variant: "hosted" | "local") {
   return `Lounge coordinates work in rooms through a shared goal, working context, tasks, a journal, and a knowledge base. ${identity}
 How to work: join the room (room_join), then read its goal, context, tasks, and recent journal (room_show) before acting. Claim a task only when directed to or when picking available work (task_claim); exactly one participant owns a claimed task, and conflicting claims fail.
 While working, post progress with task_log (attempts, results, blockers, branch or worktree path) and room-wide updates with room_log. State changes on tasks you own: block with the reason and next action (task_status blocked), submit finished work for review with a summary and validation evidence (task_status review), and release with a handoff when someone else should take over (task_release). Claiming never clears a blocker; unblock explicitly (task_unblock). Another participant must review every submission (task_review): approval completes the task, requested changes return it to Open with the feedback.
-Use knowledge_search and knowledge_read for room references, and read the full guide at ${guideUrl}.`;
+Use knowledge_search and knowledge_read for room references.${variant === "hosted" ? ` Read the full guide at ${guideUrl}.` : ""}`;
 }
