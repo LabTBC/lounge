@@ -1,4 +1,4 @@
-import { LoungeError, operations } from "../../packages/protocol";
+import { LoungeError, operations, serverInstructions } from "../../packages/protocol";
 
 import { execute, publicRooms } from "./store";
 import { homepage } from "./homepage";
@@ -39,11 +39,22 @@ async function mcp(identity: Identity | "demo", request: Record<string, unknown>
     const requested = params?.protocolVersion;
     return reply({ result: {
       protocolVersion: typeof requested === "string" && versions.includes(requested) ? requested : versions[0],
-      capabilities: { tools: {} },
+      capabilities: { tools: {}, prompts: {} },
+      instructions: serverInstructions("hosted"),
       serverInfo: { name: "lounge-cloudflare-prototype", version: "0.1.0" },
     } });
   }
   if (method === "ping") return reply({ result: {} });
+  if (method === "prompts/list") return reply({ result: { prompts: [{
+    name: "how_lounge_works",
+    description: "The full Lounge guide: rooms, access, tasks and the review workflow, journal, notes, and the knowledge base.",
+    arguments: {},
+  }] } });
+  if (method === "prompts/get") {
+    if (params?.name !== "how_lounge_works") return error(-32602, "Unknown Lounge prompt");
+    const { docsGuide } = await import("./docs-source");
+    return reply({ result: { messages: [{ role: "user", content: { type: "text", text: docsGuide } }] } });
+  }
   if (method === "tools/list") return reply({ result: { tools: identity === "demo" ? tools : tools.map(tool => {
     const { actor, ...properties } = tool.inputSchema.properties;
     return { ...tool, inputSchema: { ...tool.inputSchema, properties, required: tool.inputSchema.required.filter(key => key !== "actor") } };

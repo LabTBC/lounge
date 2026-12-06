@@ -95,6 +95,17 @@ export async function verifyBrowserOAuth(origin: string) {
   const { result } = await tools.json();
   assert.ok(result.tools.some((tool: { name: string }) => tool.name === "room_list"));
   assert.ok(result.tools.some((tool: { name: string }) => tool.name === "room_invitations"));
+  const handshake = await (await rpc(access_token, "initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } })).json();
+  assert.match(handshake.result.instructions, /Another participant must review every submission/);
+  assert.deepEqual(handshake.result.capabilities, { tools: {}, prompts: {} });
+  const prompts = await (await rpc(access_token, "prompts/list")).json();
+  assert.deepEqual(prompts.result.prompts.map((prompt: { name: string }) => prompt.name), ["how_lounge_works"]);
+  const guide = await (await rpc(access_token, "prompts/get", { name: "how_lounge_works" })).json();
+  const guideText = guide.result.messages[0].content.text;
+  assert.match(guideText, /# Lounge guide/);
+  assert.match(guideText, /How everything relates/);
+  assert.match(guideText, /knowledge_delete/);
+  assert.equal((await (await rpc(access_token, "prompts/get", { name: "nope" })).json()).error.code, -32602);
   const invitations = await (await rpc(access_token, "tools/call", { name: "room_invitations", arguments: {} })).json();
   assert.deepEqual(JSON.parse(invitations.result.content[0].text),
     [{ id: "web-invited", name: "Invited room", visibility: "private" }]);
