@@ -33,7 +33,12 @@ export async function verifyRoomRoles(origin: string, credentials: RolesCredenti
 
   await succeeds("member", "room_join", { room, actor: "github:603:api" });
   const memberTask = await succeeds("member", "task_create", { room, title: "Member task" });
+  await fails("member", "task_update", { room, task: ownerTask.id, description: "Not permitted" }, "conflict", 409);
+  await succeeds("owner", "task_update", { room, task: ownerTask.id, description: "Author update" });
+  await succeeds("content", "room_join", { room });
+  await succeeds("content", "task_update", { room, task: ownerTask.id, description: "Moderator update" });
   await succeeds("member", "task_claim", { room, task: memberTask.id });
+  await succeeds("member", "task_update", { room, task: memberTask.id, description: "Claimant update" });
 
   const kb = { room, title: "Architecture decisions", body: "Keep the public directory separate" };
   const reference = await succeeds("owner", "knowledge_save", kb);

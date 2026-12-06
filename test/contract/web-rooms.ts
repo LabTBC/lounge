@@ -318,6 +318,10 @@ export async function verifyWebRooms(origin: string) {
   assert.match(storyHtml, /<a href="https:\/\/example.com\/guide" target="_blank" rel="noopener noreferrer">the docs<\/a> or <code>bun test<\/code><\/li><\/ul>/);
   assert.match(storyHtml, /&#60;script&#62;alert\(1\)&#60;\/script&#62;/);
   assert.doesNotMatch(storyHtml, /<script>/);
+  const note = await call(storyHref, { method: "POST", headers: { Origin: origin, Cookie: cookie }, body: new URLSearchParams({ action: "note", message: "Browser handoff note" }) });
+  assert.equal(note.status, 303);
+  assert.match(await (await callWith(storyHref, cookie)).text(), /Browser handoff note/);
+  assert.match(await (await callWith("/rooms/web-owned", cookie)).text(), /Browser handoff note/);
 
   const prepareId = /Prepare release<\/a>[\s\S]*?name="task" value="([^"]+)"/.exec(allBoard)?.[1];
   assert.ok(prepareId);
