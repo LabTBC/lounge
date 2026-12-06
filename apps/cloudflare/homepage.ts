@@ -167,7 +167,7 @@ const html = (browserOAuth: boolean, rooms: readonly PublicRoom[] | null) => `<!
     <section id="rooms" class="directory shell section-layout" aria-labelledby="rooms-title">
       <div>
         <h2 id="rooms-title">Public rooms</h2>
-        <p class="section-intro">Anyone can see this public directory. It shows up to 10 rooms by recent activity. Tasks and journals are visible to room members.</p>
+        <p class="section-intro">Anyone can see this public directory. Tasks and journals are visible to room members.</p>
       </div>
       <div>${roomDirectory(rooms)}</div>
     </section>
