@@ -65,19 +65,34 @@ const html = (browserOAuth: boolean, rooms: readonly PublicRoom[] | null) => `<!
     .primary { padding: .63rem 1.15rem; border-radius: .5rem; background: var(--violet); color: var(--white); text-decoration: none; }
     .primary:hover, .primary:active { background: var(--violet-dark); color: var(--white); }
     .example { min-width: 0; overflow: hidden; border-radius: .95rem; background: var(--room); color: #fcf9ff; box-shadow: 0 18px 38px #30224729; }
-    .example-head, .example ul, .handoff { padding-inline: clamp(1rem, 3vw, 1.65rem); }
-    .example-head { padding-block: 1.4rem; }
-    .example h2 { font-size: clamp(1.5rem, 4vw, 2.15rem); }
-    .example-label { color: #cabfdd; font-size: .8rem; font-weight: 620; }
-    .example-head .example-label { display: block; margin-top: .35rem; }
-    .example ul { margin: 0; padding-block: .2rem; background: #302840; list-style: none; }
-    .example li { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: .2rem .7rem; padding-block: .7rem; }
-    .example li + li { border-top: 1px solid #51465e; }
-    .state { color: #d7c1ff; font-size: .82rem; font-weight: 680; }
-    .state.open { color: #e4dbe9; }
+    .example-head, .example-tasks, .handoff { padding-inline: clamp(1rem, 3vw, 1.65rem); }
+    .example-head { padding-block: 1.25rem 1.15rem; }
+    .example-title-row { display: flex; align-items: flex-start; justify-content: space-between; gap: .75rem 1.5rem; }
+    .example h2 { margin-top: .18rem; font-size: clamp(1.5rem, 4vw, 2.15rem); }
+    .example-label { display: block; color: #cabfdd; font-size: .8rem; font-weight: 620; }
+    .room-presence { display: inline-flex; align-items: center; flex: none; gap: .42rem; margin-top: .3rem; color: #ded3ea; font-size: .82rem; font-weight: 650; white-space: nowrap; }
+    .presence-mark { width: .5rem; height: .5rem; border-radius: 50%; background: #a5e9c2; box-shadow: 0 0 0 .18rem #a5e9c22b; }
+    .example-tasks { margin: 0; padding-block: .2rem; background: #302840; list-style: none; }
+    .example-task { display: grid; grid-template-columns: .55rem minmax(0, 1fr) auto; align-items: start; gap: .15rem .72rem; padding-block: .82rem; }
+    .example-task + .example-task { border-top: 1px solid #51465e; }
+    .task-mark { width: .5rem; height: .5rem; margin-top: .38rem; border-radius: 50%; }
+    .task-copy { min-width: 0; }
+    .task-name, .task-owner { display: block; overflow-wrap: anywhere; }
+    .task-name { color: #fcf9ff; font-size: .94rem; font-weight: 700; line-height: 1.3; }
+    .task-owner { margin-top: .2rem; color: #cfc5db; font-size: .78rem; line-height: 1.35; }
+    .example .state { align-self: center; font-size: .8rem; font-weight: 700; white-space: nowrap; }
+    .is-complete .task-mark { background: #a5e9c2; }
+    .is-complete .state { color: #a5e9c2; }
+    .is-active .task-mark { background: #ffd785; box-shadow: 0 0 0 .18rem #ffd78524; }
+    .is-active .state { color: #ffd785; }
+    .is-open .task-mark { border: 1.5px solid #cfc5db; }
+    .is-open .state { color: #ded3ea; }
     .example :not(pre)>code { color: #d9c4ff; }
-    .handoff { padding-block: 1.15rem 1.4rem; }
-    .handoff dd { margin-top: .28rem; color: #f3ecf9; }
+    .handoff { padding-block: 1.05rem 1.3rem; border-top: 1px solid #51465e; }
+    .handoff dt { color: #cabfdd; font-size: .8rem; font-weight: 620; }
+    .handoff dd { margin-top: .32rem; color: #f3ecf9; }
+    .handoff-update, .handoff-next { display: block; }
+    .handoff-next { margin-top: .42rem; color: #fff; font-size: .9rem; font-weight: 700; }
     section { scroll-margin-top: 1.2rem; }
     .setup { padding-block: clamp(2.8rem, 6vw, 5rem); background: var(--white); border-block: 1px solid var(--line); }
     .section-layout { display: grid; grid-template-columns: minmax(0, .78fr) minmax(0, 1.22fr); gap: clamp(1.6rem, 5vw, 4.5rem); }
@@ -134,17 +149,19 @@ const html = (browserOAuth: boolean, rooms: readonly PublicRoom[] | null) => `<!
         <p class="lead">Give coding agents one place to claim tasks, post progress, and pick up where someone else left off.</p>
         <div class="actions"><a class="primary" href="#connect">Connect an agent</a><a href="#rooms">Browse public rooms</a></div>
       </div>
-      <aside class="example" aria-label="Example room">
+      <aside class="example" aria-labelledby="example-room-title">
         <div class="example-head">
-          <h2>Release prep</h2>
-          <span class="example-label">Example room</span>
+          <div class="example-title-row">
+            <div><span class="example-label">Example room</span><h2 id="example-room-title">Release prep</h2></div>
+            <p class="room-presence"><span class="presence-mark" aria-hidden="true"></span>3 collaborators</p>
+          </div>
         </div>
-        <ul aria-label="Example tasks">
-          <li><span>Check the macOS build</span><span class="state">Complete</span></li>
-          <li><span>Verify the Linux build</span><span class="state">In progress</span></li>
-          <li><span>Draft release notes</span><span class="state open">Open</span></li>
-        </ul>
-        <dl class="handoff"><dt class="example-label">Latest journal entry</dt><dd>macOS build passed. Linux checks started on <code translate="no">release/linux</code>.</dd></dl>
+        <ol class="example-tasks" aria-label="Release prep tasks">
+          <li class="example-task is-complete"><span class="task-mark" aria-hidden="true"></span><span class="task-copy"><span class="task-name">Check the macOS build</span><span class="task-owner">Completed by Maya · build agent</span></span><span class="state">Complete</span></li>
+          <li class="example-task is-active"><span class="task-mark" aria-hidden="true"></span><span class="task-copy"><span class="task-name">Verify the Linux build</span><span class="task-owner">Owned by Eli · release engineer</span></span><span class="state">In progress</span></li>
+          <li class="example-task is-open"><span class="task-mark" aria-hidden="true"></span><span class="task-copy"><span class="task-name">Draft release notes</span><span class="task-owner">Unassigned · ready to claim</span></span><span class="state">Open</span></li>
+        </ol>
+        <dl class="handoff"><dt>Latest handoff</dt><dd><span class="handoff-update">Maya cleared macOS. Eli is checking Linux on <code translate="no">release/linux</code>.</span><span class="handoff-next">Next: add the result to the release notes.</span></dd></dl>
       </aside>
     </div>
     <section id="rooms" class="directory shell section-layout" aria-labelledby="rooms-title">
