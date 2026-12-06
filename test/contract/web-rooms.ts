@@ -332,8 +332,9 @@ export async function verifyWebRooms(origin: string) {
   assert.equal((await boardPost({ action: "task_block", task: prepareId, description: "Waiting on credentials" })).status, 303);
   const blockedBoard = await loadBoard(release.location);
   assert.match(blockedBoard, /id="column-blocked"[\s\S]*Prepare release/);
-  assert.match(blockedBoard, /Reopen/);
-  assert.equal((await boardPost({ action: "task_unblock", task: prepareId })).status, 303);
+  assert.match(blockedBoard, /Unblock/);
+  assert.equal((await boardPost({ action: "task_unblock", task: prepareId })).status, 400);
+  assert.equal((await boardPost({ action: "task_unblock", task: prepareId, description: "Credentials received" })).status, 303);
   assert.match(await loadBoard(release.location), /id="column-open"[\s\S]*Prepare release/);
   assert.equal((await boardPost({ action: "task_claim", task: prepareId })).status, 303);
   assert.equal((await boardPost({ action: "task_submit", task: prepareId, description: "Validated in staging; checklist green" })).status, 303);

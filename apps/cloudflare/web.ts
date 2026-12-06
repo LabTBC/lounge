@@ -3,7 +3,7 @@ import { hash } from "./auth";
 import { githubAuthorizeUrl, githubCallbackPath, githubIdentity } from "./github-browser";
 import type { OAuthEnv } from "./mcp-oauth";
 import { createInvitationDiagnostics, writeInvitationLog, type InvitationLogWriter } from "./observability";
-import { createBoardTask, createRoomProject, claimBoardTask, execute, findRoomHandle, joinableRoom, memberRooms, memberRoomBoard, memberRoomDetail, memberRoomKnowledge, memberRoomTask, moveBoardTask, ownerRoomSettings, pendingRoomInvitations, reviewRoomTask, roomMembershipRoster, statusBoardTask, unblockBoardTask, type D1 } from "./store";
+import { createBoardTask, createRoomProject, claimBoardTask, execute, findRoomHandle, joinableRoom, memberRooms, memberRoomBoard, memberRoomDetail, memberRoomKnowledge, memberRoomTask, moveBoardTask, noteRoomTask, ownerRoomSettings, pendingRoomInvitations, reviewRoomTask, roomMembershipRoster, statusBoardTask, unblockBoardTask, type D1 } from "./store";
 import { createRoomPage, createRoomPath, docsPage, roomJoinPage, roomMembersPage, roomBoardPage, roomBoardUrl, roomKnowledgePage, roomKnowledgeUrl, roomPage, roomSettingsPage, roomTaskPage, roomsPage, webMessage, type RoomDraft } from "./web-pages";
 
 // Loaded lazily so unit tests that import the web graph never parse markdown;
@@ -90,13 +90,14 @@ async function handleBoard(request: Request, url: URL, db: D1, room: string, git
   if (action === "task_claim" || action === "task_block" || action === "task_submit" || action === "task_unblock") {
     const task = formText(form, "task");
     if (!task) return fail("Choose a task to update.", 400);
-    if ((action === "task_block" || action === "task_submit") && !draft.description) {
+    if ((action === "task_block" || action === "task_submit" || action === "task_unblock") && !draft.description) {
       return fail(action === "task_block"
         ? "Describe what is blocking the task so the room can help."
+        : action === "task_unblock" ? "Explain how the blocker was resolved."
         : "Summarize the work and the validation evidence for the review.", 400);
     }
     const updated = action === "task_claim" ? await claimBoardTask(db, room, githubId, login, task)
-      : action === "task_unblock" ? await unblockBoardTask(db, room, githubId, login, task)
+      : action === "task_unblock" ? await unblockBoardTask(db, room, githubId, login, task, draft.description)
       : await statusBoardTask(db, room, githubId, login, task, action === "task_block" ? "blocked" : "review", draft.description);
     if (!updated) return fail("The task changed before it could be updated. Refresh the board to see its current state.", 409);
     return redirect(roomBoardUrl(handle, project));
@@ -301,6 +302,12 @@ export async function handleWeb(
         const action = form?.get("action");
         const submission = Number(form?.get("submission"));
         const message = formText(form ?? new FormData(), "message");
+        if (action === "note") {
+          if (!message || message.length > 4000) return webMessage("Note could not be saved", "Enter a note of up to 4,000 characters.", 400, login);
+          const saved = await noteRoomTask(db, githubId, login, room.id, id, message);
+          if (!saved) return webMessage("Note could not be saved", "The task or room may be closed or unavailable.", 409, login);
+          return redirect(`/rooms/${encodeURIComponent(room.handle)}/tasks/${encodeURIComponent(id)}${url.search}#task-history`);
+        }
         if ((action !== "approve" && action !== "changes") || !Number.isSafeInteger(submission) || submission < 1 || !message) {
           return webMessage("Review could not be saved", "Add a review note and try again.", 400, login);
         }

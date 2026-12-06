@@ -29,6 +29,10 @@ export async function verifyWorkflow(cli: Client) {
 
   const task = await ok("task", "create", "--room", build, "--actor", "agent-a", "--title", "Fix tests", "--description", "Run the suite");
   expect(task).toMatchObject({ status: "open", owner: null, description: "Run the suite" });
+  const editable = await ok("task", "create", "--room", build, "--actor", "agent-a", "--title", "Search target");
+  expect(await ok("task", "update", "--room", build, "--task", editable.id, "--actor", "agent-a", "--description", "Distinctive handoff")) .toMatchObject({ description: "Distinctive handoff", status: "open", owner: null });
+  expect((await ok("task", "list", "--room", build, "--query", "distinctive", "--limit", "5")).map(x => x.id)).toEqual([editable.id]);
+  expect((await ok("task", "show", "--room", build, "--task", editable.id)).activity.at(-1).kind).toBe("task_updated");
   const args = ["--room", build, "--task", task.id];
   expect((await cli("task", "show", "--room", review, "--task", task.id)).data.code).toBe("not_found");
   expect((await cli("task", "claim", ...args, "--actor", "unknown")).data.code).toBe("membership_required");

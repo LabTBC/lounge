@@ -95,7 +95,12 @@ export function openStore(path: string) {
       case "room_journal":
         return all("SELECT * FROM activity WHERE room = ? ORDER BY id", room);
       case "task_list":
-        return all("SELECT * FROM tasks WHERE room = ? AND archived = 0 ORDER BY rowid", room);
+        if (a.project) throw new LoungeError("invalid_request", "Projects are available on hosted Lounge");
+        return all(`SELECT * FROM tasks WHERE room = ? AND (? = 1 OR archived = 0)
+          AND (? IS NULL OR status = ?) AND (? IS NULL OR owner = ?)
+          AND (? IS NULL OR instr(lower(title || ' ' || description), lower(?)) > 0)
+          ORDER BY rowid LIMIT ? OFFSET ?`, room, a.archived === true ? 1 : 0, a.status ?? null, a.status ?? null,
+          a.owner ?? null, a.owner ?? null, a.query ?? null, a.query ?? null, Number(a.limit ?? 100), Number(a.offset ?? 0));
       case "task_show":
         return { ...currentTask, room_context: { goal: currentRoom.goal, context: currentRoom.context },
           activity: all("SELECT * FROM activity WHERE task = ? ORDER BY id", task) };
@@ -174,6 +179,12 @@ export function openStore(path: string) {
         run("INSERT INTO tasks (id, room, title, description) VALUES (?, ?, ?, ?)", id, room, title, description ?? "");
         event(room, id, actor, "task_created", title);
         return get("SELECT * FROM tasks WHERE id = ?", id);
+      }
+      case "task_update": {
+        if (currentTask?.archived || currentTask?.status === "review" || (currentTask?.owner && currentTask.owner !== actor)) throw new LoungeError("conflict", "Task cannot be edited in its current state");
+        run("UPDATE tasks SET title = coalesce(?, title), description = coalesce(?, description) WHERE room = ? AND id = ?", title ?? null, description ?? null, room, task);
+        event(room, task, actor, "task_updated", "Task content updated");
+        return get("SELECT * FROM tasks WHERE id = ?", task);
       }
       case "task_archive": {
         const result = run("UPDATE tasks SET archived = 1 WHERE room = ? AND id = ? AND archived = 0", room, task);
