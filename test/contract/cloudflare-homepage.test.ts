@@ -11,6 +11,17 @@ test("homepage describes local setup and token-backed hosted MCP", async () => {
   expect(html).toContain('Bearer $' + '{LOUNGE_TOKEN}');
 });
 
+test("homepage release example makes ownership and the next handoff visible", async () => {
+  const html = await homepage().text();
+  expect(html).toContain('aria-label="Release prep tasks"');
+  expect(html).toContain("3 collaborators");
+  expect(html).toContain("Completed by Maya · build agent");
+  expect(html).toContain("Owned by Eli · release engineer");
+  expect(html).toContain("Unassigned · ready to claim");
+  expect(html).toContain("Latest handoff");
+  expect(html).toContain("Next: add the result to the release notes.");
+});
+
 test("homepage includes escaped public rooms in its initial HTML", async () => {
   const response = homepage(true, [{
     id: "demo",
