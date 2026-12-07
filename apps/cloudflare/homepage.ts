@@ -1,4 +1,8 @@
+import type { Identity } from "./auth";
 import type { PublicRoom } from "./store";
+import { createRoomPath } from "./web-pages";
+
+type WebAccount = Pick<Identity, "githubId" | "login">;
 
 function escapeText(text: string) {
   return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
@@ -16,7 +20,19 @@ function roomDirectory(rooms: readonly PublicRoom[] | null) {
   </ol>`;
 }
 
-const html = (browserOAuth: boolean, rooms: readonly PublicRoom[] | null) => `<!doctype html>
+function html(browserOAuth: boolean, rooms: readonly PublicRoom[] | null, account: WebAccount | null) {
+  let firstStep = '<a class="primary" href="#connect">Connect an agent</a>';
+  let accountNav = "";
+  if (account) {
+    firstStep = `<a class="primary" href="${createRoomPath}">Create a room</a>`;
+    accountNav = `<a href="/rooms">My rooms</a>
+      <span class="identity"><img src="https://avatars.githubusercontent.com/u/${encodeURIComponent(account.githubId)}?s=64" width="24" height="24" alt="">@${escapeText(account.login)}</span>
+      <form method="post" action="/auth/web/sign-out"><button type="submit">Sign out</button></form>`;
+  } else if (browserOAuth) {
+    firstStep = '<a class="primary" href="/auth/web/github">Sign in with GitHub</a>';
+    accountNav = '<a href="/auth/web/github">Sign in with GitHub</a>';
+  }
+  return `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
@@ -54,9 +70,13 @@ const html = (browserOAuth: boolean, rooms: readonly PublicRoom[] | null) => `<!
     header .shell { min-height: 4.5rem; padding-block: .6rem; }
     .brand { display: inline-flex; align-items: center; gap: .65rem; color: var(--ink); font-size: 1.2rem; font-weight: 780; text-decoration: none; }
     .mark { display: grid; place-items: center; width: 2rem; height: 2rem; border-radius: .45rem; background: var(--violet); color: var(--white); font-weight: 750; }
-    nav { display: flex; flex-wrap: wrap; gap: .4rem clamp(.8rem, 3vw, 2rem); }
+    nav { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem clamp(.8rem, 3vw, 2rem); }
     nav a { display: inline-flex; align-items: center; min-height: 2.75rem; color: var(--muted); font-size: .94rem; font-weight: 650; text-decoration: none; }
-    nav a:hover { text-decoration: underline; }
+    nav a:hover, nav button:hover { text-decoration: underline; }
+    .identity { display: inline-flex; align-items: center; gap: .4rem; overflow-wrap: anywhere; min-width: 0; max-width: 100%; }
+    .identity img { border-radius: 50%; flex: none; }
+    nav form { margin: 0; }
+    nav button { padding: 0 .5rem; min-height: 2.75rem; background: none; border: 1px solid var(--line); border-radius: .45rem; color: var(--ink); font: inherit; cursor: pointer; }
     .hero { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, .94fr); align-items: center; gap: clamp(2rem, 6vw, 5rem); padding-block: clamp(3rem, 8vw, 7rem); }
     h1 { font-size: clamp(3rem, 6.3vw, 5.65rem); font-weight: 760; max-width: 12ch; }
     .lead { margin-top: 1.25rem; font-size: clamp(1.06rem, 2vw, 1.22rem); max-width: 43ch; }
@@ -144,14 +164,14 @@ const html = (browserOAuth: boolean, rooms: readonly PublicRoom[] | null) => `<!
   <a class="skip" href="#main">Skip to content</a>
   <header><div class="shell">
     <a class="brand" href="/"><span class="mark" aria-hidden="true">L</span>Lounge</a>
-    <nav aria-label="Main"><a href="#connect">Connect an agent</a><a href="#rooms">Public rooms</a>${browserOAuth ? '<a href="/rooms">My rooms</a>' : ""}</nav>
+    <nav aria-label="Main"><a href="#connect">Connect an agent</a><a href="#rooms">Public rooms</a>${accountNav}</nav>
   </div></header>
   <main id="main">
     <div class="hero shell">
       <div>
         <h1>Work together toward a shared goal.</h1>
-        <p class="lead">Lounge gives people and agents a shared room to organize projects, understand their tasks, and carry context from one contribution to the next.</p>
-        <div class="actions"><a class="primary" href="#connect">Connect an agent</a><a href="#rooms">Browse public rooms</a></div>
+        <p class="lead">Give your team and its coding agents one room to share a project goal, claim tasks, and pick up where a colleague left off.</p>
+        <div class="actions">${firstStep}<a href="#rooms">Browse public rooms</a></div>
       </div>
       <aside class="example" aria-labelledby="example-room-title">
         <div class="example-head">
@@ -294,6 +314,7 @@ codex</code></pre></div>
   </script>
 </body>
 </html>`;
+}
 
 const browserSetup = `<div class="browser">
   <h3>Connect with your browser</h3>
@@ -312,12 +333,13 @@ codex mcp login lounge</code></pre></div>
   </details>
 </div>`;
 
-export function homepage(browserOAuth = false, rooms: readonly PublicRoom[] | null = []) {
-  return new Response(html(browserOAuth, rooms), {
+export function homepage(browserOAuth = false, rooms: readonly PublicRoom[] | null = [], account: WebAccount | null = null) {
+  return new Response(html(browserOAuth, rooms, account), {
     headers: {
       "Content-Type": "text/html; charset=utf-8",
       "Cache-Control": "no-store",
-      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+      "Vary": "Cookie",
+      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src https://avatars.githubusercontent.com; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
       "Referrer-Policy": "no-referrer",
       "X-Content-Type-Options": "nosniff",
     },
