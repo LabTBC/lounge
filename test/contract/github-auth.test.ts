@@ -421,6 +421,42 @@ test("CLI writes a GitHub-backed token privately and can revoke it", async () =>
   }
 }, 15000);
 
+test("homepage selects the first action from a current web session", async () => {
+  const { db, worker, env } = fixtures();
+  const url = "https://lounge.example/";
+  const token = "c".repeat(64);
+  const headers = { Cookie: "__Host-lounge-session=" + token };
+  const request = () => new Request(url, { headers });
+  try {
+    const local = await (await worker.fetch(request(), env)).text();
+    expect(local).toContain('<a class="primary" href="#connect">Connect an agent</a>');
+    expect(local).not.toContain('href="/auth/web/github"');
+
+    Object.assign(env, { GITHUB_CLIENT_SECRET: "test-secret", MCP_OAUTH_ORIGIN: new URL(url).origin, OAUTH_KV: {} });
+    const anonymous = await (await worker.fetch(new Request(url), env)).text();
+    expect(anonymous).toMatch(/<header>[\s\S]*?href="\/auth\/web\/github">Sign in with GitHub<\/a>[\s\S]*?<\/header>/);
+    expect(anonymous).toContain('<a class="primary" href="/auth/web/github">Sign in with GitHub</a>');
+
+    db.query("INSERT INTO web_sessions VALUES (?, ?, ?, ?)").run(
+      await hash(token), "103", "teammate", Math.floor(Date.now() / 1000) + 600,
+    );
+    const member = await worker.fetch(request(), env);
+    const html = await member.text();
+    expect(member.headers.get("Cache-Control")).toBe("no-store");
+    expect(member.headers.get("Content-Security-Policy")).toContain("form-action 'self'");
+    expect(html).toContain("@teammate");
+    expect(html).toContain('href="/rooms">My rooms</a>');
+    expect(html).toContain('method="post" action="/auth/web/sign-out"');
+    expect(html).toContain('<a class="primary" href="/rooms/new/">Create a room</a>');
+    expect(html).not.toContain('href="/auth/web/github"');
+
+    db.query("UPDATE web_sessions SET expires_at = 0").run();
+    expect(await (await worker.fetch(request(), env)).text()).toBe(anonymous);
+  } finally {
+    db.close();
+  }
+});
+
 test("homepage lists only the ten active public rooms with the latest journal events", async () => {
   const { db, worker, env } = fixtures();
   try {
