@@ -103,6 +103,11 @@ export async function verifyBrowserOAuth(origin: string) {
   assert.deepEqual(handshake.result.capabilities, { tools: {}, prompts: {} });
   const prompts = await (await rpc(access_token, "prompts/list")).json();
   assert.deepEqual(prompts.result.prompts.map((prompt: { name: string }) => prompt.name), ["how_lounge_works"]);
+  // MCP Prompt.arguments must be an array of PromptArgument objects, not an
+  // object. Gemini CLI validates this strictly and refuses the server's
+  // prompts (and tools) when arguments is an object.
+  assert.ok(Array.isArray(prompts.result.prompts[0].arguments), "prompts/list arguments must be an array");
+  assert.deepEqual(prompts.result.prompts[0].arguments, []);
   const guide = await (await rpc(access_token, "prompts/get", { name: "how_lounge_works" })).json();
   const guideText = guide.result.messages[0].content.text;
   assert.match(guideText, /# Lounge guide/);

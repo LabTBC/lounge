@@ -47,7 +47,7 @@ async function mcp(identity: Identity | "demo", request: Record<string, unknown>
   if (method === "prompts/list") return reply({ result: { prompts: [{
     name: "how_lounge_works",
     description: "The full Lounge guide: rooms, access, tasks and the review workflow, journal, notes, and the knowledge base.",
-    arguments: {},
+    arguments: [],
   }] } });
   if (method === "prompts/get") {
     if (params?.name !== "how_lounge_works") return error(-32602, "Unknown Lounge prompt");
