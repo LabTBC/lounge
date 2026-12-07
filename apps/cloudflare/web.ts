@@ -259,9 +259,20 @@ export async function handleWeb(
       return redirect("/rooms", [setCookie(sessionCookie, "", 0)]);
     }
 
-    const user = sessionHash && await db.prepare(
+    const lookupUser = () => sessionHash && db.prepare(
       "SELECT github_id, github_login FROM web_sessions WHERE token_hash = ? AND expires_at > ?",
     ).bind(sessionHash, now()).first();
+    let user;
+    if (path === "/") {
+      try {
+        user = await lookupUser();
+      } catch {
+        console.error("Could not load the homepage session");
+        user = null;
+      }
+    } else {
+      user = await lookupUser();
+    }
     if (path === "/") {
       const rooms = await publicRooms(db, "recent").catch(() => {
         console.error("Could not load public rooms for the homepage");
