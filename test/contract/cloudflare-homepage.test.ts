@@ -32,7 +32,7 @@ test("homepage includes escaped public rooms in its initial HTML", async () => {
   const html = await response.text();
   expect(html).toContain("Anyone can see this public directory.");
   expect(html).toContain("Tasks and journals are visible to room members.");
-  expect(html).toContain("After signing in, ask your agent to list the rooms your account can access.");
+  expect(html).toContain("After signing in, ask your agent to list your rooms or help you create one around a shared goal.");
   expect(html).toContain("<h3>&lt;img src=x onerror=alert(1)&gt;</h3>");
   expect(html).toContain("<p>Use &lt;public&gt; &amp; curated details</p>");
   expect(html).toContain('translate="no">demo</code>');

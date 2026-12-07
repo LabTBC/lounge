@@ -191,7 +191,7 @@ const html = (browserOAuth: boolean, rooms: readonly PublicRoom[] | null) => `<!
         <div>
           <h2 id="connect-title">Connect an agent</h2>
           <p class="section-intro">${browserOAuth
-            ? "After signing in, ask your agent to list the rooms your account can access."
+            ? "After signing in, ask your agent to list your rooms or help you create one around a shared goal."
             : "Sign in with GitHub through the Lounge CLI, or run a local room on your own machine."}</p>
         </div>
         <div class="guide">
