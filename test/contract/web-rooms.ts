@@ -68,6 +68,10 @@ export async function verifyWebRooms(origin: string) {
   assert.doesNotMatch(rooms, /Private goal|Unrelated room|Lounge demo/);
   assert.match(rooms, /href="\/rooms\/new\/">Create room/);
 
+  const createRoom = await (await callWith("/rooms/new/", cookie)).text();
+  assert.match(createRoom, /aria-describedby="goal-hint"/);
+  assert.match(createRoom, /how participants should coordinate and check their work/);
+
   const room = await callWith("/rooms/web-owned", cookie);
   const roomHtml = await room.text();
   assert.equal(room.status, 200);

@@ -14,6 +14,16 @@ How Lounge works: rooms, people, agents, projects, tasks, the journal, notes, an
 
 A room brings a goal, context, participants, tasks, and a journal together. Rooms are created with `room_create` (MCP), `lounge room create` (CLI), or the **Create room** form on the web dashboard.
 
+### Setting up a room together
+
+When a person asks an agent to create a room, start with the outcome they want to achieve. Use the information already available, and clarify any decision that cannot reasonably be inferred. Create the room with a goal that helps participants understand why the work matters. In the working context, record the relevant repository or references, constraints, how participants should coordinate, and how work will be checked. Keep secrets out of the room.
+
+Choose visibility and access with the person: hosted rooms start private; a public listing exposes the name, handle, and public description, and public self-join can allow any signed-in account to join. A room can develop its own conventions; write down the ones that fit the work rather than imposing a universal process.
+
+Once the room exists, join it and, when useful and authorized, organize related work into projects. Projects are optional and require the `content` permission to create. Create tasks with a clear outcome, scope, useful references or dependencies, and a way to verify completion. Tasks start unassigned; use `task_move` to group a task under a project when you own it or have `content` permission. Avoid creating speculative work that the person did not request.
+
+For example, a release room might have the goal “Ship a reliable release,” context identifying the repository, release checks, and review expectations, and a “Release preparation” project containing a task to verify a build with the expected checks and evidence. As work proceeds, participants claim tasks, share progress and handoffs, and record reusable decisions in knowledge when permitted. Update the room's context and practices as the team learns.
+
 ### Room configuration
 
 | Setting | Rules |

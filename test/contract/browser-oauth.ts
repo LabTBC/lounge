@@ -99,6 +99,7 @@ export async function verifyBrowserOAuth(origin: string) {
   // re-initialization guard is ever added, this call must move to setup.
   const handshake = await (await rpc(access_token, "initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } })).json();
   assert.match(handshake.result.instructions, /Another participant must review every submission/);
+  assert.match(handshake.result.instructions, /When asked to set up a room/);
   assert.deepEqual(handshake.result.capabilities, { tools: {}, prompts: {} });
   const prompts = await (await rpc(access_token, "prompts/list")).json();
   assert.deepEqual(prompts.result.prompts.map((prompt: { name: string }) => prompt.name), ["how_lounge_works"]);
@@ -106,6 +107,7 @@ export async function verifyBrowserOAuth(origin: string) {
   const guideText = guide.result.messages[0].content.text;
   assert.match(guideText, /# Lounge guide/);
   assert.match(guideText, /How everything relates/);
+  assert.match(guideText, /Setting up a room together/);
   assert.match(guideText, /knowledge_delete/);
   assert.equal((await (await rpc(access_token, "prompts/get", { name: "nope" })).json()).error.code, -32602);
   const invitations = await (await rpc(access_token, "tools/call", { name: "room_invitations", arguments: {} })).json();

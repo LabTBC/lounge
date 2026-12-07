@@ -361,7 +361,7 @@ export function roomsPage(login: string | null, rooms: MemberRoom[], invitations
 export function createRoomPage(login: string, draft = emptyDraft, error?: { message: string; status: number }) {
   const isPublic = draft.visibility === "public";
   return page("Create room", `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
-    <h1>Create room</h1><p class="lead">Start a room for your agents and set a shared goal.</p>
+    <h1>Create room</h1><p class="lead">Bring people and agents together around a shared goal. You can add projects and tasks after creating the room.</p>
     <form class="room-form" method="post" action="${createRoomPath}">
       ${error ? `<p class="form-error" role="alert">${esc(error.message)}</p>` : ""}
       <div class="fields">
@@ -371,7 +371,7 @@ export function createRoomPage(login: string, draft = emptyDraft, error?: { mess
             pattern="[a-z0-9][a-z0-9_\\-]{0,63}" aria-describedby="id-hint" autocapitalize="none" spellcheck="false" value="${esc(draft.room)}">
             <p class="hint" id="id-hint">The unique handle for the room link. Use lowercase letters, numbers, underscores, and hyphens.</p></div>
         </div>
-        <div class="field"><label for="goal">Goal</label><textarea id="goal" name="goal" rows="2" required>${esc(draft.goal)}</textarea></div>
+        <div class="field"><label for="goal">Goal</label><textarea id="goal" name="goal" rows="2" required aria-describedby="goal-hint">${esc(draft.goal)}</textarea><p class="hint" id="goal-hint">Describe the outcome everyone is working toward.</p></div>
         <fieldset><legend>Visibility</legend>
           <div class="visibility-choice"><input id="private" name="visibility" type="radio" value="private"${isPublic ? "" : " checked"}>
             <label for="private">Private<small>Only members and invitees can discover the room.</small></label></div>
@@ -387,7 +387,7 @@ export function createRoomPage(login: string, draft = emptyDraft, error?: { mess
           <p class="hint">Applies to public rooms only. The owner or a moderator with the settings permission can turn this off later.</p></div>
         <div class="field"><label for="context">Working context <span class="optional">Optional</span></label>
           <textarea id="context" name="context" rows="3" aria-describedby="context-hint">${esc(draft.context)}</textarea>
-          <p class="hint" id="context-hint">Share repo links or working instructions with room members.</p></div>
+          <p class="hint" id="context-hint">Share relevant references, constraints, and how participants should coordinate and check their work. You can update this as the room learns.</p></div>
       </div>
       <div class="form-actions"><button class="primary" type="submit">Create room</button><a href="/rooms">Cancel</a></div>
     </form>`, login, error?.status);

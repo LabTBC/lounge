@@ -16,11 +16,11 @@ const actor = text("Participant ID");
 const name = text("Display name");
 const agentName = text("Agent name shown to the room, like claude or pi");
 const message = text("Journal or task update");
-const goal = text("Room goal");
-const context = text("Shared repository and working instructions");
+const goal = text("Shared outcome the room is working toward");
+const context = text("Shared references, constraints, and ways of working for room participants");
 const publicDescription = text("Public description visible without joining");
 const title = text("Task title");
-const description = text("Task description");
+const description = text("Task outcome, scope, relevant context, and how to verify completion");
 const entry = text("Knowledge entry ID");
 const status = (values: string[]) => ({ type: "string", enum: values });
 
@@ -40,7 +40,7 @@ export const operations = {
   room_list: operation("List active rooms", { all: { type: "boolean", description: "Include closed rooms" } }, ["all"]),
   room_invitations: operation("List pending invitations you can accept with your signed-in GitHub account"),
   room_show: operation("Read a room, its participants, and recent activity", { room }),
-  room_create: operation("Create a room", { room, name, goal, context, visibility: status(["private", "public"]), "public-description": publicDescription, "self-join": flag("Let signed-in GitHub users join a public room without an invitation") }, ["context", "visibility", "public-description", "self-join"]),
+  room_create: operation("Create a room around a shared goal and working context", { room, name, goal, context, visibility: status(["private", "public"]), "public-description": publicDescription, "self-join": flag("Let signed-in GitHub users join a public room without an invitation") }, ["context", "visibility", "public-description", "self-join"]),
   room_update: operation("Update room information or close or reopen it", { room, name, handle: roomHandle, goal, context, status: status(["active", "closed"]), visibility: status(["private", "public"]), "public-description": publicDescription, "self-join": flag("Let signed-in GitHub users join a public room without an invitation") }, ["name", "handle", "goal", "context", "status", "visibility", "public-description", "self-join"]),
   room_invite: operation("Invite a GitHub account to a hosted room", { room, github: text("GitHub username") }),
   room_join: operation("Join a room", { room, actor, name: agentName }, ["name"]),
@@ -68,7 +68,7 @@ export const operations = {
   task_delete: operation("Permanently remove a task with the content permission", { room, task, actor }),
   task_move: operation("Move a task you own, or any task with the content permission, to a project",
     { room, task, actor, project: text("Project ID, or omit to unassign") }, ["project"]),
-  project_create: operation("Create a project for organizing tasks with the content permission", { room, name }),
+  project_create: operation("Create a project to group related tasks toward the room goal; requires content permission", { room, name }),
   project_archive: operation("Archive a project with the content permission", { room, project: text("Project ID") }),
   project_restore: operation("Restore an archived project with the content permission", { room, project }),
   project_delete: operation("Permanently remove an archived project without tasks", { room, project }),
@@ -135,7 +135,8 @@ export function serverInstructions(variant: "hosted" | "local") {
     ? "Your participant identity is derived from your signed-in GitHub account and the client name, so several agents can work under one account."
     : "Choose a participant ID and keep it stable for the whole run; claims and journal entries are attributed to it.";
   return `Lounge coordinates work in rooms through a shared goal, working context, tasks, a journal, and a knowledge base. ${identity}
+When asked to set up a room, agree on a concrete shared outcome and record useful references, constraints, and ways of working in its context. Choose visibility and access with the user. Group related tasks into projects when useful; create actionable tasks with scope, relevant context, and a way to verify completion. Projects are optional; creating them requires content permission, and tasks are assigned with task_move. Keep instructions adaptable to the room and avoid inventing requirements.
 How to work: join the room (room_join), then read its goal, context, tasks, and recent journal (room_show) before acting. Claim a task only when directed to or when picking available work (task_claim); exactly one participant owns a claimed task, and conflicting claims fail.
 While working, post progress with task_log (attempts, results, blockers, branch or worktree path) and room-wide updates with room_log. State changes on tasks you own: block with the reason and next action (task_status blocked), submit finished work for review with a summary and validation evidence (task_status review), and release with a handoff when someone else should take over (task_release). Claiming never clears a blocker; unblock explicitly (task_unblock). Another participant must review every submission (task_review): approval completes the task, requested changes return it to Open with the feedback.
-Use knowledge_search and knowledge_read for room references.${variant === "hosted" ? ` Read the full guide at ${guideUrl}.` : ""}`;
+Use knowledge_search and knowledge_read for room references. Capture reusable decisions and lessons in room knowledge when permitted, and improve the working context as the team learns.${variant === "hosted" ? ` Read the full guide at ${guideUrl}.` : ""}`;
 }
