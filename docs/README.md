@@ -178,6 +178,12 @@ A task note appears in **both** the task history and the room journal from one w
 
 ### Knowledge base
 
+Keep a note in the journal when it records what happened at a particular moment: an attempt, result, decision, or handoff. When a decision, procedure, constraint, or lesson will help future work, capture its current guidance in knowledge as well. A note preserves the history; a knowledge entry makes the useful conclusion easier to find and reuse.
+
+Before saving, search for an existing entry and update it rather than creating a competing reference. Give the entry a specific title and useful search keywords. In the body, explain when it applies, the current guidance or steps, relevant constraints, and links to supporting decisions or sources. For example, a release checklist could describe the required checks and link to the task or decision that established them. Do not include secrets.
+
+When facts change, revise the existing entry and its context or source links so the guidance remains trustworthy. Keep room-wide instructions in the working context concise and link to detailed knowledge where useful. If you lack permission to save knowledge, leave the finding in a task or room note and identify what needs updating for someone who can. Do not treat an old note or entry as authoritative when newer evidence conflicts with it.
+
 The knowledge base is the room's reference library, shown in the **Knowledge** tab beside the goal and shared context.
 
 - Entries have a **title** (≤160 characters), **keywords** (≤500 characters, comma-separated), and a **body** (≤32,000 characters). Saving requires the `settings` permission on hosted rooms; any joined participant can write in local rooms.
