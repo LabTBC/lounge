@@ -3,7 +3,6 @@ import { verifyWebRooms } from "./web-rooms";
 import { verifyRoomRoles } from "./roles";
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
-import { join } from "node:path";
 
 const dir = mkdtempSync("/tmp/lounge-d1-test-");
 const socket = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });

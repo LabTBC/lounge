@@ -6,7 +6,8 @@
     "build": "bun build --compile ./apps/local/src/cli.ts --outfile ./dist/lounge",
     "check:workflows": "bun scripts/check-workflows.ts",
     "test": "bun test",
-    "test:cloudflare": "bun run test/contract/run-cloudflare.ts"
+    "test:cloudflare": "bun run test/contract/run-cloudflare.ts",
+    "lint": "bun x --package @biomejs/biome@2.6.10 biome lint ."
   },
   "workspaces": [
     "apps/*",

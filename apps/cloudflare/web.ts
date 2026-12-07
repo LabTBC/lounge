@@ -302,7 +302,7 @@ export async function handleWeb(
     const lookupUser = () => sessionHash && db.prepare(
       "SELECT github_id, github_login FROM web_sessions WHERE token_hash = ? AND expires_at > ?",
     ).bind(sessionHash, now()).first();
-    let user;
+    let user: Record<string, unknown> | null;
     if (path === "/") {
       try {
         user = await lookupUser();

@@ -34,6 +34,7 @@ function inline(text: string) {
       : `<a href="${href}">${label}</a>`;
   });
   work = work.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: internal code-span sentinel, never present in user input
   return work.replace(/\u0000(\d+)\u0000/g, (_, index: string) => `<code>${codes[Number(index)]}</code>`);
 }
 

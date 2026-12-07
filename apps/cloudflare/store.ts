@@ -506,7 +506,7 @@ export async function execute(
     const login = (target?.github_login as string | null) ?? a.github;
     switch (method) {
       case "room_mod_grant": {
-        if (!target || target.role !== "member") {
+        if (target?.role !== "member") {
           if (target?.role === "owner") throw forbidden("The room owner already holds every permission");
           throw missing(`@${a.github} is not a member of ${room}`);
         }
@@ -548,7 +548,7 @@ export async function execute(
       }
       case "room_member_remove": {
         if (!account) throw forbidden("Member removal requires hosted GitHub sign-in");
-        if (!target || target.role !== "member") {
+        if (target?.role !== "member") {
           if (target?.role === "owner") throw forbidden("The room owner cannot be removed");
           throw missing(`@${a.github} is not a member of ${room}`);
         }
@@ -838,7 +838,7 @@ export async function execute(
         const projectRow = project !== null
           ? await sql("SELECT id, name, status FROM room_projects WHERE room = ? AND id = ?", room, project).first()
           : null;
-        if (project !== null && (!projectRow || projectRow.status !== "active")) {
+        if (project !== null && (projectRow?.status !== "active")) {
           throw missing(`Project ${project} was not found in ${room}`);
         }
         const [updated] = await db.batch([
