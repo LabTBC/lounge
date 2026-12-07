@@ -1,7 +1,6 @@
 import { LoungeError, operations, serverInstructions } from "../../packages/protocol";
 
 import { execute, publicRooms } from "./store";
-import { homepage } from "./homepage";
 import { actingAs, authenticate, authRoute, type Identity } from "./auth";
 import { handleWeb, isWebRequest } from "./web";
 import { InvitationError, createInvitationDiagnostics, writeInvitationLog, type InvitationLogWriter } from "./observability";
@@ -171,17 +170,12 @@ export function createWorker(githubFetch?: typeof fetch, invitationLog: Invitati
       const { createBrowserOAuth: create } = await import("./mcp-oauth");
       return create(url.origin, authenticatedRequest, githubFetch)(request, env, context);
     }
-    if (path === "/" && request.method === "GET") {
-      const rooms = await publicRooms(env.DB, "recent").catch(() => {
-        console.error("Could not load public rooms for the homepage");
-        return null;
-      });
-      return homepage(enabled, rooms);
-    }
     if (path === "/v1/public/rooms" && request.method === "GET") {
       return Response.json({ rooms: await publicRooms(env.DB) }, { headers: { "Cache-Control": "no-store" } });
     }
-    if (isWebRequest(url)) return handleWeb(request, url, env, enabled, githubFetch, invitationLog);
+    if (isWebRequest(url) || (path === "/" && request.method === "GET")) {
+      return handleWeb(request, url, env, enabled, githubFetch, invitationLog);
+    }
     if (authPaths.has(path)) return authRoute(env, request, path, githubFetch);
     if (enabled && ctx && oauthPath) {
       return browserOAuth(ctx);

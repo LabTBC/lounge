@@ -1,9 +1,10 @@
 import { LoungeError, validate } from "../../packages/protocol";
 import { hash } from "./auth";
+import { homepage } from "./homepage";
 import { githubAuthorizeUrl, githubCallbackPath, githubIdentity } from "./github-browser";
 import type { OAuthEnv } from "./mcp-oauth";
 import { createInvitationDiagnostics, writeInvitationLog, type InvitationLogWriter } from "./observability";
-import { createBoardTask, createRoomProject, claimBoardTask, execute, findRoomHandle, joinableRoom, memberRooms, memberRoomBoard, memberRoomDetail, memberRoomKnowledge, memberRoomTask, moveBoardTask, noteRoomTask, ownerRoomSettings, pendingRoomInvitations, reviewRoomTask, roomMembershipRoster, statusBoardTask, unblockBoardTask, type D1 } from "./store";
+import { createBoardTask, createRoomProject, claimBoardTask, execute, findRoomHandle, joinableRoom, memberRooms, memberRoomBoard, memberRoomDetail, memberRoomKnowledge, memberRoomTask, moveBoardTask, noteRoomTask, ownerRoomSettings, pendingRoomInvitations, publicRooms, reviewRoomTask, roomMembershipRoster, statusBoardTask, unblockBoardTask, type D1 } from "./store";
 import { createRoomPage, createRoomPath, docsPage, roomJoinPage, roomMembersPage, roomBoardPage, roomBoardUrl, roomKnowledgePage, roomKnowledgeUrl, roomPage, roomSettingsPage, roomTaskPage, roomsPage, webMessage, type RoomDraft } from "./web-pages";
 
 // Loaded lazily so unit tests that import the web graph never parse markdown;
@@ -206,12 +207,12 @@ export async function handleWeb(
   const [, slug, view, taskId] = roomPath.exec(path) ?? [];
   const methods = signOut ? ["POST"] : newRoom || (slug && view !== "members") ? ["GET", "POST"] : ["GET"];
   if (!methods.includes(request.method)) return new Response(null, { status: 405, headers: { Allow: methods.join(", ") } });
-  if (!enabled) return webMessage("Web sign-in is unavailable", "Try again later or return to the Lounge homepage.", 503);
+  if (!enabled && path !== "/") return webMessage("Web sign-in is unavailable", "Try again later or return to the Lounge homepage.", 503);
   if (request.method === "POST" && request.headers.get("Origin") !== url.origin) {
     return new Response(null, { status: 403 });
   }
   const db = env.DB;
-  const session = cookie(request, sessionCookie);
+  const session = enabled ? cookie(request, sessionCookie) : null;
   const sessionHash = session ? await hash(session) : null;
   const callback = url.origin + githubCallbackPath;
 
@@ -258,16 +259,29 @@ export async function handleWeb(
       return redirect("/rooms", [setCookie(sessionCookie, "", 0)]);
     }
 
-    if (path === "/docs") {
-      const docsUser = sessionHash && await db.prepare(
-        "SELECT github_id, github_login FROM web_sessions WHERE token_hash = ? AND expires_at > ?",
-      ).bind(sessionHash, now()).first();
-      return docsPage(docsUser ? String(docsUser.github_login) : null, await docsGuide());
-    }
-    if (!slug && !newRoom && path !== "/rooms") return webMessage("Room not found", "Check the room address and try again.", 404);
-    const user = sessionHash && await db.prepare(
+    const lookupUser = () => sessionHash && db.prepare(
       "SELECT github_id, github_login FROM web_sessions WHERE token_hash = ? AND expires_at > ?",
     ).bind(sessionHash, now()).first();
+    let user;
+    if (path === "/") {
+      try {
+        user = await lookupUser();
+      } catch {
+        console.error("Could not load the homepage session");
+        user = null;
+      }
+    } else {
+      user = await lookupUser();
+    }
+    if (path === "/") {
+      const rooms = await publicRooms(db, "recent").catch(() => {
+        console.error("Could not load public rooms for the homepage");
+        return null;
+      });
+      return homepage(enabled, rooms, user ? { login: String(user.github_login), githubId: String(user.github_id) } : null);
+    }
+    if (path === "/docs") return docsPage(user ? String(user.github_login) : null, await docsGuide());
+    if (!slug && !newRoom && path !== "/rooms") return webMessage("Room not found", "Check the room address and try again.", 404);
     if (!user) return request.method === "POST"
       ? webMessage("Sign in to continue", "Your session may have expired. Go to My rooms and sign in again.", 401)
       : roomsPage(null, [], [], slug || newRoom ? path : undefined);

@@ -421,6 +421,144 @@ test("CLI writes a GitHub-backed token privately and can revoke it", async () =>
   }
 }, 15000);
 
+test("homepage selects the first action from a current web session", async () => {
+  const { db, worker, env } = fixtures();
+  const url = "https://lounge.example/";
+  const token = "c".repeat(64);
+  const headers = { Cookie: "__Host-lounge-session=" + token };
+  const request = () => new Request(url, { headers });
+  try {
+    const local = await (await worker.fetch(request(), env)).text();
+    expect(local).toContain('<a class="primary" href="#connect">Connect an agent</a>');
+    expect(local).not.toContain('href="/auth/web/github"');
+
+    Object.assign(env, { GITHUB_CLIENT_SECRET: "test-secret", MCP_OAUTH_ORIGIN: new URL(url).origin, OAUTH_KV: {} });
+    const anonymous = await (await worker.fetch(new Request(url), env)).text();
+    expect(anonymous).toMatch(/<header>[\s\S]*?href="\/auth\/web\/github">Sign in with GitHub<\/a>[\s\S]*?<\/header>/);
+    expect(anonymous).toContain('<a class="primary" href="/auth/web/github">Sign in with GitHub</a>');
+
+    db.query("INSERT INTO web_sessions VALUES (?, ?, ?, ?)").run(
+      await hash(token), "103", "teammate", Math.floor(Date.now() / 1000) + 600,
+    );
+    const member = await worker.fetch(request(), env);
+    const html = await member.text();
+    expect(member.headers.get("Cache-Control")).toBe("no-store");
+    expect(member.headers.get("Content-Security-Policy")).toContain("form-action 'self'");
+    expect(html).toContain("@teammate");
+    expect(html).toContain('href="/rooms">My rooms</a>');
+    expect(html).toContain('method="post" action="/auth/web/sign-out"');
+    expect(html).toContain('<a class="primary" href="/rooms/new/">Create a room</a>');
+    expect(html).not.toContain('href="/auth/web/github"');
+    const form = await worker.fetch(new Request(new URL("/rooms/new/", url), { headers }), env);
+    expect(form.status).toBe(200);
+    expect(await form.text()).toContain('aria-describedby="goal-hint"');
+
+    db.query("UPDATE web_sessions SET expires_at = 0").run();
+    expect(await (await worker.fetch(request(), env)).text()).toBe(anonymous);
+    db.query("UPDATE web_sessions SET expires_at = ?").run(Math.floor(Date.now() / 1000) + 600);
+    const signedOut = await worker.fetch(new Request(new URL("/auth/web/sign-out", url), {
+      method: "POST", headers: { ...headers, Origin: new URL(url).origin },
+    }), env);
+    expect(signedOut.status).toBe(303);
+    expect(signedOut.headers.get("set-cookie")).toContain("Max-Age=0");
+    expect(await (await worker.fetch(request(), env)).text()).toBe(anonymous);
+  } finally {
+    db.close();
+  }
+});
+
+test("homepage remains usable when session or public directory queries fail", async () => {
+  const { db, worker, env } = fixtures();
+  const url = "https://lounge.example/";
+  const token = "c".repeat(64);
+  const headers = { Cookie: "__Host-lounge-session=" + token };
+  Object.assign(env, { GITHUB_CLIENT_SECRET: "test-secret", MCP_OAUTH_ORIGIN: new URL(url).origin, OAUTH_KV: {} });
+  const prepare = env.DB.prepare;
+  try {
+    db.query("INSERT INTO web_sessions VALUES (?, ?, ?, ?)").run(
+      await hash(token), "103", "teammate", Math.floor(Date.now() / 1000) + 600,
+    );
+    env.DB.prepare = (sql: string) => {
+      if (sql.includes("FROM web_sessions")) throw new Error("session lookup unavailable");
+      return prepare(sql);
+    };
+    const fallback = await worker.fetch(new Request(url, { headers }), env);
+    const anonymous = await fallback.text();
+    expect(fallback.status).toBe(200);
+    expect(fallback.headers.get("Cache-Control")).toBe("no-store");
+    expect(anonymous).toContain('<a class="primary" href="/auth/web/github">Sign in with GitHub</a>');
+    expect(anonymous).toContain("Connect an agent");
+    expect(anonymous).toContain('class="room-list"');
+    expect(anonymous).not.toContain("@teammate");
+    expect((await worker.fetch(new Request(new URL("/rooms", url), { headers }), env)).status).toBe(502);
+
+    env.DB.prepare = (sql: string) => {
+      if (sql.includes("FROM rooms r")) throw new Error("directory unavailable");
+      return prepare(sql);
+    };
+    const directoryFailure = await worker.fetch(new Request(url, { headers }), env);
+    const member = await directoryFailure.text();
+    expect(directoryFailure.status).toBe(200);
+    expect(member).toContain("The room directory is unavailable");
+    expect(member).toContain("@teammate");
+    expect(member).toContain('<a class="primary" href="/rooms/new/">Create a room</a>');
+
+    env.DB.prepare = () => { throw new Error("database unavailable"); };
+    const outage = await worker.fetch(new Request(url, { headers }), env);
+    const outageHtml = await outage.text();
+    expect(outage.status).toBe(200);
+    expect(outageHtml).toContain("The room directory is unavailable");
+    expect(outageHtml).toContain("Connect an agent");
+    expect(outageHtml).toContain('href="/auth/web/github"');
+  } finally {
+    db.close();
+  }
+});
+
+test("homepage sign-in leads to room creation and sign-out", async () => {
+  const { db, env } = fixtures();
+  const origin = "https://lounge.example";
+  Object.assign(env, { GITHUB_CLIENT_SECRET: "test-secret", MCP_OAUTH_ORIGIN: origin, OAUTH_KV: {} });
+  const worker = createWorker(async input => {
+    if (String(input) === "https://github.com/login/oauth/access_token") return Response.json({ access_token: "mock-token" });
+    if (String(input) === "https://api.github.com/user") return Response.json({ id: 103, login: "teammate" });
+    throw new Error("Unexpected GitHub request");
+  });
+  const get = (path: string, cookie?: string) => worker.fetch(new Request(origin + path, {
+    headers: cookie ? { Cookie: cookie } : {},
+  }), env);
+  try {
+    const visitor = await (await get("/")).text();
+    const signInPath = /<a class="primary" href="([^"]+)">Sign in with GitHub<\/a>/.exec(visitor)?.[1];
+    expect(signInPath).toBe("/auth/web/github");
+    const authorize = await get(signInPath!);
+    expect(authorize.status).toBe(303);
+    const github = new URL(authorize.headers.get("Location")!);
+    expect(github.origin).toBe("https://github.com");
+    const pending = authorize.headers.get("set-cookie")!.split(";")[0];
+    const callback = "/auth/github/callback?" + new URLSearchParams({ state: github.searchParams.get("state")!, code: "mock-code" });
+    const signedIn = await get(callback, pending);
+    expect(signedIn.status).toBe(303);
+    expect(signedIn.headers.get("Location")).toBe("/rooms");
+    const cookie = signedIn.headers.getSetCookie().find(value => value.startsWith("__Host-lounge-session="))!.split(";")[0];
+    const dashboard = await (await get("/rooms", cookie)).text();
+    expect(dashboard).toContain('href="/rooms/new/">Create room');
+    const home = await (await get("/", cookie)).text();
+    const createPath = /<a class="primary" href="([^"]+)">Create a room<\/a>/.exec(home)?.[1];
+    expect(createPath).toBe("/rooms/new/");
+    const form = await get(createPath!, cookie);
+    expect(form.status).toBe(200);
+    expect(await form.text()).toContain('aria-describedby="goal-hint"');
+    const signOut = await worker.fetch(new Request(origin + "/auth/web/sign-out", {
+      method: "POST", headers: { Cookie: cookie, Origin: origin },
+    }), env);
+    expect(signOut.status).toBe(303);
+    expect(await (await get("/", cookie)).text()).toBe(visitor);
+  } finally {
+    db.close();
+  }
+});
+
 test("homepage lists only the ten active public rooms with the latest journal events", async () => {
   const { db, worker, env } = fixtures();
   try {
