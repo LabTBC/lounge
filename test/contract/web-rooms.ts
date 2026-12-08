@@ -80,11 +80,11 @@ export async function verifyWebRooms(origin: string) {
   assert.ok(taskSection);
   assert.match(taskSection, /<h2 id="tasks">Tasks<\/h2>/);
   assert.match(taskSection, /<span class="group-count">2<\/span>/);
-  assert.match(taskSection, /<h3 class="task-group-title">Unassigned<span class="group-count">1 in progress · 1 complete<\/span><\/h3>/);
-  assert.ok(taskSection.includes('href="/rooms/web-owned/tasks/web-task">Confirm &#60;release&#62;</a>'));
-  assert.ok(taskSection.includes('href="/rooms/web-owned/tasks/web-complete">Release the pilot</a>'));
-  assert.match(taskSection, /<span class="tag">In progress<\/span>/);
-  assert.doesNotMatch(taskSection, /Verify the release build|Assigned to/);
+  assert.match(taskSection, /<a class="overview-card-title" href="\/rooms\/web-owned\/board">Unassigned<span class="group-count">2<\/span><\/a>/);
+  assert.match(taskSection, /<span class="lane-stat open zero" role="listitem"><span class="lane-count">0<\/span>Open<\/span>/);
+  assert.match(taskSection, /<span class="lane-stat in_progress" role="listitem"><span class="lane-count">1<\/span>In progress<\/span>/);
+  assert.match(taskSection, /<span class="lane-stat complete" role="listitem"><span class="lane-count">1<\/span>Complete<\/span>/);
+  assert.doesNotMatch(taskSection, /Confirm &#60;release&#62;|Release the pilot|Verify the release build|Assigned to|task-link|<span class="tag/);
   assert.match(roomHtml, /Open, review, blocked, and completed tasks are on the <a href="\/rooms\/web-owned\/board">board<\/a>/);
   assert.match(roomHtml, /href="\/rooms\/web-owned\/board">Board/);
   assert.match(await (await call("/rooms/web-owned/tasks/web-task")).text(), /Sign in with GitHub/);
