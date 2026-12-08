@@ -30,11 +30,25 @@ assert.equal(markdownHtml("[Mail](mailto:a@b.c)"), '<p><a href="mailto:a@b.c">Ma
 assert.equal(markdownHtml("[Query](https://e.com/?a=1&b=2)"),
   '<p><a href="https://e.com/?a=1&#38;b=2" target="_blank" rel="noopener noreferrer">Query</a></p>');
 
-// Unsafe schemes never become links, even with a trailing fragment.
+// Images are safe, clickable previews. They use the same URL allowlist as links,
+// except mailto is not meaningful for an image source.
+assert.equal(markdownHtml("![Release diagram](https://e.com/diagram.png)"),
+  '<p><a class="markdown-image-link" href="https://e.com/diagram.png" target="_blank" rel="noopener noreferrer" aria-label="Open image: Release diagram"><img class="markdown-image" src="https://e.com/diagram.png" alt="Release diagram" loading="lazy" decoding="async"></a></p>');
+assert.equal(markdownHtml("![](/images/diagram.png)"),
+  '<p><a class="markdown-image-link" href="/images/diagram.png" target="_blank" rel="noopener noreferrer" aria-label="Open image"><img class="markdown-image" src="/images/diagram.png" alt="" loading="lazy" decoding="async"></a></p>');
+assert.equal(markdownHtml("`![diagram](https://e.com/diagram.png)`"),
+  '<p><code>![diagram](https://e.com/diagram.png)</code></p>');
+
+// Unsafe schemes never become links or image sources, even with a trailing fragment.
 assert.equal(markdownHtml("[bad](javascript:alert(1))"), "<p>bad)</p>");
 assert.doesNotMatch(markdownHtml("[bad](javascript:alert(1))"), /<a /);
 assert.equal(markdownHtml("[bad](data:text/html,x)"), "<p>bad</p>");
 assert.equal(markdownHtml("[bad](vbscript:x)"), "<p>bad</p>");
+assert.equal(markdownHtml("![bad](javascript:alert(1))"), "<p>bad)</p>");
+assert.equal(markdownHtml("![bad](data:image/svg+xml,x)"), "<p>bad</p>");
+assert.doesNotMatch(markdownHtml("![bad](javascript:alert(1))"), /<img/);
+assert.doesNotMatch(markdownHtml("[bad](/\\evil.example)"), /<a /);
+assert.doesNotMatch(markdownHtml("![bad](/\\evil.example)"), /<img/);
 
 // Raw HTML and attributes are always escaped.
 assert.equal(markdownHtml("<script>alert(1)</script>"), "<p>&#60;script&#62;alert(1)&#60;/script&#62;</p>");
@@ -65,4 +79,4 @@ assert.equal(markdownHtml("| not | a | table |"), "<p>| not | a | table |</p>");
 assert.equal(markdownHtml(""), "");
 assert.equal(markdownHtml("  \n  "), "");
 
-console.log("Markdown renderer passed: headings, lists, paragraphs, safe links, escaping, and inline styles.");
+console.log("Markdown renderer passed: headings, lists, paragraphs, safe links and images, escaping, and inline styles.");

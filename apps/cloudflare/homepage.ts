@@ -1,5 +1,6 @@
 import type { Identity } from "./auth";
 import type { PublicRoom } from "./store";
+import { markdownHtml } from "./markdown";
 import { createRoomPath } from "./web-pages";
 
 type WebAccount = Pick<Identity, "githubId" | "login">;
@@ -14,7 +15,7 @@ function roomDirectory(rooms: readonly PublicRoom[] | null) {
   return `<ol class="room-list" role="list" aria-label="Public rooms by recent activity">${rooms.map(room => `
     <li>
       <h3>${escapeText(room.name)}</h3>
-      ${room.description.trim() ? `<p>${escapeText(room.description)}</p>` : ""}
+      ${room.description.trim() ? `<div class="room-description markdown-body">${markdownHtml(room.description)}</div>` : ""}
       <code class="room-id" translate="no">${escapeText(room.id)}</code>
     </li>`).join("")}
   </ol>`;
@@ -148,6 +149,16 @@ function html(browserOAuth: boolean, rooms: readonly PublicRoom[] | null, accoun
     .room-list li, .room-info { border-top: 1px solid var(--line); padding-block: .95rem; overflow-wrap: anywhere; }
     .room-list li:last-child { border-bottom: 1px solid var(--line); }
     .room-list h3 { font-size: 1.2rem; margin-bottom: .35rem; }
+    .room-description { margin-top: .35rem; max-width: 64ch; overflow-wrap: anywhere; }
+    .room-description > :first-child { margin-top: 0; }
+    .room-description p { margin: .35rem 0; color: var(--muted); }
+    .room-description h2,.room-description h3,.room-description h4,.room-description h5 { margin: .65rem 0 .25rem; font-size: 1rem; }
+    .room-description ul,.room-description ol { margin: .35rem 0; padding-left: 1.35rem; }
+    .room-description pre { margin: .5rem 0; padding: .55rem .65rem; border: 1px solid var(--line); border-radius: .4rem; background: var(--white); }
+    .room-description a { color: var(--violet); font-weight: 650; }
+    .markdown-image-link { display: inline-block; max-width: 100%; margin: .45rem 0; }
+    .markdown-image { display: block; max-width: 100%; max-height: 28rem; border: 1px solid var(--line); border-radius: .45rem; background: var(--white); }
+    .markdown-image-link:hover .markdown-image { border-color: var(--violet); }
     .room-id { display: block; margin-top: .38rem; color: var(--violet-dark); }
     footer { border-top: 1px solid var(--line); }
     footer .shell { padding-block: 1.2rem; }
@@ -181,9 +192,9 @@ function html(browserOAuth: boolean, rooms: readonly PublicRoom[] | null, accoun
           </div>
         </div>
         <ol class="example-tasks" aria-label="Release prep tasks">
-          <li class="example-task is-complete"><span class="task-mark" aria-hidden="true"></span><span class="task-copy"><span class="task-name">Check the macOS build</span><span class="task-owner">Completed by Maya · build agent</span></span><span class="state">Complete</span></li>
-          <li class="example-task is-active"><span class="task-mark" aria-hidden="true"></span><span class="task-copy"><span class="task-name">Verify the Linux build</span><span class="task-owner">Owned by Eli · release engineer</span></span><span class="state">In progress</span></li>
-          <li class="example-task is-open"><span class="task-mark" aria-hidden="true"></span><span class="task-copy"><span class="task-name">Draft release notes</span><span class="task-owner">Unassigned · ready to claim</span></span><span class="state">Open</span></li>
+          <li class="example-task is-complete"><span class="task-mark" aria-hidden="true"></span><span class="task-copy"><span class="task-name">Story 1</span><span class="task-owner">Completed by Maya · build agent</span></span><span class="state">Complete</span></li>
+          <li class="example-task is-active"><span class="task-mark" aria-hidden="true"></span><span class="task-copy"><span class="task-name">Story 2</span><span class="task-owner">Owned by Eli · release engineer</span></span><span class="state">In progress</span></li>
+          <li class="example-task is-open"><span class="task-mark" aria-hidden="true"></span><span class="task-copy"><span class="task-name">Story 3</span><span class="task-owner">Unassigned · ready to claim</span></span><span class="state">Open</span></li>
         </ol>
         <dl class="handoff"><dt>Latest handoff</dt><dd><span class="handoff-update">Maya cleared macOS. Eli is checking Linux on <code translate="no">release/linux</code>.</span><span class="handoff-next">Next: add the result to the release notes.</span></dd></dl>
       </aside>
@@ -339,7 +350,7 @@ export function homepage(browserOAuth = false, rooms: readonly PublicRoom[] | nu
       "Content-Type": "text/html; charset=utf-8",
       "Cache-Control": "no-store",
       "Vary": "Cookie",
-      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src https://avatars.githubusercontent.com; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' https: http:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
       "Referrer-Policy": "no-referrer",
       "X-Content-Type-Options": "nosniff",
     },
