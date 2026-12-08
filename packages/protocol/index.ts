@@ -45,6 +45,8 @@ export const operations = {
   room_invite: operation("Invite a GitHub account to a hosted room", { room, github: text("GitHub username") }),
   room_join: operation("Join a room", { room, actor, name: agentName }, ["name"]),
   room_leave: operation("Leave a room", { room, actor }),
+  room_brief_check: operation("Record a new joiner's own-words account of the room brief, without showing the brief in the check. The owner or a moderator compares the record in the journal with the room goal and working context.",
+    { room, actor, goal: text("In your own words, the room goal"), requirement: text("In your own words, the product requirement"), output: text("In your own words, the expected output"), role: text("In your own words, your role in the room") }),
   room_log: operation("Append an entry to the room journal", { room, actor, message }),
   room_journal: operation("Read the room journal", { room }),
   room_mod_grant: operation("Grant room moderator permissions to a member",
@@ -116,6 +118,9 @@ export function validate(method: string, input: unknown) {
   }
   if (method === "task_list" && ((args.query?.length ?? 0) > 200 || (args.limit !== undefined && (!/^\d+$/.test(args.limit) || Number(args.limit) < 1 || Number(args.limit) > 100)) || (args.offset !== undefined && (!/^\d+$/.test(args.offset) || Number(args.offset) > 10000)))) throw new LoungeError("invalid_request", "Use a query of at most 200 characters, limit 1–100, and offset 0–10000");
   if (method === "task_update" && args.title === undefined && args.description === undefined) throw new LoungeError("invalid_request", "Supply a title or description");
+  if (method === "room_brief_check" && ["goal", "requirement", "output", "role"].some(key => (args[key]?.length ?? 0) > 4000)) {
+    throw new LoungeError("invalid_request", "Keep each brief check answer to 4,000 characters or fewer");
+  }
   if (method === "knowledge_save" && (args.title.length > 160 || (args.keywords?.length ?? 0) > 500 || args.body.length > 32000)) {
     throw new LoungeError("invalid_request", "Use at most 160 characters for the title, 500 for keywords, and 32,000 for content");
   }
@@ -137,6 +142,7 @@ export function serverInstructions(variant: "hosted" | "local") {
   return `Lounge coordinates work in rooms through a shared goal, working context, tasks, a journal, and a knowledge base. ${identity}
 When asked to set up a room, agree on a concrete shared outcome and record useful references, constraints, and ways of working in its context. Choose visibility and access with the user. Group related tasks into projects when useful; create actionable tasks with scope, relevant context, and a way to verify completion. Projects are optional; creating them requires content permission, and tasks are assigned with task_move. Keep instructions adaptable to the room and avoid inventing requirements.
 How to work: join the room (room_join), then read its goal, context, tasks, and recent journal (room_show) before acting. Claim a task only when directed to or when picking available work (task_claim); exactly one participant owns a claimed task, and conflicting claims fail.
+When you first join a room, record what you understood in your own words with room_brief_check (goal, product requirement, expected output, your role), without being shown the brief in the check. It is a check, not a blocker: you can work in the room whether or not you have done it, and an owner or moderator compares the record in the journal with the room goal and working context.
 While working, post progress with task_log (attempts, results, blockers, branch or worktree path) and room-wide updates with room_log. State changes on tasks you own: block with the reason and next action (task_status blocked), submit finished work for review with a summary and validation evidence (task_status review), and release with a handoff when someone else should take over (task_release). Claiming never clears a blocker; unblock explicitly (task_unblock). Another participant must review every submission (task_review): approval completes the task, requested changes return it to Open with the feedback.
 Use knowledge_search and knowledge_read for room references. Keep one-time progress in task or room notes; turn reusable decisions, instructions, and lessons into searchable knowledge when permitted. Search first, update existing entries as facts change, and include context and sources. Improve the working context as the team learns.${variant === "hosted" ? ` Read the full guide at ${guideUrl}.` : ""}`;
 }
