@@ -357,6 +357,14 @@ export async function verifyWebRooms(origin: string) {
   // Archive flow: archived tasks leave the board and stay searchable in the archive view.
   assert.equal((await callWith("/rooms/web-created-public/archive", visitor)).status, 404);
   assert.doesNotMatch(await (await callWith("/rooms/web-created-public", visitor)).text(), /archive">Archive</);
+  assert.equal((await call("/rooms/web-created-public/board", {
+    method: "POST", headers: { Origin: origin, Cookie: visitor },
+    body: new URLSearchParams({ action: "archive_task", task: "web-complete" }),
+  })).status, 409);
+  assert.equal((await call("/rooms/web-created-public/archive", {
+    method: "POST", headers: { Origin: origin, Cookie: visitor },
+    body: new URLSearchParams({ action: "restore_task", task: "web-complete" }),
+  })).status, 404);
   assert.match(await (await callWith("/rooms/web-member", cookie)).text(), /archive">Archive</);
   assert.equal((await callWith("/rooms/web-member/archive", cookie)).status, 200);
   const archivePath = "/rooms/web-owned/archive";
