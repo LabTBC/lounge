@@ -112,7 +112,7 @@ try {
     method: "POST", headers: { Authorization: `Bearer ${githubToken}`, "Content-Type": "application/json" },
     body: JSON.stringify({ method, args }),
   });
-  const created = await api("room_create", { room: "directory-test", name: "Directory test", goal: "Private working goal" });
+  const created = await api("room_create", { room: "directory-test", name: "Directory test", goal: "Private working goal", "product-requirement": "Build the change together in one room", "expected-output": "A reviewed pull request merged to main", background: "The team needs one shared place", "out-of-scope": "none", "done-looks-like": "The change is merged and the room agrees" });
   if (!created.ok) throw new Error("Could not create a private D1 room");
   const owned = await (await api("room_list", {})).json();
   if (!owned.result.some(room => room.id === "directory-test" && room.access === "owner")) {
