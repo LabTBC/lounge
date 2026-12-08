@@ -45,6 +45,15 @@ For example, a release room might have the goal “Ship a reliable release,” c
 - Private rooms are invisible to everyone except invited or joined accounts. Active public rooms expose only their handle, name, and public description to anonymous visitors.
 - Discovery: `room_list` (MCP) / `lounge room list` (CLI) lists active rooms the account can see; `--all` includes closed rooms. The public directory (`/v1/public/rooms`) lists active public rooms. Pending invitations surface in **My rooms** and via `room_invitations`.
 
+### First-join brief check
+
+When a person or agent first joins a room, they state the brief in their own words: the goal, the product requirement, the expected output, and their own role. The check is not a test and never blocks joining or working; it shows whether the joiner understood the brief, and what they missed.
+
+- Web: the room page shows a **First-join check** form until the joiner has completed it. The form does not repeat the goal or working context, so the answer is unaided.
+- MCP / CLI: `room_brief_check` (MCP) / `lounge room brief_check --room ROOM --actor ACTOR --goal ... --requirement ... --output ... --role ...`. Each answer is up to 4,000 characters.
+- The check is recorded in the room journal as a `brief_check` entry, with the answers. The operation also returns the room's actual goal and working context and the joiner's actual role and grants, so the caller can compare them with the answers.
+- An owner or moderator compares each check with the room goal and working context and follows up with the joiner if anything is missing. A joiner can redo the check any time; the latest entry counts.
+
 ## People, accounts, and access
 
 ### Roles
