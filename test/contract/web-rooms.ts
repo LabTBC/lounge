@@ -354,6 +354,51 @@ export async function verifyWebRooms(origin: string) {
   assert.match(updatedOverview, /Project created[\s\S]*source-web/);
   assert.match(updatedOverview, /Task project changed[\s\S]*Moved to Release planning/);
 
+  // Archive flow: archived tasks leave the board and stay searchable in the archive view.
+  assert.equal((await callWith("/rooms/web-created-public/archive", visitor)).status, 404);
+  assert.doesNotMatch(await (await callWith("/rooms/web-created-public", visitor)).text(), /archive">Archive</);
+  assert.equal((await call("/rooms/web-created-public/board", {
+    method: "POST", headers: { Origin: origin, Cookie: visitor },
+    body: new URLSearchParams({ action: "archive_task", task: "web-complete" }),
+  })).status, 409);
+  assert.equal((await call("/rooms/web-created-public/archive", {
+    method: "POST", headers: { Origin: origin, Cookie: visitor },
+    body: new URLSearchParams({ action: "restore_task", task: "web-complete" }),
+  })).status, 404);
+  assert.match(await (await callWith("/rooms/web-member", cookie)).text(), /archive">Archive</);
+  assert.equal((await callWith("/rooms/web-member/archive", cookie)).status, 200);
+  const archivePath = "/rooms/web-owned/archive";
+  const emptyArchive = await (await callWith(archivePath, cookie)).text();
+  assert.match(emptyArchive, /\/archive" aria-current="page">Archive</);
+  assert.match(emptyArchive, /No archived stories yet/);
+  assert.equal((await boardPost({ action: "archive_task", task: "web-complete" })).status, 303);
+  const emptiedBoard = await loadBoard(boardPath);
+  assert.doesNotMatch(emptiedBoard, /Release the pilot/);
+  const archiveHtml = await (await callWith(archivePath, cookie)).text();
+  assert.match(archiveHtml, /Release the pilot/);
+  assert.match(archiveHtml, /class="tag complete">Complete</);
+  assert.match(archiveHtml, /name="action" value="restore_task"/);
+  assert.match(await (await callWith(archivePath + "?q=pilot", cookie)).text(), /Release the pilot/);
+  assert.match(await (await callWith(archivePath + "?q=nowhere", cookie)).text(), /No archived stories match/);
+  assert.equal((await callWith(archivePath + "?q=" + "x".repeat(201), cookie)).status, 400);
+  const archivedTask = await (await callWith("/rooms/web-owned/tasks/web-complete", cookie)).text();
+  assert.match(archivedTask, /<span class="tag">Archived<\/span>/);
+  assert.doesNotMatch(archivedTask, /name="action" value="note"/);
+  const restored = await call(archivePath, {
+    method: "POST", headers: { Origin: origin, Cookie: cookie },
+    body: new URLSearchParams({ action: "restore_task", task: "web-complete" }),
+  });
+  assert.equal(restored.status, 303);
+  assert.match(await loadBoard(boardPath), /Release the pilot/);
+  assert.doesNotMatch(await (await callWith(archivePath, cookie)).text(), /Release the pilot/);
+  const secondArchive = await boardPost({ action: "archive_task", task: "web-complete" });
+  assert.equal(secondArchive.status, 303);
+  assert.match(await (await callWith(archivePath, cookie)).text(), /Release the pilot/);
+  assert.equal((await call(archivePath, {
+    method: "POST", headers: { Origin: origin, Cookie: cookie },
+    body: new URLSearchParams({ action: "restore_task", task: "missing-task" }),
+  })).status, 409);
+
   const settings = "/rooms/web-created-public/settings";
   const contextUpdate = await call(settings, {
     method: "POST", headers: { Origin: origin, Cookie: cookie },

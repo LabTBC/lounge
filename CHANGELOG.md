@@ -1,5 +1,9 @@
 # Lounge progress
 
+## 2026-12-08
+
+- Added a room **Archive** view for the owner and content moderators: archived stories are listed with status, project, and assignee, searchable over titles and descriptions, and restorable to the board with one click. Archived tasks no longer appear on the taskboard or the overview's in-development list for anyone; the board's completed cards show an **Archive** action, and the hosted MCP `task_list --archived true` path is unchanged.
+
 ## 2026-12-05
 
 - Authenticated hosted invitation lookups with the existing GitHub OAuth app credentials and surfaced rate-limit errors.
