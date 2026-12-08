@@ -12,10 +12,10 @@ export async function verifyWorkflow(cli: Client) {
   const build = `build-${tag}`;
   const review = `review-${tag}`;
   for (const room of [build, review]) {
-    await ok("room", "create", "--room", room, "--name", room, "--goal", "Ship a change", "--context", "Use worktrees");
+    await ok("room", "create", "--room", room, "--name", room, "--goal", "Ship a change together", "--product-requirement", "Build the change together in one room", "--expected-output", "A reviewed pull request merged to main", "--background", "The team needs one shared place", "--out-of-scope", "none", "--done-looks-like", "The change is merged and the room agrees", "--context", "Use worktrees");
     await ok("room", "join", "--room", room, "--actor", "agent-a");
   }
-  expect((await cli("room", "create", "--room", build, "--name", "Duplicate", "--goal", "Try again")).data.code).toBe("conflict");
+  expect((await cli("room", "create", "--room", build, "--name", "Duplicate", "--goal", "Try again with a duplicate", "--product-requirement", "Build the change together in one room", "--expected-output", "A reviewed pull request merged to main", "--background", "The team needs one shared place", "--out-of-scope", "none", "--done-looks-like", "The change is merged and the room agrees")).data.code).toBe("conflict");
   expect((await ok("room", "list")).map(x => x.id)).toContain(build);
   await ok("room", "update", "--room", build, "--context", "Use a separate worktree", "--goal", "Ship safely");
   await ok("room", "join", "--room", build, "--actor", "agent-a", "--name", "Agent A");
