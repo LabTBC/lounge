@@ -1,4 +1,5 @@
 import { LoungeError, validate } from "../../packages/protocol";
+import { missingBriefAnswers, parseBrief } from "../../packages/protocol/brief";
 import { InvitationError, type InvitationFailureReason } from "./observability";
 import { knowledgeFields, knowledgePageSize, knowledgeSearch, knowledgeTerms, normalizeKnowledgeText,
   type KnowledgeEntry, type KnowledgeSummary } from "../../packages/protocol/knowledge";
@@ -107,10 +108,12 @@ export type MemberRoomKnowledge = NonNullable<Awaited<ReturnType<typeof memberRo
 export async function memberRoomDetail(db: D1, githubId: string, roomId: string, before: number | null) {
   const pageSize = 30;
   const moderator = contentModerator(await memberAccess(db, githubId, roomId)) ? 1 : 0;
-  const [room, tasks, projects, people, participants, events] = await db.batch([
+  const [room, tasks, openTasks, projects, people, participants, events] = await db.batch([
     db.prepare(`SELECT ${memberFields} ${joinedRooms} AND r.id = ?`).bind(githubId, roomId),
     db.prepare(`SELECT id, title FROM tasks WHERE room IN (${allowedRoom})
       AND status = 'in_progress' AND (? = 1 OR archived = 0) ORDER BY rowid`).bind(githubId, roomId, moderator),
+    db.prepare(`SELECT id, title FROM tasks WHERE room IN (${allowedRoom})
+      AND status = 'open' AND (? = 1 OR archived = 0) ORDER BY rowid LIMIT 20`).bind(githubId, roomId, moderator),
     memberProjects(db, githubId, roomId, 0),
     db.prepare(`SELECT github_id, github_login, CASE WHEN grants IS NOT NULL THEN 'moderator' ELSE role END AS role, grants
       FROM room_access WHERE room IN (${allowedRoom}) AND role IN ('owner', 'member')
@@ -128,7 +131,8 @@ export async function memberRoomDetail(db: D1, githubId: string, roomId: string,
   if (!details) return null;
   const history = events.results.slice(0, pageSize) as RoomEvent[];
   return {
-    room: details, tasks: tasks.results as RoomTaskSummary[], projects: projects.results as RoomProject[], people: people.results as RoomPerson[],
+    room: details, tasks: tasks.results as RoomTaskSummary[], openTasks: openTasks.results as RoomTaskSummary[],
+    projects: projects.results as RoomProject[], people: people.results as RoomPerson[],
     participants: participants.results as RoomParticipant[], history,
     older: events.results.length > pageSize ? history.at(-1)!.id : null,
   };
@@ -138,13 +142,13 @@ export async function roomMembershipRoster(db: D1, githubId: string, roomId: str
   const moderatorRoom = `${joinedRooms} AND r.id = ? AND (a.role = 'owner' OR a.grants IS NOT NULL)`;
   const [room, roster] = await db.batch([
     db.prepare(`SELECT ${memberFields} ${moderatorRoom}`).bind(githubId, roomId),
-    db.prepare(`SELECT github_id, github_login, CASE WHEN grants IS NOT NULL THEN 'moderator' ELSE role END AS role, joined_at
+    db.prepare(`SELECT github_id, github_login, CASE WHEN grants IS NOT NULL THEN 'moderator' ELSE role END AS role, grants, joined_at
       FROM room_access WHERE room IN (SELECT r.id ${moderatorRoom}) AND role IN ('owner', 'member', 'invited')
       ORDER BY CASE WHEN role = 'owner' THEN 0 WHEN grants IS NOT NULL THEN 1 ELSE 2 END,
         github_login COLLATE NOCASE, github_id`).bind(githubId, roomId),
   ]);
   const details = room.results[0] as MemberRoom | undefined;
-  const people = roster.results as (Pick<RoomPerson, "github_id" | "github_login" | "role"> & { joined_at: string | null })[];
+  const people = roster.results as (Pick<RoomPerson, "github_id" | "github_login" | "role" | "grants"> & { joined_at: string | null })[];
   return details ? { room: details, members: people.filter(person => person.role !== "invited"),
     invitations: people.filter(person => person.role === "invited") } : null;
 }
@@ -428,6 +432,13 @@ export async function execute(
     if (currentRoom.status !== "active") {
       throw inviteError("conflict", `Room ${room} is closed`, "room_closed");
     }
+    const missing = missingBriefAnswers(currentRoom.goal as string, (currentRoom.context as string | null) ?? "");
+    if (missing.length) {
+      throw inviteError("invalid_request",
+        `Complete the room brief before inviting colleagues. Missing: ${missing.join(", ")}. ` +
+        `Ask one targeted question at a time for each missing answer, read the whole brief back, ` +
+        `and wait for explicit confirmation before inviting anyone.`, "invalid_request");
+    }
     const known = await localUser(a.github);
     const invitee = known
       ? { id: known.github_id as string, login: (known.github_login as string | null) ?? a.github, role: known.role as string | undefined }
@@ -449,6 +460,44 @@ export async function execute(
       throw inviteError("internal_error", "Lounge could not confirm the invitation", "unexpected_internal");
     }
     return { room, github: invitee.login, access: invited.role as string };
+  }
+  if (method === "room_invite_resend" || method === "room_invite_revoke") {
+    if (!account) {
+      throw inviteError("invalid_request", "Invitations require hosted GitHub sign-in", "invalid_request");
+    }
+    if (!can("members")) {
+      throw inviteError("forbidden", "Inviting requires the members permission", "permission_denied");
+    }
+    if (currentRoom.status !== "active") {
+      throw inviteError("conflict", `Room ${room} is closed`, "room_closed");
+    }
+    const target = await localUser(a.github)
+      ?? (findGitHubUser ? await userById((await findGitHubUser(a.github)).id) : null);
+    const login = (target?.github_login as string | null) ?? a.github;
+    if (target?.role === "banned") {
+      throw inviteError("conflict", `@${login} is banned from ${room}. Unban the account first`, "account_banned");
+    }
+    if (target?.role === "owner" || target?.role === "member") {
+      if (method === "room_invite_resend") return { room, github: login, access: target.role };
+      throw conflict(`@${login} is already a member of ${room}`);
+    }
+    if (!target || target.role !== "invited") throw missing(`@${a.github} is not invited to ${room}`);
+    if (method === "room_invite_resend") {
+      const [resent] = await db.batch([
+        sql(`UPDATE room_access SET github_login = ? WHERE room = ? AND github_id = ? AND role = 'invited' AND ${active}
+          RETURNING github_id`, login, room, target.github_id, room),
+        eventSql("room_invited", null, `Invited @${login}`),
+      ]);
+      if (!resent.results[0]) throw conflict("Room access changed. Refresh and try again.");
+      return { room, github: login, access: "invited", resent: true };
+    }
+    const [revoked] = await db.batch([
+      sql(`DELETE FROM room_access WHERE room = ? AND github_id = ? AND role = 'invited' AND ${active}
+        RETURNING github_id`, room, target.github_id, room),
+      eventSql("room_invite_revoked", null, `Revoked invitation for @${login}`),
+    ]);
+    if (!revoked.results[0]) throw conflict("Room access changed. Refresh and try again.");
+    return { room, github: login, access: "revoked" };
   }
   if (["room_mod_grant", "room_mod_revoke", "room_member_remove", "room_unban"].includes(method)) {
     if (currentRoom.status !== "active") throw conflict(`Room ${room} is closed`);
@@ -694,7 +743,18 @@ export async function execute(
       if ((await roomRow())?.status === "closed") throw closed();
       throw membershipRequired();
     }
-    return joined.results[0];
+    // First join returns the brief immediately, so a new joiner sees the
+    // goal, requirement, expected output, background, scope, done, their
+    // own role, and tasks they can claim without a second call. The goal
+    // and context stay member-only: they are only returned here, after
+    // joining, never before it. The brief fields are parsed from the
+    // room context, where they are written as `Label: value` sections.
+    const member = joined.results[0] as Row;
+    const grants = access === "owner" ? "settings,members,content" : (moderatorGrants ?? null);
+    const role = access === "owner" ? "owner" : (grants ? "moderator" : "contributor");
+    const openTasks = await all("SELECT id, title FROM tasks WHERE room = ? AND status = 'open' AND archived = 0 ORDER BY rowid LIMIT 20", room);
+    const context = currentRoom.context ?? "";
+    return { ...member, brief: { ...parseBrief(currentRoom.goal, context), context, role, grants, openTasks } };
   }
   if (["task_archive", "task_restore", "task_delete", "task_move",
       "project_create", "project_archive", "project_restore", "project_delete"].includes(method)) {
