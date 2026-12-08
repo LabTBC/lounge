@@ -1,5 +1,7 @@
 import { knowledgeTerms } from "./knowledge";
 
+export * from "./brief";
+
 export class LoungeError extends Error {
   constructor(public code: string, message: string) {
     super(message);
@@ -43,7 +45,9 @@ export const operations = {
   room_create: operation("Create a room around a shared goal and working context", { room, name, goal, context, visibility: status(["private", "public"]), "public-description": publicDescription, "self-join": flag("Let signed-in GitHub users join a public room without an invitation") }, ["context", "visibility", "public-description", "self-join"]),
   room_update: operation("Update room information or close or reopen it", { room, name, handle: roomHandle, goal, context, status: status(["active", "closed"]), visibility: status(["private", "public"]), "public-description": publicDescription, "self-join": flag("Let signed-in GitHub users join a public room without an invitation") }, ["name", "handle", "goal", "context", "status", "visibility", "public-description", "self-join"]),
   room_invite: operation("Invite a GitHub account to a hosted room", { room, github: text("GitHub username") }),
-  room_join: operation("Join a room", { room, actor, name: agentName }, ["name"]),
+  room_invite_resend: operation("Resend a pending room invitation to a GitHub account", { room, github: text("GitHub username") }),
+  room_invite_revoke: operation("Revoke a pending room invitation so it cannot be accepted", { room, github: text("GitHub username") }),
+  room_join: operation("Join a room and get its brief, your role, and tasks you can claim", { room, actor, name: agentName }, ["name"]),
   room_leave: operation("Leave a room", { room, actor }),
   room_log: operation("Append an entry to the room journal", { room, actor, message }),
   room_journal: operation("Read the room journal", { room }),
@@ -136,7 +140,8 @@ export function serverInstructions(variant: "hosted" | "local") {
     : "Choose a participant ID and keep it stable for the whole run; claims and journal entries are attributed to it.";
   return `Lounge coordinates work in rooms through a shared goal, working context, tasks, a journal, and a knowledge base. ${identity}
 When asked to set up a room, agree on a concrete shared outcome and record useful references, constraints, and ways of working in its context. Choose visibility and access with the user. Group related tasks into projects when useful; create actionable tasks with scope, relevant context, and a way to verify completion. Projects are optional; creating them requires content permission, and tasks are assigned with task_move. Keep instructions adaptable to the room and avoid inventing requirements.
-How to work: join the room (room_join), then read its goal, context, tasks, and recent journal (room_show) before acting. Claim a task only when directed to or when picking available work (task_claim); exactly one participant owns a claimed task, and conflicting claims fail.
+How to work: join the room (room_join) — it returns the room brief (goal, working context, your role, and open tasks you can claim) immediately, so read that brief before acting. Then read tasks and the recent journal (room_show) before acting. Claim a task only when directed to or when picking available work (task_claim); exactly one participant owns a claimed task, and conflicting claims fail.
+Before inviting colleagues, collect every missing brief answer first: goal, product requirement, and expected output, plus background, out of scope, and done looks like (each may be answered "none", never left blank). Ask one targeted question at a time, pressure-test each answer, never invent one, read the whole brief back, and wait for explicit confirmation. Invitations to a room with an incomplete brief are refused by the server.
 While working, post progress with task_log (attempts, results, blockers, branch or worktree path) and room-wide updates with room_log. State changes on tasks you own: block with the reason and next action (task_status blocked), submit finished work for review with a summary and validation evidence (task_status review), and release with a handoff when someone else should take over (task_release). Claiming never clears a blocker; unblock explicitly (task_unblock). Another participant must review every submission (task_review): approval completes the task, requested changes return it to Open with the feedback.
 Use knowledge_search and knowledge_read for room references. Keep one-time progress in task or room notes; turn reusable decisions, instructions, and lessons into searchable knowledge when permitted. Search first, update existing entries as facts change, and include context and sources. Improve the working context as the team learns.${variant === "hosted" ? ` Read the full guide at ${guideUrl}.` : ""}`;
 }
