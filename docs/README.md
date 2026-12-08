@@ -157,6 +157,19 @@ On the web board, the first four moves are one-tap card actions: **Start task**,
 
 The room overview lists only **In development** tasks; the board shows everything except archived tasks, grouped by state.
 
+### Nested ticket tree
+
+A task can have a parent, and a parent can have any number of children, to any depth. A child has exactly one parent; a root task has no parent. Each ticket keeps its own project, status, and owner, and claiming a parent does not claim its children. See `docs/nested-tickets.md` for the full design and the protocol rules (parent blocked while a child is open, auto-submit for review when the last child completes, reopen cascade).
+
+On the web board, the tree is shown instead of one flat list:
+
+- The board lists root tasks; each parent shows its child count and rollup, for example "2 children: 1 complete, 1 in progress, 0 open, 0 in review, 0 blocked". A collapsed parent still shows the rollup, so it never looks finished while a child underneath is open, blocked, or in review.
+- **Expand** and **Collapse** links on a parent card open and close its children. Children appear indented under their parent in the same status lane, with their depth and the parent they sit under. Branches deeper than depth 3 start collapsed.
+- The search, status, and owner filters match a parent if the parent or any descendant matches; a matching parent is shown with the path to the matching descendant, and filters expand the matching branches. Board lanes still group by each ticket's own status.
+- **Add a child task** on any card, or on the task page, creates a child under that task; it takes the parent's project. A **Container** child has no work of its own and is finished when all its children are complete.
+- **Move in tree** on any card, or on the task page, moves a ticket (with its whole subtree) under another parent, or back to the root. Moving under a ticket's own descendant is rejected as a cycle.
+- The task page shows the path from the root, the parent link, the depth, and the child list with the same rollup. The room overview lists root tasks in development, each with its child rollup.
+
 ### Archive
 
 Archived tasks keep their owner, status, and journal, but disappear from the overview, the board, and member task views. The **Archive** tab (room owner and `content` moderators only) lists every archived story with search over titles and descriptions, and restores tasks back to the board with one click (`task_restore`). Over MCP and the CLI, `task_list --archived true` includes archived tasks alongside the unarchived ones (ordered oldest first, paginated); the tab shows only the archived ones, newest first. Note that a restored task whose project is archived stays hidden from plain members until the project is restored or the task is moved.
