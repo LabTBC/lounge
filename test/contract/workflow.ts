@@ -27,6 +27,22 @@ export async function verifyWorkflow(cli: Client) {
   });
   expect(info.recent_activity.filter(x => x.kind === "room_joined").map(x => x.actor)).toEqual(["agent-a", "agent-b"]);
 
+  // First-join brief check: each joiner states the brief in their own words,
+  // unaided, and the record lands in the journal for the owner to compare.
+  const briefArgs = ["--goal", "Ship changes safely", "--requirement", "Work in a separate worktree",
+    "--output", "A merged, tested change", "--role", "Claim and fix the test task"];
+  expect((await cli("room", "brief_check", "--room", build, "--actor", "unknown", ...briefArgs)).data.code).toBe("membership_required");
+  const checkA = await ok("room", "brief_check", "--room", build, "--actor", "agent-a", ...briefArgs);
+  expect(checkA).toMatchObject({ needs_review: true, room_goal: "Ship safely", room_context: "Use a separate worktree",
+    answers: { goal: "Ship changes safely", requirement: "Work in a separate worktree",
+      output: "A merged, tested change", role: "Claim and fix the test task" } });
+  const checkB = await ok("room", "brief_check", "--room", build, "--actor", "agent-b",
+    "--goal", "Ship without breaking things", "--requirement", "Keep work in its own worktree",
+    "--output", "A reviewed change", "--role", "Review the fix");
+  expect(checkB.answers).toMatchObject({ role: "Review the fix" });
+  const journalAfterChecks = await ok("room", "journal", "--room", build);
+  expect(journalAfterChecks.filter(x => x.kind === "brief_check").map(x => x.actor)).toEqual(["agent-a", "agent-b"]);
+
   const task = await ok("task", "create", "--room", build, "--actor", "agent-a", "--title", "Fix tests", "--description", "Run the suite");
   expect(task).toMatchObject({ status: "open", owner: null, description: "Run the suite" });
   const editable = await ok("task", "create", "--room", build, "--actor", "agent-a", "--title", "Search target");
