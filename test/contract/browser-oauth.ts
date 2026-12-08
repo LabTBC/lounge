@@ -31,6 +31,15 @@ export async function verifyBrowserOAuth(origin: string) {
   const homepage = await (await call("/")).text();
   assert.match(homepage, /Connect with your browser/);
   assert.ok(homepage.indexOf("Connect with your browser") < homepage.indexOf("Alternative: Sign in through the CLI"));
+  // Task 14: the four setup sections stay collapsed, each labelled with who
+  // should use it, with a recommended starting option, plus a plain-language
+  // MCP explanation and a Gemini CLI choice.
+  assert.match(homepage, /What is MCP\?/);
+  assert.match(homepage, /Recommended start/);
+  assert.match(homepage, /Gemini CLI/);
+  assert.match(homepage, /gemini mcp add --transport http lounge https:\/\/lounge\.hosts\.mx\/mcp/);
+  assert.match(homepage, /Run Lounge locally — for a private room on your own machine/);
+  assert.doesNotMatch(homepage, /<details[^>]* open/);
 
   const challenge = await rpc();
   assert.equal(challenge.status, 401);
