@@ -19,6 +19,8 @@ export async function verifyWebRooms(origin: string) {
   assert.match(docsHtml, /<h1>Lounge guide<\/h1>/);
   assert.match(docsHtml, /How everything relates/);
   assert.match(docsHtml, /<table>/);
+  assert.match(docsHtml, /Contributor/);
+  assert.match(docsHtml, /a contributor does the work in the room/);
   assert.match(docsHtml, /<pre><code>/);
   assert.match(docsHtml, /href="\/docs">Docs<\/a>/);
   assert.match(docsHtml, /href="\/#rooms">Public rooms<\/a>/);
@@ -67,6 +69,8 @@ export async function verifyWebRooms(origin: string) {
   assert.doesNotMatch(groups.map(group => group[2]).join(""), /Invited room/);
   assert.doesNotMatch(rooms, /Private goal|Unrelated room|Lounge demo/);
   assert.match(rooms, /href="\/rooms\/new\/">Create room/);
+  assert.match(rooms, /Owned room[\s\S]*Owner/);
+  assert.match(rooms, /Joined room[\s\S]*Moderator/);
 
   const createRoom = await (await callWith("/rooms/new/", cookie)).text();
   assert.match(createRoom, /aria-describedby="goal-hint"/);
@@ -83,6 +87,7 @@ export async function verifyWebRooms(origin: string) {
   assert.doesNotMatch(taskSection, /Verify the release build|In progress|Assigned to|class="tag"/);
   assert.match(roomHtml, /Open, review, blocked, and completed tasks are on the <a href="\/rooms\/web-owned\/board">board<\/a>/);
   assert.match(roomHtml, /href="\/rooms\/web-owned\/board">Board/);
+  assert.match(roomHtml, /Your role in this room[\s\S]*Owner[\s\S]*You own this room/);
   assert.match(await (await call("/rooms/web-owned/tasks/web-task")).text(), /Sign in with GitHub/);
   const taskResponse = await callWith("/rooms/web-owned/tasks/web-task", cookie);
   assert.equal(taskResponse.status, 200);
@@ -111,7 +116,10 @@ export async function verifyWebRooms(origin: string) {
   assert.match(roomActivity, /<span class="note-toggle"><\/span><\/summary>\s*<p class="event-note">Pilot rollout decision/);
   assert.match(roomActivity, /Expand a card to read the full note exactly as it was posted[\s\S]*?<\/details>/);
   assert.equal([...roomActivity.matchAll(/<details class="note-card">/g)].length, 1);
-  assert.match(await (await callWith("/rooms/web-member", cookie)).text(), /No tasks in development right now/);
+  const memberRoom = await (await callWith("/rooms/web-member", cookie)).text();
+  assert.match(memberRoom, /No tasks in development right now/);
+  assert.match(memberRoom, /Your role in this room[\s\S]*Moderator[\s\S]*manage tasks and projects/);
+  assert.doesNotMatch(memberRoom, /Your role in this room[\s\S]*You can read the room, create tasks, claim tasks, and add notes\. You cannot change/);
   const rosterPath = "/rooms/web-owned/members";
   assert.match(await (await call(rosterPath)).text(), /next=%2Frooms%2Fweb-owned%2Fmembers/);
   assert.match(roomHtml, /href="\/rooms\/web-owned\/members">Members/);
@@ -119,11 +127,37 @@ export async function verifyWebRooms(origin: string) {
   assert.equal(roster.status, 200);
   const rosterHtml = await roster.text();
   assert.match(rosterHtml, /Joined members[\s\S]*2 joined[\s\S]*@oauth-test[\s\S]*Owner[\s\S]*@teammate[\s\S]*Join date unavailable/);
-  assert.match(rosterHtml, /Open invitations[\s\S]*1 pending[\s\S]*@pending-invitee[\s\S]*>Pending</);
+  assert.match(rosterHtml, /Roles and permissions[\s\S]*Change the room handle[\s\S]*Invite a member, remove or ban a member[\s\S]*Grant or revoke moderator grants/);
+  assert.match(rosterHtml, /Open invitations[\s\S]*2 pending[\s\S]*@pending-invitee[\s\S]*>Pending[\s\S]*@second-invitee[\s\S]*>Pending/);
+  assert.match(rosterHtml, /GitHub username[\s\S]*Invite/);
+  assert.match(rosterHtml, /Resend[\s\S]*Revoke/);
+  assert.match(rosterHtml, /@teammate[\s\S]*Contributor/);
+  assert.doesNotMatch(rosterHtml, /@teammate[\s\S]*>Member</);
   assert.doesNotMatch(rosterHtml, /Verification agent|joined-room-invitee/);
   const modRoster = await callWith("/rooms/web-member/members", cookie);
   assert.equal(modRoster.status, 200);
   assert.match(await modRoster.text(), /Moderator[\s\S]*@joined-room-invitee/);
+  const postRoster = (body: URLSearchParams) => call(rosterPath, {
+    method: "POST", headers: { Origin: origin, Cookie: cookie }, body,
+  });
+  const resend = await postRoster(new URLSearchParams({ action: "resend", github: "second-invitee" }));
+  assert.equal(resend.status, 303);
+  assert.equal(resend.headers.get("Location"), rosterPath);
+  assert.match(await (await callWith(rosterPath, cookie)).text(), /2 pending[\s\S]*@second-invitee[\s\S]*>Pending</);
+  const inviteMember = await postRoster(new URLSearchParams({ action: "invite", github: "teammate" }));
+  assert.equal(inviteMember.status, 303);
+  const revokeMember = await postRoster(new URLSearchParams({ action: "revoke", github: "teammate" }));
+  assert.equal(revokeMember.status, 409);
+  assert.match(await revokeMember.text(), /already a member/);
+  const revoke = await postRoster(new URLSearchParams({ action: "revoke", github: "second-invitee" }));
+  assert.equal(revoke.status, 303);
+  const revokedRoster = await (await callWith(rosterPath, cookie)).text();
+  assert.match(revokedRoster, /1 pending[\s\S]*@pending-invitee[\s\S]*>Pending/);
+  assert.doesNotMatch(revokedRoster, /@second-invitee/);
+  const secondInvitee = "__Host-lounge-session=" + "d".repeat(64);
+  assert.equal((await call("/rooms/web-owned", {
+    method: "POST", headers: { Origin: origin, Cookie: secondInvitee }, body: new URLSearchParams({ action: "join" }),
+  })).status, 404);
   const invitee = "__Host-lounge-session=" + "c".repeat(64);
   assert.equal((await callWith(rosterPath, invitee)).status, 404);
   assert.equal((await call("/rooms/web-owned", {
@@ -134,7 +168,7 @@ export async function verifyWebRooms(origin: string) {
   assert.match(joinedRoster, /0 pending[\s\S]*No pending invitations/);
   assert.equal((await callWith(rosterPath, invitee)).status, 404);
   assert.doesNotMatch(await (await callWith("/rooms/web-owned", invitee)).text(), /href="\/rooms\/web-owned\/members"/);
-  assert.equal((await call(rosterPath, { method: "POST", headers: { Origin: origin, Cookie: cookie } })).status, 405);
+  assert.equal((await call(rosterPath, { method: "POST", headers: { Origin: origin, Cookie: cookie } })).status, 400);
   const closed = await callWith("/rooms/web-closed", cookie);
   assert.equal(closed.status, 200);
   const closedHtml = await closed.text();
@@ -263,14 +297,19 @@ export async function verifyWebRooms(origin: string) {
   assert.equal((await accept(visitor)).status, 404);
   const invitationHtml = await (await callWith(invitation, cookie)).text();
   assert.match(invitationHtml, /Accept invitation/);
+  assert.match(invitationHtml, /After you join, you will see the room brief, your role, and tasks you can claim/);
   assert.doesNotMatch(invitationHtml, /Private goal/);
   assert.equal((await accept(cookie, "https://example.com")).status, 403);
   const accepted = await accept(cookie);
   assert.equal(accepted.status, 303);
-  assert.equal(accepted.headers.get("Location"), invitation);
-  const joinedRoom = await (await callWith(invitation, cookie)).text();
+  assert.equal(accepted.headers.get("Location"), invitation + "?joined=1");
+  const joinedRoom = await (await callWith(invitation + "?joined=1", cookie)).text();
+  assert.match(joinedRoom, /Your brief for this room[\s\S]*Private goal[\s\S]*Product requirement[\s\S]*Draft the first version of the guide[\s\S]*Expected output[\s\S]*A draft guide, posted in the room journal[\s\S]*Background[\s\S]*Out of scope[\s\S]*Done looks like[\s\S]*Your role in this room[\s\S]*Contributor[\s\S]*Pick a first task/);
+  assert.match(joinedRoom, /href="\/rooms\/web-invited\/tasks\/web-open-task"/);
   assert.match(joinedRoom, /Private goal/);
   assert.match(joinedRoom, /Joined the room[\s\S]*source-web/);
+  // Without the first-join flag the brief section is not shown again.
+  assert.doesNotMatch(await (await callWith(invitation, cookie)).text(), /Your brief for this room/);
   const updatedDashboard = await (await callWith("/rooms", cookie)).text();
   assert.match(updatedDashboard, /No pending invitations for this GitHub account/);
   assert.match(updatedDashboard, /Open private rooms[\s\S]*href="\/rooms\/web-invited"/);
