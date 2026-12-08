@@ -107,13 +107,15 @@ Workers Logs retain data for seven days by default; see [Workers Logs](https://d
 
 ## Deploy and operate the pilot
 
+Normal deployments run automatically after validated merges to `main`; see the [automated deployment runbook](../../docs/deploy-runbook.md) for credential setup, migration policy, smoke checks, and recovery. Do not run the manual commands below concurrently with that workflow.
+
 The `pilot` environment in [Wrangler configuration](wrangler.jsonc) binds the hosted `lounge-pilot` D1 database and OAuth KV namespace. It serves the custom domain `lounge.hosts.mx`. The default environment uses local placeholder binding IDs.
 
-From this directory, apply new migrations before deploying the Worker:
+For an explicitly authorized manual recovery deployment, apply migrations before deploying the Worker:
 
 ```sh
-npx --yes wrangler@4.170.0 d1 migrations apply lounge-pilot --remote --env pilot
-npx --yes wrangler@4.170.0 deploy --env pilot
+npx --yes wrangler@4.170.0 d1 migrations apply lounge-pilot --remote --env pilot --force
+npx --yes wrangler@4.170.0 deploy --env pilot --keep-vars --strict
 ```
 
 For a fresh deployment, configure these binding names. Existing Worker secrets are preserved across deploys.
