@@ -5,7 +5,7 @@ import { githubAuthorizeUrl, githubCallbackPath, githubIdentity } from "./github
 import type { OAuthEnv } from "./mcp-oauth";
 import { createInvitationDiagnostics, writeInvitationLog, type InvitationLogWriter } from "./observability";
 import { createBoardTask, createRoomProject, claimBoardTask, execute, findRoomHandle, joinableRoom, memberRooms, memberRoomBoard, memberRoomDetail, memberRoomKnowledge, memberRoomTask, moveBoardTask, noteRoomTask, ownerRoomSettings, pendingRoomInvitations, publicRooms, reviewRoomTask, roomMembershipRoster, statusBoardTask, unblockBoardTask, type D1 } from "./store";
-import { createRoomPage, createRoomPath, docsPage, roomJoinPage, roomMembersPage, roomBoardPage, roomBoardUrl, roomKnowledgePage, roomKnowledgeUrl, roomPage, roomSettingsPage, roomTaskPage, roomsPage, webMessage, type RoomDraft } from "./web-pages";
+import { createRoomPage, createRoomPath, docsPage, roomJoinPage, roomMembersPage, roomMembersUrl, roomBoardPage, roomBoardUrl, roomKnowledgePage, roomKnowledgeUrl, roomPage, roomSettingsPage, roomTaskPage, roomsPage, webMessage, type RoomDraft } from "./web-pages";
 
 // Loaded lazily so unit tests that import the web graph never parse markdown;
 // the wrangler Text rule bundles docs/README.md into the Worker as text.
@@ -151,6 +151,54 @@ async function handleRoomSettings(request: Request, db: D1, roomId: string, gith
   return redirect(`/rooms/${encodeURIComponent(draft.handle.toLowerCase())}`);
 }
 
+async function handleRoomMembers(request: Request, db: D1, roomId: string, githubId: string, login: string,
+  env: OAuthEnv, fetcher: typeof fetch) {
+  const roster = await roomMembershipRoster(db, githubId, roomId);
+  if (!roster) return webMessage("Room not found", "This room view may be unavailable to your GitHub account.", 404, login);
+  if (request.method === "GET") return roomMembersPage(login, roster);
+  const form = await request.formData().catch(() => null);
+  const fail = (message: string, status: number, github = "") =>
+    roomMembersPage(login, roster, { message, status, github });
+  if (!form) return fail("Enter the invitation details and try again.", 400);
+  const action = formText(form, "action");
+  const github = formText(form, "github");
+  if (action !== "invite" && action !== "resend" && action !== "revoke") return fail("Choose an invitation action.", 400, github);
+  if (!github) return fail("Enter a GitHub username.", 400);
+  const method = action === "invite" ? "room_invite" : action === "resend" ? "room_invite_resend" : "room_invite_revoke";
+  const findGitHubUser = async (username: string) => {
+    const headers = new Headers({ Accept: "application/vnd.github+json", "User-Agent": "Lounge" });
+    if (env.GITHUB_CLIENT_ID && env.GITHUB_CLIENT_SECRET) {
+      headers.set("Authorization", `Basic ${btoa(`${env.GITHUB_CLIENT_ID}:${env.GITHUB_CLIENT_SECRET}`)}`);
+    }
+    let response;
+    try {
+      response = await fetcher(`https://api.github.com/users/${encodeURIComponent(username)}`,
+        { headers, redirect: "manual", signal: AbortSignal.timeout(8000) });
+    } catch {
+      throw new LoungeError("github_unavailable", "Could not reach GitHub to look up the account. Try again shortly.");
+    }
+    if (response.status === 404) throw new LoungeError("not_found", "GitHub username was not found");
+    if (!response.ok) {
+      throw new LoungeError("github_unavailable", "GitHub could not look up the account. Try again shortly.");
+    }
+    const user = await response.json().catch(() => null);
+    if (!user || !Number.isSafeInteger(user.id) || user.id < 1 || typeof user.login !== "string" || typeof user.type !== "string") {
+      throw new LoungeError("github_unavailable", "GitHub did not return a valid account. Try again shortly.");
+    }
+    if (user.type !== "User") throw new LoungeError("invalid_request", "Invite an individual GitHub account");
+    return { id: String(user.id), login: user.login as string };
+  };
+  try {
+    await execute(db, method, { room: roomId, github },
+      { githubId, login, actor: `github:${githubId}:web` }, findGitHubUser, "web");
+  } catch (error) {
+    if (!(error instanceof LoungeError)) throw error;
+    const status = error.code === "conflict" ? 409 : error.code === "not_found" ? 404 : error.code === "forbidden" ? 403 : 400;
+    return fail(error.message, status, github);
+  }
+  return redirect(roomMembersUrl(roster.room.handle));
+}
+
 async function handleRoomKnowledge(request: Request, url: URL, db: D1, room: string, githubId: string, login: string) {
   const actor = `github:${githubId}:web`;
   const query = url.searchParams.get("q")?.trim() ?? "";
@@ -205,7 +253,7 @@ export async function handleWeb(
   const signOut = path === "/auth/web/sign-out";
   const newRoom = path === createRoomPath;
   const [, slug, view, taskId] = roomPath.exec(path) ?? [];
-  const methods = signOut ? ["POST"] : newRoom || (slug && view !== "members") ? ["GET", "POST"] : ["GET"];
+  const methods = signOut ? ["POST"] : newRoom || slug ? ["GET", "POST"] : ["GET"];
   if (!methods.includes(request.method)) return new Response(null, { status: 405, headers: { Allow: methods.join(", ") } });
   if (!enabled && path !== "/") return webMessage("Web sign-in is unavailable", "Try again later or return to the Lounge homepage.", 503);
   if (request.method === "POST" && request.headers.get("Origin") !== url.origin) {
@@ -335,15 +383,11 @@ export async function handleWeb(
     if (view === "board") return await handleBoard(request, url, db, room.id, githubId, login);
     if (view === "knowledge") return await handleRoomKnowledge(request, url, db, room.id, githubId, login);
     if (view === "settings") return await handleRoomSettings(request, db, room.id, githubId, login);
-    if (view === "members") {
-      const roster = await roomMembershipRoster(db, githubId, room.id);
-      return roster ? roomMembersPage(login, roster)
-        : webMessage("Room not found", "This room view may be unavailable to your GitHub account.", 404, login);
-    }
+    if (view === "members") return await handleRoomMembers(request, db, room.id, githubId, login, env, fetcher);
     const cursor = Number(url.searchParams.get("before"));
     const before = Number.isSafeInteger(cursor) && cursor > 0 ? cursor : null;
     const detail = await memberRoomDetail(db, githubId, room.id, before);
-    if (detail) return roomPage(login, detail, before);
+    if (detail) return roomPage(login, detail, before, url.searchParams.get("joined") === "1");
     const open = await joinableRoom(db, githubId, room.id);
     if (open) {
       if (request.method === "POST") {
@@ -356,7 +400,7 @@ export async function handleWeb(
           if (!(error instanceof LoungeError)) throw error;
           return webMessage("Could not join the room", "This room may be closed or your invitation may have changed. Check My rooms.", 403, login);
         }
-        return redirect("/rooms/" + encodeURIComponent(open.id));
+        return redirect("/rooms/" + encodeURIComponent(open.id) + "?joined=1");
       }
       return roomJoinPage(login, open);
     }
