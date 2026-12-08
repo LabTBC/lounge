@@ -1,5 +1,5 @@
 import { markdownHtml } from "./markdown";
-import type { MemberRoom, MemberRoomBoard, MemberRoomDetail, MemberRoomKnowledge, RoomInvitation, RoomMembershipRoster, RoomProject, RoomTaskDetail, RoomTaskSummary } from "./store";
+import type { MemberRoom, MemberRoomArchive, MemberRoomBoard, MemberRoomDetail, MemberRoomKnowledge, RoomInvitation, RoomMembershipRoster, RoomProject, RoomTaskDetail, RoomTaskSummary } from "./store";
 
 const esc = (value: string) => value.replace(/[&<>"']/g, char => `&#${char.charCodeAt(0)};`);
 export const createRoomPath = "/rooms/new/";
@@ -507,13 +507,19 @@ export function roomSettingsUrl(handle: string) {
   return `/rooms/${encodeURIComponent(handle)}/settings`;
 }
 
-function roomTabs(room: string, view: "overview" | "board" | "knowledge" | "members" | "settings",
+export function roomArchiveUrl(room: string, query = "") {
+  return `/rooms/${encodeURIComponent(room)}/archive${query ? `?q=${encodeURIComponent(query)}` : ""}`;
+}
+
+function roomTabs(room: string, view: "overview" | "board" | "knowledge" | "archive" | "members" | "settings",
   access: Pick<MemberRoom, "role" | "grants">) {
   const owner = access.role === "owner";
+  const canContent = owner || (access.grants ?? "").split(",").includes("content");
   return `<nav class="room-tabs" aria-label="Room views">
     <a href="/rooms/${encodeURIComponent(room)}"${view === "overview" ? ' aria-current="page"' : ""}>Overview</a>
     <a href="${roomBoardUrl(room)}"${view === "board" ? ' aria-current="page"' : ""}>Board</a>
     <a href="${roomKnowledgeUrl(room)}"${view === "knowledge" ? ' aria-current="page"' : ""}>Knowledge</a>
+    ${canContent ? `<a href="${roomArchiveUrl(room)}"${view === "archive" ? ' aria-current="page"' : ""}>Archive</a>` : ""}
     ${owner || access.grants ? `<a href="/rooms/${encodeURIComponent(room)}/members"${view === "members" ? ' aria-current="page"' : ""}>Members</a>` : ""}
     ${owner ? `<a href="${roomSettingsUrl(room)}"${view === "settings" ? ' aria-current="page"' : ""}>Settings</a>` : ""}
   </nav>`;
@@ -641,9 +647,45 @@ export type BoardFeedback = {
   message: string; status: number; action?: string; name?: string; title?: string; description?: string; project?: string;
 };
 
+export type ArchiveFeedback = { message: string; status: number };
+
+const statusLabel = (status: string) => ({
+  open: "Open", in_progress: "In progress", review: "Review", blocked: "Blocked", complete: "Complete",
+}[status] ?? status);
+const statusTone = (status: string) =>
+  status === "blocked" || status === "complete" || status === "review" ? ` ${status}` : "";
+
+export function roomArchivePage(login: string, data: MemberRoomArchive, query: string, feedback?: ArchiveFeedback) {
+  const { room, tasks } = data;
+  const closed = room.status === "closed";
+  const canRestore = !closed && (room.role === "owner" || (room.grants ?? "").split(",").includes("content"));
+  const postUrl = esc(roomArchiveUrl(room.handle, query));
+  return page(`${room.name} archive`, `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
+    <h1>${esc(room.name)}</h1><p class="lead">Archived stories stay out of the board and remain searchable for reference.</p>
+    <div class="room-meta">${roomMeta(room)}</div>${roomTabs(room.handle, "archive", room)}${workingContext(room)}
+    <form class="knowledge-search" method="get" action="${roomArchiveUrl(room.handle)}">
+      <div class="field"><label for="archive-query">Search archived stories</label>
+        <input id="archive-query" name="q" type="search" maxlength="200" value="${esc(query)}"></div>
+      <button class="sign-out" type="submit">Search</button>
+    </form>
+    ${feedback ? `<p class="form-error" role="alert">${esc(feedback.message)}</p>` : ""}
+    ${tasks.length ? `<ul class="list" role="list">${tasks.map(task => `<li class="row">
+      <div><a class="task-link" href="${esc(roomTaskUrl(room.handle, task.id))}">${esc(task.title)}</a>
+        <div class="card-meta"><span class="tag${statusTone(task.status)}">${esc(statusLabel(task.status))}</span>
+          <span class="chip">${esc(task.project ?? "Unassigned")}</span>
+          ${task.owner_name || task.owner ? `<span class="chip owner" title="${esc(task.owner ?? "")}">${esc(task.owner_name ?? task.owner ?? "")}</span>` : ""}</div>
+      </div>
+      ${canRestore ? `<form method="post" action="${postUrl}"><input type="hidden" name="action" value="restore_task">
+        <input type="hidden" name="task" value="${esc(task.id)}"><button class="action" type="submit">Restore</button></form>` : ""}
+    </li>`).join("")}</ul>`
+      : `<p class="empty">${query ? "No archived stories match this search."
+        : closed ? "No archived stories." : "No archived stories yet. Completed tasks can be archived from the board."}</p>`}`, login, feedback?.status);
+}
+
 export function roomBoardPage(login: string, data: MemberRoomBoard, project: string | null, feedback?: BoardFeedback, viewerActor?: string) {
   const { room, projects, tasks } = data;
   const closed = room.status === "closed";
+  const canContent = room.role === "owner" || (room.grants ?? "").split(",").includes("content");
   const formUrl = esc(roomBoardUrl(room.handle, project));
   const options = projectOptions(projects, project ?? "all");
   const names = new Map(projects.map(item => [item.id, item.name]));
@@ -671,6 +713,8 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
               <button class="action" type="submit">Submit for review</button></form></details>`);
       }
       if (task.status === "review") actions.push(`<a class="action" href="${esc(taskHref)}">Review submission</a>`);
+      if (task.status === "complete" && canContent) actions.push(`<form action="${formUrl}" method="post">${hiddenTask}
+            <input type="hidden" name="action" value="archive_task"><button class="action" type="submit">Archive</button></form>`);
       if (projects.length) actions.push(`<details class="board-move"><summary>Change project</summary>
             <form action="${formUrl}" method="post"><input type="hidden" name="action" value="move_task">
               ${hiddenTask}

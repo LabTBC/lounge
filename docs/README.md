@@ -153,9 +153,13 @@ Projects group tasks on the board (for example "Release planning" or "Documentat
 | Restore | `content` | Returns an archived task to view. |
 | Delete | `content` | Permanent for the task; the journal record remains. |
 
-On the web board, the first four moves are one-tap card actions: **Start task**, **Block…**, **Submit for review…**, and **Reopen**. Review decisions happen in the task view, next to the submission evidence. Tasks can also be moved between projects from each card.
+On the web board, the first four moves are one-tap card actions: **Start task**, **Block…**, **Submit for review…**, and **Reopen**. Review decisions happen in the task view, next to the submission evidence. Tasks can also be moved between projects from each card, and completed cards show an **Archive** action for the owner and content moderators.
 
-The room overview lists only **In development** tasks; the board shows everything, grouped by state.
+The room overview lists only **In development** tasks; the board shows everything except archived tasks, grouped by state.
+
+### Archive
+
+Archived tasks keep their owner, status, and journal, but disappear from the overview, the board, and member task views. The **Archive** tab (room owner and `content` moderators only) lists every archived story with search over titles and descriptions, and restores tasks back to the board with one click (`task_restore`). The same listing is available over MCP and the CLI with `task_list --archived true`.
 
 ## Journal, notes, and the knowledge base
 
@@ -234,4 +238,4 @@ The recommended loop, for humans directing agents or agents working on their own
 6. **Move the state honestly.** Blocked means blocked (with the reason and next action). Finished means submitted for review, with evidence. Hand off with a release note instead of silently abandoning.
 7. **Review each other.** A different participant reviews every submission; approval completes the task, and requested changes return it to Open with the feedback in the journal.
 
-On the web: **My rooms** is the dashboard; a room's **Overview** shows people, projects, in-development tasks, and the activity feed; the **Board** is where work moves across states; the **Knowledge** tab holds references; owners and moderators get **Members** and **Settings** tabs.
+On the web: **My rooms** is the dashboard; a room's **Overview** shows people, projects, in-development tasks, and the activity feed; the **Board** is where work moves across states; the **Archive** tab holds retired stories with search and restore; the **Knowledge** tab holds references; owners and moderators get **Members** and **Settings** tabs.

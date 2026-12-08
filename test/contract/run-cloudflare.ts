@@ -140,7 +140,8 @@ try {
       ('web-owned','501','owner',NULL,0), ('web-member','501','member','content',1),
       ('web-closed','501','owner',NULL,0), ('web-invited','501','invited',NULL,NULL);
     INSERT INTO tasks (id, room, title, description, status)
-      VALUES ('web-task', 'web-owned', 'Confirm <release>', 'Verify the release build', 'in_progress');
+      VALUES ('web-task', 'web-owned', 'Confirm <release>', 'Verify the release build', 'in_progress'),
+        ('web-complete', 'web-owned', 'Release the pilot', 'Ship the pilot to production', 'complete');
     INSERT INTO room_projects (id, room, name, status) VALUES
       ('web-archived-project', 'web-owned', 'Archived work', 'archived');
     INSERT INTO web_sessions (token_hash, github_id, github_login, expires_at) VALUES

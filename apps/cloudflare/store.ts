@@ -106,11 +106,10 @@ export type MemberRoomKnowledge = NonNullable<Awaited<ReturnType<typeof memberRo
 
 export async function memberRoomDetail(db: D1, githubId: string, roomId: string, before: number | null) {
   const pageSize = 30;
-  const moderator = contentModerator(await memberAccess(db, githubId, roomId)) ? 1 : 0;
   const [room, tasks, projects, people, participants, events] = await db.batch([
     db.prepare(`SELECT ${memberFields} ${joinedRooms} AND r.id = ?`).bind(githubId, roomId),
     db.prepare(`SELECT id, title FROM tasks WHERE room IN (${allowedRoom})
-      AND status = 'in_progress' AND (? = 1 OR archived = 0) ORDER BY rowid`).bind(githubId, roomId, moderator),
+      AND status = 'in_progress' AND archived = 0 ORDER BY rowid`).bind(githubId, roomId),
     memberProjects(db, githubId, roomId, 0),
     db.prepare(`SELECT github_id, github_login, CASE WHEN grants IS NOT NULL THEN 'moderator' ELSE role END AS role, grants
       FROM room_access WHERE room IN (${allowedRoom}) AND role IN ('owner', 'member')
@@ -209,17 +208,37 @@ export async function memberRoomBoard(db: D1, githubId: string, roomId: string, 
     db.prepare(`SELECT t.id, t.title, t.description, t.status, t.owner, t.project_id, t.archived, m.name AS owner_name
       FROM tasks t
       LEFT JOIN members m ON m.room = t.room AND m.actor = t.owner
-      WHERE t.room IN (${allowedRoom}) AND (? = 1 OR t.archived = 0)
+      WHERE t.room IN (${allowedRoom}) AND t.archived = 0
         AND (? = 1 OR t.project_id IS NULL OR
           EXISTS (SELECT 1 FROM room_projects p WHERE p.id = t.project_id AND p.status = 'active'))
         AND (? IS NULL OR coalesce(t.project_id, '') = ?)
-      ORDER BY t.rowid`).bind(githubId, roomId, moderator, moderator, project, project),
+      ORDER BY t.rowid`).bind(githubId, roomId, moderator, project, project),
   ]);
   const details = room.results[0] as MemberRoom | undefined;
   return details ? { room: details, projects: projects.results as RoomProject[], tasks: tasks.results as BoardTask[] } : null;
 }
 
 export type MemberRoomBoard = NonNullable<Awaited<ReturnType<typeof memberRoomBoard>>>;
+
+// The archive view lists retired tasks for content moderators only, mirroring
+// the memberRoomTask rule that hides archived tasks from other members.
+export async function memberRoomArchive(db: D1, githubId: string, roomId: string, query: string) {
+  if (!contentModerator(await memberAccess(db, githubId, roomId))) return null;
+  const [room, tasks] = await db.batch([
+    db.prepare(`SELECT ${memberFields} ${joinedRooms} AND r.id = ?`).bind(githubId, roomId),
+    db.prepare(`SELECT t.id, t.title, t.description, t.status, t.owner, t.project_id, t.archived, p.name AS project, m.name AS owner_name
+      FROM tasks t
+      LEFT JOIN room_projects p ON p.id = t.project_id AND p.room = t.room
+      LEFT JOIN members m ON m.room = t.room AND m.actor = t.owner
+      WHERE t.room IN (${allowedRoom}) AND t.archived = 1
+        AND (? IS NULL OR instr(lower(t.title || ' ' || t.description), lower(?)) > 0)
+      ORDER BY t.rowid DESC`).bind(githubId, roomId, query || null, query || null),
+  ]);
+  const details = room.results[0] as MemberRoom | undefined;
+  return details ? { room: details, tasks: tasks.results as (BoardTask & { project: string | null })[] } : null;
+}
+
+export type MemberRoomArchive = NonNullable<Awaited<ReturnType<typeof memberRoomArchive>>>;
 
 function eventStatement(db: D1, room: string, author: EventAuthor, kind: string, task: string | null, note: string | null) {
   return db.prepare(`INSERT INTO activity (room, task, actor, kind, message, source, actor_login)
@@ -312,6 +331,24 @@ export async function moveBoardTask(db: D1, room: string, githubId: string, logi
     eventStatement(db, room, webAuthor(githubId, login), "task_project_changed", task, project ? `Moved to ${project.name}` : "Moved to Unassigned"),
   ]);
   return Boolean(updated.results[0]);
+}
+
+export async function archiveBoardTask(db: D1, room: string, githubId: string, login: string, task: string) {
+  const [updated] = await db.batch([
+    db.prepare(`UPDATE tasks SET archived = 1 WHERE room = ? AND id = ? AND archived = 0 AND ${activeRoom} AND ${roomContentMod} RETURNING *`)
+      .bind(room, task, room, room, githubId),
+    eventStatement(db, room, webAuthor(githubId, login), "task_archived", task, null),
+  ]);
+  return updated.results[0] ?? null;
+}
+
+export async function restoreBoardTask(db: D1, room: string, githubId: string, login: string, task: string) {
+  const [updated] = await db.batch([
+    db.prepare(`UPDATE tasks SET archived = 0 WHERE room = ? AND id = ? AND archived = 1 AND ${activeRoom} AND ${roomContentMod} RETURNING *`)
+      .bind(room, task, room, room, githubId),
+    eventStatement(db, room, webAuthor(githubId, login), "task_restored", task, null),
+  ]);
+  return updated.results[0] ?? null;
 }
 
 export async function publicRooms(db: D1, order: "id" | "recent" = "id"): Promise<PublicRoom[]> {

@@ -4,8 +4,8 @@ import { homepage } from "./homepage";
 import { githubAuthorizeUrl, githubCallbackPath, githubIdentity } from "./github-browser";
 import type { OAuthEnv } from "./mcp-oauth";
 import { createInvitationDiagnostics, writeInvitationLog, type InvitationLogWriter } from "./observability";
-import { createBoardTask, createRoomProject, claimBoardTask, execute, findRoomHandle, joinableRoom, memberRooms, memberRoomBoard, memberRoomDetail, memberRoomKnowledge, memberRoomTask, moveBoardTask, noteRoomTask, ownerRoomSettings, pendingRoomInvitations, publicRooms, reviewRoomTask, roomMembershipRoster, statusBoardTask, unblockBoardTask, type D1 } from "./store";
-import { createRoomPage, createRoomPath, docsPage, roomJoinPage, roomMembersPage, roomBoardPage, roomBoardUrl, roomKnowledgePage, roomKnowledgeUrl, roomPage, roomSettingsPage, roomTaskPage, roomsPage, webMessage, type RoomDraft } from "./web-pages";
+import { archiveBoardTask, createBoardTask, createRoomProject, claimBoardTask, execute, findRoomHandle, joinableRoom, memberRooms, memberRoomArchive, memberRoomBoard, memberRoomDetail, memberRoomKnowledge, memberRoomTask, moveBoardTask, noteRoomTask, ownerRoomSettings, pendingRoomInvitations, publicRooms, restoreBoardTask, reviewRoomTask, roomMembershipRoster, statusBoardTask, unblockBoardTask, type D1 } from "./store";
+import { createRoomPage, createRoomPath, docsPage, roomArchivePage, roomArchiveUrl, roomJoinPage, roomMembersPage, roomBoardPage, roomBoardUrl, roomKnowledgePage, roomKnowledgeUrl, roomPage, roomSettingsPage, roomTaskPage, roomsPage, webMessage, type RoomDraft } from "./web-pages";
 
 // Loaded lazily so unit tests that import the web graph never parse markdown;
 // the wrangler Text rule bundles docs/README.md into the Worker as text.
@@ -16,7 +16,7 @@ const loginCookie = "__Host-lounge-web-login";
 const statePrefix = "lounge-web-";
 const loginLifetime = 600;
 const sessionLifetime = 7 * 86400;
-const roomPath = /^\/rooms\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})(?:\/(?:(board|knowledge|members|settings)|tasks\/([A-Za-z0-9_.!~*'()%-]+)))?$/;
+const roomPath = /^\/rooms\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})(?:\/(?:(board|knowledge|members|settings|archive)|tasks\/([A-Za-z0-9_.!~*'()%-]+)))?$/;
 const random = () => (crypto.randomUUID() + crypto.randomUUID()).replaceAll("-", "");
 const now = () => Math.floor(Date.now() / 1000);
 
@@ -125,7 +125,39 @@ async function handleBoard(request: Request, url: URL, db: D1, room: string, git
     }
     return fail("The task could not be moved. Refresh the board and try again.", 409);
   }
+  if (action === "archive_task") {
+    const task = formText(form, "task");
+    if (!task) return fail("Choose a task to archive.", 400);
+    if (await archiveBoardTask(db, room, githubId, login, task)) return redirect(roomBoardUrl(handle, project));
+    return fail("The task could not be archived. Refresh the board and try again.", 409);
+  }
   return fail("Choose a board action.", 400);
+}
+
+async function handleArchive(request: Request, url: URL, db: D1, room: string, githubId: string, login: string) {
+  const query = url.searchParams.get("q")?.trim() ?? "";
+  if (query.length > 200) {
+    return webMessage("Search is too long", "Search archived stories with up to 200 characters.", 400, login);
+  }
+  const archive = await memberRoomArchive(db, githubId, room, query);
+  if (!archive) {
+    return webMessage("Archive unavailable", "The archive is visible to the room owner and moderators with the content permission.", 404, login);
+  }
+  if (request.method === "GET") return roomArchivePage(login, archive, query);
+  if (archive.room.status === "closed") {
+    return roomArchivePage(login, archive, query, { message: "This room is closed.", status: 409 });
+  }
+  const form = await request.formData().catch(() => null);
+  if (!form) return roomArchivePage(login, archive, query, { message: "Enter the archive details and try again.", status: 400 });
+  if (formText(form, "action") === "restore_task") {
+    const task = formText(form, "task");
+    if (!task) return roomArchivePage(login, archive, query, { message: "Choose a story to restore.", status: 400 });
+    if (await restoreBoardTask(db, room, githubId, login, task)) {
+      return redirect(roomArchiveUrl(archive.room.handle, query));
+    }
+    return roomArchivePage(login, archive, query, { message: "The story could not be restored. Refresh the archive and try again.", status: 409 });
+  }
+  return roomArchivePage(login, archive, query, { message: "Choose an archive action.", status: 400 });
 }
 
 async function handleRoomSettings(request: Request, db: D1, roomId: string, githubId: string, login: string) {
@@ -333,6 +365,7 @@ export async function handleWeb(
       return roomTaskPage(login, room.handle, task, url.searchParams.get("from") === "board", url.searchParams.get("project"));
     }
     if (view === "board") return await handleBoard(request, url, db, room.id, githubId, login);
+    if (view === "archive") return await handleArchive(request, url, db, room.id, githubId, login);
     if (view === "knowledge") return await handleRoomKnowledge(request, url, db, room.id, githubId, login);
     if (view === "settings") return await handleRoomSettings(request, db, room.id, githubId, login);
     if (view === "members") {
