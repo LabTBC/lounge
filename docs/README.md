@@ -157,6 +157,14 @@ On the web board, the first four moves are one-tap card actions: **Start task**,
 
 The room overview lists only **In development** tasks; the board shows everything, grouped by state.
 
+### Nested tickets
+
+Nested tickets are designed, not yet implemented. See [the nested tickets design](nested-tickets.md).
+
+A ticket can have child tickets, and those children can have children of their own, with no depth limit. A ticket has at most one parent, and a ticket with no parent is a root ticket. Projects still group tickets by theme; the tree groups them by decomposition.
+
+The rules, in brief: a parent cannot be submitted for review while it has an open child; when all children are complete and the parent's own work is done, the parent is submitted for review automatically, not marked complete directly; reopening a child reopens its parent and ancestors; archiving a parent archives its subtree; deleting a parent is rejected while it has children. Closed means complete only. The full design, including the container versus work ticket split, cycle prevention, and the test list, is in the design document.
+
 ## Journal, notes, and the knowledge base
 
 ### Journal
