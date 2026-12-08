@@ -125,14 +125,19 @@ function page(title: string, content: string, login: string | null, status = 200
     .task-section { margin-top:2.45rem; }
     .section-heading { display:flex; align-items:center; justify-content:space-between; gap:.8rem; }
     .section-heading .group-count { padding:.08rem .5rem; border:1px solid var(--line); border-radius:1rem; background:white; }
-    .task-group + .task-group { margin-top:1.5rem; }
-    .task-group-title { display:flex; align-items:baseline; flex-wrap:wrap; gap:.2rem .55rem; margin:0; font-size:1.02rem; letter-spacing:-.01em; }
-    .task-group-title .group-count { color:var(--muted); font-size:.82rem; font-weight:400; }
-    .overview-list { list-style:none; padding:0; margin:.4rem 0 0; }
-    .overview-list li { display:flex; flex-wrap:wrap; align-items:center; gap:.35rem .7rem; padding:.6rem 0; border-top:1px solid var(--line); overflow-wrap:anywhere; }
-    .overview-list li:first-child { border-top:0; }
-    .overview-list .task-link { flex:1 1 auto; }
-    .overview-list .chip.owner { margin-inline-start:auto; }
+    .overview-dashboard { display:grid; grid-template-columns:repeat(auto-fill,minmax(15.5rem,1fr)); gap:1rem; margin-top:1.1rem; }
+    .overview-card { display:flex; flex-direction:column; gap:.55rem; padding:.85rem .9rem; border:1px solid var(--line); border-radius:.6rem; background:white; }
+    .overview-card-title { display:flex; align-items:baseline; flex-wrap:wrap; gap:.2rem .55rem; color:var(--ink); font-weight:650; text-decoration:none; overflow-wrap:anywhere; }
+    .overview-card-title:hover { color:var(--deep); text-decoration:underline; text-underline-offset:.2em; }
+    .overview-card-title .group-count { color:var(--muted); font-size:.82rem; font-weight:400; }
+    .lane-stats { display:flex; flex-wrap:wrap; gap:.35rem; }
+    .lane-stat { display:flex; align-items:center; gap:.3rem; padding:.14rem .5rem; border:1px solid transparent; border-radius:.45rem; font-size:.8rem; color:var(--deep); background:#eae3fa; }
+    .lane-stat .lane-count { font-weight:700; font-variant-numeric:tabular-nums; }
+    .lane-stat.in_progress { color:#38247f; background:#eae4f5; }
+    .lane-stat.review { color:#6b4c11; background:#f9efdb; }
+    .lane-stat.blocked { color:#782f1d; background:#f5e8e4; }
+    .lane-stat.complete { color:#245744; background:#dfefe7; }
+    .lane-stat.zero { color:var(--muted); background:var(--paper); border-color:var(--line); border-style:dashed; }
     .task-link { display:block; min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; color:var(--ink); font-weight:650; text-decoration:none; }
     .task-link:hover { background:#ebe5fb; color:var(--deep); text-decoration:underline; text-underline-offset:.2em; }
     .task-more { margin-top:.85rem; font-size:.92rem; }
@@ -690,13 +695,15 @@ const statusLabel = (status: string) => ({
 const statusTone = (status: string) =>
   status === "blocked" || status === "complete" || status === "review" ? ` ${status}` : "";
 
-// High-level overview for the room dashboard: one compact group per project
-// (plus Unassigned) with a per-lane count summary and one row per task.
-function laneSummary(rows: MemberRoomDetail["tasks"]) {
+// High-level overview for the room dashboard: one compact card per project
+// (plus Unassigned) with a per-lane count strip. Task rows stay on the board.
+const laneStates = [
+  ["open", "Open"], ["in_progress", "In progress"], ["review", "Review"], ["blocked", "Blocked"], ["complete", "Complete"],
+] as const;
+function laneStats(rows: MemberRoomDetail["tasks"]) {
   const counts = new Map<string, number>();
   for (const row of rows) counts.set(row.status, (counts.get(row.status) ?? 0) + 1);
-  return Object.entries({ open: "open", in_progress: "in progress", review: "review", blocked: "blocked", complete: "complete" })
-    .filter(([lane]) => counts.has(lane)).map(([lane, label]) => `${counts.get(lane)} ${label}`).join(" · ");
+  return laneStates.map(([lane, label]) => ({ lane, label, count: counts.get(lane) ?? 0 }));
 }
 
 export function roomArchivePage(login: string, data: MemberRoomArchive, query: string, feedback?: ArchiveFeedback) {
@@ -814,19 +821,15 @@ export function roomPage(login: string, detail: MemberRoomDetail, before: number
   const recent = history.slice(0, 5);
   const earlier = history.slice(5);
   const projectNames = new Map(projects.map(project => [project.id, project.name]));
-  const groups = projects.map(project => ({ name: project.name, rows: tasks.filter(task => task.project_id === project.id) }))
+  const groups = projects.map(project => ({ name: project.name, id: project.id, rows: tasks.filter(task => task.project_id === project.id) }))
     .filter(group => group.rows.length);
   const unassigned = tasks.filter(task => !task.project_id || !projectNames.has(task.project_id));
-  if (unassigned.length) groups.push({ name: "Unassigned", rows: unassigned });
+  if (unassigned.length) groups.push({ name: "Unassigned", id: null, rows: unassigned });
   const overview = groups.map(group => `
-        <div class="task-group">
-          <h3 class="task-group-title">${esc(group.name)}<span class="group-count">${laneSummary(group.rows)}</span></h3>
-          <ul class="overview-list" role="list">${group.rows.map(task => {
-            const owner = task.owner_name ?? task.owner;
-            return `<li><a class="task-link" href="${esc(roomTaskUrl(room.handle, task.id))}">${esc(task.title)}</a>
-              <span class="tag${statusTone(task.status)}">${esc(statusLabel(task.status))}</span>
-              ${owner ? `<span class="chip owner" title="${esc(task.owner ?? "")}">${esc(owner)}</span>` : ""}</li>`;
-          }).join("")}</ul>
+        <div class="overview-card">
+          <a class="overview-card-title" href="${esc(group.id ? roomBoardUrl(room.handle, group.id) : roomBoardUrl(room.handle))}">${esc(group.name)}<span class="group-count">${group.rows.length}</span></a>
+          <div class="lane-stats" role="list">${laneStats(group.rows).map(({ lane, label, count }) =>
+            `<span class="lane-stat ${lane}${count ? "" : " zero"}" role="listitem"><span class="lane-count">${count}</span>${label}</span>`).join("")}</div>
         </div>`).join("");
   return page(room.name, `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
     <h1>${esc(room.name)}</h1>${documentMarkdown(room.goal, "lead room-goal")}<div class="room-meta">${roomMeta(room)}</div>${roomTabs(room.handle, "overview", room)}${workingContext(room)}
