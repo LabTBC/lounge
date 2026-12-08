@@ -4,9 +4,13 @@ import type { MemberRoom, MemberRoomArchive, MemberRoomBoard, MemberRoomDetail, 
 const esc = (value: string) => value.replace(/[&<>"']/g, char => `&#${char.charCodeAt(0)};`);
 export const createRoomPath = "/rooms/new/";
 export type RoomDraft = {
-  name: string; room: string; goal: string; context: string; visibility: string; "public-description": string; "self-join": boolean;
+  name: string; room: string; goal: string; "product-requirement": string; "expected-output": string;
+  background: string; "out-of-scope": string; "done-looks-like": string;
+  context: string; visibility: string; "public-description": string; "self-join": boolean;
 };
-const emptyDraft: RoomDraft = { name: "", room: "", goal: "", context: "", visibility: "private", "public-description": "", "self-join": true };
+const emptyDraft: RoomDraft = { name: "", room: "", goal: "", "product-requirement": "", "expected-output": "",
+  background: "", "out-of-scope": "", "done-looks-like": "",
+  context: "", visibility: "private", "public-description": "", "self-join": true };
 
 function documentMarkdown(source: string, classes = "") {
   const body = markdownHtml(source);
@@ -414,6 +418,11 @@ export function createRoomPage(login: string, draft = emptyDraft, error?: { mess
             <p class="hint" id="id-hint">The unique handle for the room link. Use lowercase letters, numbers, underscores, and hyphens.</p></div>
         </div>
         <div class="field"><label for="goal">Goal <span class="optional">Markdown supported</span></label><textarea id="goal" name="goal" rows="2" required aria-describedby="goal-hint">${esc(draft.goal)}</textarea><p class="hint" id="goal-hint">Describe the outcome everyone is working toward. Links, headings, and images are supported.</p></div>
+        <div class="field"><label for="product-requirement">Product requirement</label><textarea id="product-requirement" name="product-requirement" rows="2" required>${esc(draft["product-requirement"])}</textarea><p class="hint">What the room must produce or change.</p></div>
+        <div class="field"><label for="expected-output">Expected output</label><textarea id="expected-output" name="expected-output" rows="2" required>${esc(draft["expected-output"])}</textarea><p class="hint">The concrete deliverable that counts as done.</p></div>
+        <div class="field"><label for="background">Background</label><textarea id="background" name="background" rows="2" required>${esc(draft.background)}</textarea><p class="hint">Background for the work. Enter none if there is none.</p></div>
+        <div class="field"><label for="out-of-scope">Out of scope</label><textarea id="out-of-scope" name="out-of-scope" rows="2" required>${esc(draft["out-of-scope"])}</textarea><p class="hint">What this room will not do. Enter none if there is none.</p></div>
+        <div class="field"><label for="done-looks-like">Done looks like</label><textarea id="done-looks-like" name="done-looks-like" rows="2" required>${esc(draft["done-looks-like"])}</textarea><p class="hint">What done looks like. Enter none if there is none.</p></div>
         <fieldset><legend>Visibility</legend>
           <div class="visibility-choice"><input id="private" name="visibility" type="radio" value="private"${isPublic ? "" : " checked"}>
             <label for="private">Private<small>Only members and invitees can discover the room.</small></label></div>
@@ -591,7 +600,7 @@ export function roomMembersPage(login: string, { room, members, invitations }: R
     </div>`, login);
 }
 
-export function roomSettingsPage(login: string, room: Pick<MemberRoom, "name" | "handle" | "goal" | "context">, draft = room,
+export function roomSettingsPage(login: string, room: Pick<MemberRoom, "name" | "handle" | "goal" | "context" | "product-requirement" | "expected-output" | "background" | "out-of-scope" | "done-looks-like">, draft = room,
   error?: { message: string; status: number }) {
   return page("Room settings", `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
     <h1>Room settings</h1><p class="lead">${esc(room.name)}</p>${roomTabs(room.handle, "settings", { role: "owner", grants: null })}
@@ -603,6 +612,11 @@ export function roomSettingsPage(login: string, room: Pick<MemberRoom, "name" | 
           pattern="[A-Za-z0-9][A-Za-z0-9_\\-]{0,63}" aria-describedby="handle-hint" autocapitalize="none" spellcheck="false" value="${esc(draft.handle)}">
           <p class="hint" id="handle-hint">This unique name appears in room links. Start with a letter or number. Use letters, numbers, underscores, and hyphens. Old links still work.</p></div>
         <div class="field"><label for="goal">Room goal <span class="optional">Markdown supported</span></label><textarea id="goal" name="goal" rows="2" required>${esc(draft.goal)}</textarea></div>
+        <div class="field"><label for="product-requirement">Product requirement</label><textarea id="product-requirement" name="product-requirement" rows="2">${esc(draft["product-requirement"] ?? "")}</textarea></div>
+        <div class="field"><label for="expected-output">Expected output</label><textarea id="expected-output" name="expected-output" rows="2">${esc(draft["expected-output"] ?? "")}</textarea></div>
+        <div class="field"><label for="background">Background</label><textarea id="background" name="background" rows="2">${esc(draft.background ?? "")}</textarea><p class="hint">Enter none if there is none.</p></div>
+        <div class="field"><label for="out-of-scope">Out of scope</label><textarea id="out-of-scope" name="out-of-scope" rows="2">${esc(draft["out-of-scope"] ?? "")}</textarea><p class="hint">Enter none if there is none.</p></div>
+        <div class="field"><label for="done-looks-like">Done looks like</label><textarea id="done-looks-like" name="done-looks-like" rows="2">${esc(draft["done-looks-like"] ?? "")}</textarea><p class="hint">Enter none if there is none.</p></div>
         <div class="field"><label for="context">Shared working context <span class="optional">Optional · Markdown supported</span></label>
           <textarea id="context" name="context" rows="4" aria-describedby="context-hint">${esc(draft.context)}</textarea>
           <p class="hint" id="context-hint">Include the mission, principles, or working instructions that apply to every task.</p></div>
@@ -619,9 +633,14 @@ export function roomKnowledgeUrl(handle: string, query = "", entry: string | nul
 }
 
 function workingContext(room: MemberRoom, includeGoal = false) {
-  if (!includeGoal && !room.context) return "";
+  const brief = (label: string, value: string | undefined) =>
+    value && value.trim().toLowerCase() !== "none" ? `<p><strong>${label}</strong> ${esc(value)}</p>` : "";
+  const briefHtml = brief("Product requirement", room["product-requirement"]) + brief("Expected output", room["expected-output"])
+    + brief("Background", room.background) + brief("Out of scope", room["out-of-scope"]) + brief("Done looks like", room["done-looks-like"]);
+  if (!includeGoal && !room.context && !briefHtml) return "";
   return `<details class="working-context"><summary>Shared room context</summary>
     ${includeGoal ? `<h2 class="context-label">Room goal</h2>${documentMarkdown(room.goal)}` : ""}
+    ${briefHtml}
     ${room.context ? documentMarkdown(room.context) : ""}</details>`;
 }
 
