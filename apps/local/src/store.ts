@@ -174,6 +174,17 @@ export function openStore(path: string) {
         return event(room, null, actor, "room_left");
       case "room_log":
         return event(room, null, actor, "room_note", message);
+      case "room_brief_check": {
+        // A first-join check, not a test and not a blocker: the joiner writes
+        // the brief in their own words, the entry goes in the journal, and an
+        // owner or moderator compares it with the room goal and context.
+        const answers = { goal: a.goal ?? "", requirement: a.requirement ?? "", output: a.output ?? "", role: a.role ?? "" };
+        const note = ["Goal", "Requirement", "Expected output", "My role"]
+          .map((label, index) => `${label}: ${Object.values(answers)[index]}`).join("\n");
+        const entry = event(room, null, actor, "brief_check", note);
+        return { ...entry, answers, needs_review: true,
+          room_goal: currentRoom.goal, room_context: currentRoom.context, role: "member", grants: null };
+      }
       case "task_create": {
         const id = crypto.randomUUID();
         run("INSERT INTO tasks (id, room, title, description) VALUES (?, ?, ?, ?)", id, room, title, description ?? "");
