@@ -15,9 +15,7 @@ test("homepage release example makes ownership and the next handoff visible", as
   const html = await homepage().text();
   expect(html).toContain('aria-label="Release prep tasks"');
   expect(html).toContain("3 collaborators");
-  expect(html).toContain("Story 1");
-  expect(html).toContain("Story 2");
-  expect(html).toContain("Story 3");
+  expect(html).toContain("Check the macOS build");
   expect(html).toContain("Completed by Maya · build agent");
   expect(html).toContain("Owned by Eli · release engineer");
   expect(html).toContain("Unassigned · ready to claim");
