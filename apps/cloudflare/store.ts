@@ -22,12 +22,12 @@ type ActivitySource = "web" | "mcp" | "api";
 type EventAuthor = { actor: string; source: ActivitySource; login: string | null };
 export type PublicRoom = { id: string; name: string; description: string };
 export type MemberRoom = { id: string; handle: string; name: string; goal: string; context: string; status: string; visibility: string; role: string; grants: string | null };
-export type RoomTask = { title: string; description: string; status: string; owner: string | null; archived: number };
+export type RoomTask = { title: string; description: string; status: string; owner: string | null; archived: number; story_number: number };
 type RoomPerson = { github_id: string; github_login: string | null; role: string; grants: string | null };
 type RoomParticipant = { actor: string; name: string };
 type RoomEvent = {
   id: number; actor: string; actor_login: string | null; participant_name: string | null; kind: string; message: string | null;
-  created_at: string; source: ActivitySource | null; task: string | null; task_title: string | null;
+  created_at: string; source: ActivitySource | null; task: string | null; task_number: number | null;
 };
 
 const joinedRooms = `FROM rooms r JOIN room_access a ON a.room = r.id
@@ -108,8 +108,10 @@ export async function memberRoomDetail(db: D1, githubId: string, roomId: string,
   const pageSize = 30;
   const [room, tasks, projects, people, participants, events] = await db.batch([
     db.prepare(`SELECT ${memberFields} ${joinedRooms} AND r.id = ?`).bind(githubId, roomId),
-    db.prepare(`SELECT id, title FROM tasks WHERE room IN (${allowedRoom})
-      AND status = 'in_progress' AND archived = 0 ORDER BY rowid`).bind(githubId, roomId),
+    db.prepare(`SELECT t.id, (SELECT count(*) FROM tasks earlier
+        WHERE earlier.room = t.room AND earlier.rowid <= t.rowid) AS story_number
+      FROM tasks t WHERE t.room IN (${allowedRoom})
+      AND t.status = 'in_progress' AND t.archived = 0 ORDER BY t.rowid`).bind(githubId, roomId),
     memberProjects(db, githubId, roomId, 0),
     db.prepare(`SELECT github_id, github_login, CASE WHEN grants IS NOT NULL THEN 'moderator' ELSE role END AS role, grants
       FROM room_access WHERE room IN (${allowedRoom}) AND role IN ('owner', 'member')
@@ -117,7 +119,8 @@ export async function memberRoomDetail(db: D1, githubId: string, roomId: string,
         github_login COLLATE NOCASE, github_id`).bind(githubId, roomId),
     db.prepare(`SELECT actor, name FROM members WHERE room IN (${allowedRoom}) ORDER BY name COLLATE NOCASE, actor`).bind(githubId, roomId),
     db.prepare(`SELECT activity.id, activity.actor, activity.actor_login, members.name AS participant_name, activity.kind, activity.message,
-      activity.created_at, activity.source, activity.task, tasks.title AS task_title
+      activity.created_at, activity.source, activity.task,
+      (SELECT count(*) FROM tasks numbered WHERE numbered.room = tasks.room AND numbered.rowid <= tasks.rowid) AS task_number
       FROM activity LEFT JOIN tasks ON tasks.room = activity.room AND tasks.id = activity.task
       LEFT JOIN members ON members.room = activity.room AND members.actor = activity.actor
       WHERE activity.room IN (${allowedRoom}) AND activity.id < coalesce(?, 9223372036854775807)
@@ -154,14 +157,16 @@ export type MemberRoomDetail = NonNullable<Awaited<ReturnType<typeof memberRoomD
 
 export type RoomProject = { id: string; name: string; status: string };
 type BoardTask = RoomTask & { id: string; project_id: string | null; owner_name: string | null };
-export type RoomTaskSummary = { id: string; title: string };
+export type RoomTaskSummary = { id: string; story_number: number };
 
 export type RoomTaskDetail = NonNullable<Awaited<ReturnType<typeof memberRoomTask>>>;
 
 export async function memberRoomTask(db: D1, githubId: string, roomId: string, taskId: string) {
   const access = await memberAccess(db, githubId, roomId);
   const moderator = contentModerator(access) ? 1 : 0;
-  const task = await db.prepare(`SELECT t.id, t.title, t.description, t.status, t.owner, t.archived, p.name AS project, m.name AS owner_name,
+  const task = await db.prepare(`SELECT t.id, t.title, t.description, t.status, t.owner, t.archived,
+      (SELECT count(*) FROM tasks earlier WHERE earlier.room = t.room AND earlier.rowid <= t.rowid) AS story_number,
+      p.name AS project, m.name AS owner_name,
       (SELECT id FROM activity a WHERE a.room = t.room AND a.task = t.id AND a.kind = 'task_review' ORDER BY id DESC LIMIT 1) AS submission_id,
       (SELECT message FROM activity a WHERE a.room = t.room AND a.task = t.id AND a.kind = 'task_review' ORDER BY id DESC LIMIT 1) AS submission
     FROM tasks t
@@ -205,7 +210,9 @@ export async function memberRoomBoard(db: D1, githubId: string, roomId: string, 
   const [room, projects, tasks] = await db.batch([
     db.prepare(`SELECT ${memberFields} ${joinedRooms} AND r.id = ?`).bind(githubId, roomId),
     memberProjects(db, githubId, roomId, moderator),
-    db.prepare(`SELECT t.id, t.title, t.description, t.status, t.owner, t.project_id, t.archived, m.name AS owner_name
+    db.prepare(`SELECT t.id, t.title, t.description, t.status, t.owner, t.project_id, t.archived,
+      (SELECT count(*) FROM tasks earlier WHERE earlier.room = t.room AND earlier.rowid <= t.rowid) AS story_number,
+      m.name AS owner_name
       FROM tasks t
       LEFT JOIN members m ON m.room = t.room AND m.actor = t.owner
       WHERE t.room IN (${allowedRoom}) AND t.archived = 0
@@ -226,7 +233,9 @@ export async function memberRoomArchive(db: D1, githubId: string, roomId: string
   if (!contentModerator(await memberAccess(db, githubId, roomId))) return null;
   const [room, tasks] = await db.batch([
     db.prepare(`SELECT ${memberFields} ${joinedRooms} AND r.id = ?`).bind(githubId, roomId),
-    db.prepare(`SELECT t.id, t.title, t.description, t.status, t.owner, t.project_id, t.archived, p.name AS project, m.name AS owner_name
+    db.prepare(`SELECT t.id, t.title, t.description, t.status, t.owner, t.project_id, t.archived,
+      (SELECT count(*) FROM tasks earlier WHERE earlier.room = t.room AND earlier.rowid <= t.rowid) AS story_number,
+      p.name AS project, m.name AS owner_name
       FROM tasks t
       LEFT JOIN room_projects p ON p.id = t.project_id AND p.room = t.room
       LEFT JOIN members m ON m.room = t.room AND m.actor = t.owner

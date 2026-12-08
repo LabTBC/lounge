@@ -78,17 +78,19 @@ export async function verifyWebRooms(origin: string) {
   assert.doesNotMatch(roomHtml, /<h2 id="projects">/);
   const taskSection = /<section class="task-section"[^>]*>([\s\S]*?)<\/section>/.exec(roomHtml)?.[1];
   assert.ok(taskSection);
-  assert.match(taskSection, /<h2 id="tasks">In development<\/h2>/);
-  assert.ok(taskSection.includes('href="/rooms/web-owned/tasks/web-task" title="Confirm &#60;release&#62;">Confirm &#60;release&#62;</a>'));
-  assert.doesNotMatch(taskSection, /Verify the release build|In progress|Assigned to|class="tag"/);
-  assert.match(roomHtml, /Open, review, blocked, and completed tasks are on the <a href="\/rooms\/web-owned\/board">board<\/a>/);
+  assert.match(taskSection, /<h2 id="tasks">Stories in development<\/h2>/);
+  assert.match(taskSection, /<span class="group-count">1 story<\/span>/);
+  assert.ok(taskSection.includes('href="/rooms/web-owned/tasks/web-task">Story 1</a>'));
+  assert.doesNotMatch(taskSection, /Confirm &#60;release&#62;|Verify the release build|In progress|Assigned to|class="tag"/);
+  assert.match(roomHtml, /See every story and lane on the <a href="\/rooms\/web-owned\/board">board<\/a>/);
   assert.match(roomHtml, /href="\/rooms\/web-owned\/board">Board/);
   assert.match(await (await call("/rooms/web-owned/tasks/web-task")).text(), /Sign in with GitHub/);
   const taskResponse = await callWith("/rooms/web-owned/tasks/web-task", cookie);
   assert.equal(taskResponse.status, 200);
   const taskHtml = await taskResponse.text();
-  assert.match(taskHtml, /<title>Confirm &\#60;release&\#62; · Lounge<\/title>/);
-  assert.match(taskHtml, /<h1 id="task-title">Confirm &\#60;release&\#62;<\/h1>/);
+  assert.match(taskHtml, /<title>Story 1 · Lounge<\/title>/);
+  assert.match(taskHtml, /<h1 id="task-title">Story 1<\/h1>/);
+  assert.doesNotMatch(taskHtml, /Confirm &\#60;release&\#62;/);
   assert.match(taskHtml, /In progress[\s\S]*Unassigned[\s\S]*Verify the release build/);
   assert.doesNotMatch(taskHtml, /Assigned to|>Archived</);
   assert.match(taskHtml, /href="\/rooms\/web-owned#tasks">Back to room</);
@@ -107,11 +109,10 @@ export async function verifyWebRooms(origin: string) {
   assert.ok(roomActivity);
   assert.doesNotMatch(roomActivity, /<details class="activity-more">/);
   assert.equal([...roomActivity.matchAll(/<li>/g)].length, 4);
-  assert.match(roomActivity, /<details class="note-card"><summary><span class="event-note note-preview">Pilot rollout decision/);
-  assert.match(roomActivity, /<span class="note-toggle"><\/span><\/summary>\s*<p class="event-note">Pilot rollout decision/);
+  assert.match(roomActivity, /<details class="note-card"><summary><span class="note-toggle">Read full note<\/span><\/summary><div class="markdown-body event-note"><p>Pilot rollout decision/);
   assert.match(roomActivity, /Expand a card to read the full note exactly as it was posted[\s\S]*?<\/details>/);
   assert.equal([...roomActivity.matchAll(/<details class="note-card">/g)].length, 1);
-  assert.match(await (await callWith("/rooms/web-member", cookie)).text(), /No tasks in development right now/);
+  assert.match(await (await callWith("/rooms/web-member", cookie)).text(), /No stories are in development/);
   const rosterPath = "/rooms/web-owned/members";
   assert.match(await (await call(rosterPath)).text(), /next=%2Frooms%2Fweb-owned%2Fmembers/);
   assert.match(roomHtml, /href="\/rooms\/web-owned\/members">Members/);
@@ -186,19 +187,23 @@ export async function verifyWebRooms(origin: string) {
   const createdHtml = await createdRoom.text();
   assert.match(await (await callWith("/rooms/web-created-private/members", cookie)).text(),
     /@oauth-test[\s\S]*Joined <time datetime="\d{4}-\d{2}-\d{2}T[\s\S]*Owner/);
-  assert.match(createdHtml, /Web-created private room[\s\S]*Owner[\s\S]*Private[\s\S]*No tasks/);
+  assert.match(createdHtml, /Web-created private room[\s\S]*Owner[\s\S]*Private[\s\S]*No stories/);
   assert.match(createdHtml, /Room created[\s\S]*@oauth-test[\s\S]*source-web/);
   assert.equal((await post(draft, cookie)).status, 409);
-  const publicRoom = await post({ ...draft, room: "web-created-public", name: "Web-created public room", visibility: "public", "public-description": "Public summary", "self-join": "on" }, cookie);
+  const publicDescription = "## Public summary\n[Read the guide](https://example.com/public-guide)\n\n![Public diagram](https://images.example.com/public.png)";
+  const publicRoom = await post({ ...draft, room: "web-created-public", name: "Web-created public room", visibility: "public", "public-description": publicDescription, "self-join": "on" }, cookie);
   assert.equal(publicRoom.status, 303);
   assert.equal(publicRoom.headers.get("Location"), "/rooms/web-created-public");
   const visitor = "__Host-lounge-session=" + "b".repeat(64);
-  assert.match(await (await callWith("/rooms/web-created-public", visitor)).text(), /Join Web-created public room/);
+  const publicJoinPage = await (await callWith("/rooms/web-created-public", visitor)).text();
+  assert.match(publicJoinPage, /Join Web-created public room/);
+  assert.match(publicJoinPage, /<h3>Public summary<\/h3><p><a href="https:\/\/example.com\/public-guide" target="_blank" rel="noopener noreferrer">Read the guide<\/a><\/p>/);
+  assert.match(publicJoinPage, /href="https:\/\/images.example.com\/public.png"[^>]*><img class="markdown-image" src="https:\/\/images.example.com\/public.png"/);
   const kbPath = "/rooms/web-created-public/knowledge";
   const knowledgePost = (details: Record<string, string>, credential = cookie) => call(kbPath, {
     method: "POST", headers: { Origin: origin, Cookie: credential }, body: new URLSearchParams(details),
   });
-  const entry = { title: "Release checklist", keywords: "architecture, rollback", body: "A private checklist <script>alert(1)</script>" };
+  const entry = { title: "Release checklist", keywords: "architecture, rollback", body: "## Checklist\n[Open runbook](https://example.com/runbook)\n\n![Checklist](https://images.example.com/checklist.png)\n\n<script>alert(1)</script>" };
   assert.equal((await callWith(kbPath, visitor)).status, 404);
   const createdEntry = await knowledgePost(entry);
   assert.equal(createdEntry.status, 303);
@@ -209,7 +214,7 @@ export async function verifyWebRooms(origin: string) {
     method: "POST", headers: { Origin: origin, Cookie: visitor }, body: new URLSearchParams({ action: "join" }),
   });
   assert.equal(joinedOnWeb.status, 303);
-  assert.match(await (await callWith("/rooms/web-created-public", visitor)).text(), /@web-visitor[\s\S]*No tasks/);
+  assert.match(await (await callWith("/rooms/web-created-public", visitor)).text(), /@web-visitor[\s\S]*No stories/);
   assert.match(await (await callWith("/rooms/web-created-public/members", cookie)).text(),
     /@web-visitor[\s\S]*Joined <time datetime="\d{4}-\d{2}-\d{2}T/);
   assert.equal((await callWith("/rooms/web-created-public/members", visitor)).status, 404);
@@ -219,7 +224,9 @@ export async function verifyWebRooms(origin: string) {
   assert.match(results, /Search results[\s\S]*Release checklist/);
   assert.match(await (await callWith(kbPath + "?q=unrelated", visitor)).text(), /No entries match/);
   const document = await (await callWith(entryPath, visitor)).text();
-  assert.match(document, /A private checklist &#60;script&#62;/);
+  assert.match(document, /<h3>Checklist<\/h3><p><a href="https:\/\/example.com\/runbook" target="_blank" rel="noopener noreferrer">Open runbook<\/a><\/p>/);
+  assert.match(document, /href="https:\/\/images.example.com\/checklist.png"[^>]*><img class="markdown-image" src="https:\/\/images.example.com\/checklist.png"/);
+  assert.match(document, /&#60;script&#62;alert\(1\)&#60;\/script&#62;/);
   assert.doesNotMatch(document, /Edit entry|<script>alert/);
   assert.equal((await knowledgePost(entry, visitor)).status, 403);
   const id = new URL(entryPath, origin).searchParams.get("entry")!;
@@ -232,7 +239,10 @@ export async function verifyWebRooms(origin: string) {
   assert.equal(inviteOnly.status, 303);
   assert.equal((await callWith("/rooms/web-invite-only", visitor)).status, 404);
   const directory = (await (await call("/v1/public/rooms")).json()).rooms;
-  assert.ok(directory.some((room: { id: string; description: string }) => room.id === "web-created-public" && room.description === "Public summary"));
+  assert.ok(directory.some((room: { id: string; description: string }) => room.id === "web-created-public" && room.description === publicDescription));
+  const publicHomepage = await (await call("/")).text();
+  assert.match(publicHomepage, /<h3>Public summary<\/h3><p><a href="https:\/\/example.com\/public-guide" target="_blank" rel="noopener noreferrer">Read the guide<\/a><\/p>/);
+  assert.match(publicHomepage, /href="https:\/\/images.example.com\/public.png"[^>]*><img class="markdown-image" src="https:\/\/images.example.com\/public.png"/);
   assert.doesNotMatch(JSON.stringify(directory), /web-created-private|Member-only instructions|Plan the release/);
 
   const boardPost = (details: Record<string, string>, path = boardPath, source = origin) => call(path, {
@@ -252,7 +262,7 @@ export async function verifyWebRooms(origin: string) {
     assert.ok(id);
     return { id, location };
   };
-  assert.match(await loadBoard(boardPath), /Unassigned[\s\S]*Confirm &\#60;release&\#62;/);
+  assert.match(await loadBoard(boardPath), /Unassigned[\s\S]*Story 1/);
   const invitation = "/rooms/web-invited";
   const accept = (credential: string, source = origin) => call(invitation, {
     method: "POST", headers: { Origin: source, Cookie: credential }, body: new URLSearchParams({ action: "join" }),
@@ -293,9 +303,9 @@ export async function verifyWebRooms(origin: string) {
   assert.equal((await boardPost({ action: "create_task", title: "Write docs", project: docs.id })).status, 303);
   const allBoard = await loadBoard(boardPath);
   assert.match(allBoard, /class="shell shell-wide"/);
-  assert.match(allBoard, /Prepare release/);
-  assert.match(allBoard, /Write docs/);
-  assert.doesNotMatch(allBoard, /Cross-room task|Other room project|Verify the release build|Assigned to/);
+  assert.match(allBoard, /Story 3/);
+  assert.match(allBoard, /Story 4/);
+  assert.doesNotMatch(allBoard, /Prepare release|Write docs|Confirm &#60;release&#62;|Cross-room task|Other room project|Verify the release build|Assigned to/);
   const openColumn = /<section class="board-column open"[^>]*>([\s\S]*?)<\/section>/.exec(allBoard)?.[1];
   assert.ok(openColumn);
   assert.match(openColumn, /<span class="chip">Release planning<\/span>/);
@@ -304,34 +314,42 @@ export async function verifyWebRooms(origin: string) {
   assert.doesNotMatch(openColumn, /class="tag"|Assigned to/);
   assert.match(openColumn, /<button class="action" type="submit">Start task<\/button>/);
   const releaseBoard = await loadBoard(release.location);
-  assert.match(releaseBoard, /Prepare release/);
-  assert.doesNotMatch(releaseBoard, /Write docs|Confirm &\#60;release&\#62;/);
+  assert.match(releaseBoard, /Story 3/);
+  assert.doesNotMatch(releaseBoard, /Story 4|Confirm &\#60;release&\#62;/);
   assert.equal((await boardPost({ action: "move_task", task: "web-task", project: release.id })).status, 303);
   const movedBoard = await loadBoard(release.location);
-  assert.match(movedBoard, /id="column-in_progress"[\s\S]*Confirm &\#60;release&\#62;/);
+  assert.match(movedBoard, /id="column-in_progress"[\s\S]*Story 1/);
   assert.match(movedBoard, /href="\/rooms\/web-owned\/tasks\/web-task\?from=board&#38;project=/);
   const story = await boardPost({ action: "create_task", title: "Story with markdown", project: release.id,
-    description: "## Goal\n\n- Ship the **detail** view\n- See [the docs](https://example.com/guide) or `bun test`\n\n<script>alert(1)</script>" });
+    description: "## Goal\n\n- Ship the **detail** view\n- See [the docs](https://example.com/guide) or `bun test`\n\n![Release diagram](https://images.example.com/release-diagram.png)\n\n<script>alert(1)</script>" });
   assert.equal(story.status, 303);
   const storyBoard = await loadBoard(release.location);
-  const storyHref = /href="(\/rooms\/web-owned\/tasks\/[^"?]+)\?from=board[^>]*>Story with markdown<\/a>/.exec(storyBoard)?.[1];
+  const storyHref = /href="(\/rooms\/web-owned\/tasks\/[^"?]+)\?from=board[^>]*>Story 5<\/a>/.exec(storyBoard)?.[1];
   assert.ok(storyHref);
-  const storyHtml = await (await callWith(storyHref + "?from=board", cookie)).text();
-  assert.match(storyHtml, /<h1 id="task-title">Story with markdown<\/h1>/);
-  assert.match(storyHtml, /<div class="task-md"><h3>Goal<\/h3><ul><li>Ship the <strong>detail<\/strong> view<\/li>/);
+  const storyResponse = await callWith(storyHref + "?from=board", cookie);
+  assert.match(storyResponse.headers.get("Content-Security-Policy") ?? "", /img-src 'self' https: http:/);
+  const storyHtml = await storyResponse.text();
+  assert.match(storyHtml, /<h1 id="task-title">Story 5<\/h1>/);
+  assert.doesNotMatch(storyHtml, /Story with markdown/);
+  assert.match(storyHtml, /<div class="markdown-body task-md"><h3>Goal<\/h3><ul><li>Ship the <strong>detail<\/strong> view<\/li>/);
   assert.match(storyHtml, /<a href="https:\/\/example.com\/guide" target="_blank" rel="noopener noreferrer">the docs<\/a> or <code>bun test<\/code><\/li><\/ul>/);
+  assert.match(storyHtml, /<a class="markdown-image-link" href="https:\/\/images.example.com\/release-diagram.png" target="_blank" rel="noopener noreferrer" aria-label="Open image: Release diagram"><img class="markdown-image" src="https:\/\/images.example.com\/release-diagram.png" alt="Release diagram" loading="lazy" decoding="async"><\/a>/);
   assert.match(storyHtml, /&#60;script&#62;alert\(1\)&#60;\/script&#62;/);
   assert.doesNotMatch(storyHtml, /<script>/);
-  const note = await call(storyHref, { method: "POST", headers: { Origin: origin, Cookie: cookie }, body: new URLSearchParams({ action: "note", message: "Browser handoff note" }) });
+  const note = await call(storyHref, { method: "POST", headers: { Origin: origin, Cookie: cookie }, body: new URLSearchParams({
+    action: "note", message: "## Browser handoff\n[Open handoff](https://example.com/handoff)\n\n![Handoff diagram](https://images.example.com/handoff.png)",
+  }) });
   assert.equal(note.status, 303);
-  assert.match(await (await callWith(storyHref, cookie)).text(), /Browser handoff note/);
-  assert.match(await (await callWith("/rooms/web-owned", cookie)).text(), /Browser handoff note/);
+  const notedStory = await (await callWith(storyHref, cookie)).text();
+  assert.match(notedStory, /<h3>Browser handoff<\/h3><p><a href="https:\/\/example.com\/handoff" target="_blank" rel="noopener noreferrer">Open handoff<\/a><\/p>/);
+  assert.match(notedStory, /href="https:\/\/images.example.com\/handoff.png"[^>]*><img class="markdown-image" src="https:\/\/images.example.com\/handoff.png"/);
+  assert.match(await (await callWith("/rooms/web-owned", cookie)).text(), /Browser handoff/);
 
-  const prepareId = /Prepare release<\/a>[\s\S]*?name="task" value="([^"]+)"/.exec(allBoard)?.[1];
+  const prepareId = /Story 3<\/a>[\s\S]*?name="task" value="([^"]+)"/.exec(allBoard)?.[1];
   assert.ok(prepareId);
   assert.equal((await boardPost({ action: "task_claim", task: prepareId })).status, 303);
   const claimedBoard = await loadBoard(release.location);
-  assert.match(claimedBoard, /id="column-in_progress"[\s\S]*Prepare release/);
+  assert.match(claimedBoard, /id="column-in_progress"[\s\S]*Story 3/);
   assert.match(claimedBoard, /chip owner/);
   assert.match(claimedBoard, /Block…[\s\S]*Submit for review…/);
   const blockedAttempt = await boardPost({ action: "task_block", task: prepareId });
@@ -339,17 +357,17 @@ export async function verifyWebRooms(origin: string) {
   assert.match(await blockedAttempt.text(), /Describe what is blocking/);
   assert.equal((await boardPost({ action: "task_block", task: prepareId, description: "Waiting on credentials" })).status, 303);
   const blockedBoard = await loadBoard(release.location);
-  assert.match(blockedBoard, /id="column-blocked"[\s\S]*Prepare release/);
+  assert.match(blockedBoard, /id="column-blocked"[\s\S]*Story 3/);
   assert.match(blockedBoard, /Unblock/);
   assert.equal((await boardPost({ action: "task_unblock", task: prepareId })).status, 400);
   assert.equal((await boardPost({ action: "task_unblock", task: prepareId, description: "Credentials received" })).status, 303);
-  assert.match(await loadBoard(release.location), /id="column-open"[\s\S]*Prepare release/);
+  assert.match(await loadBoard(release.location), /id="column-open"[\s\S]*Story 3/);
   assert.equal((await boardPost({ action: "task_claim", task: prepareId })).status, 303);
   assert.equal((await boardPost({ action: "task_submit", task: prepareId, description: "Validated in staging; checklist green" })).status, 303);
   const reviewBoard = await loadBoard(release.location);
-  assert.match(reviewBoard, /id="column-review"[\s\S]*Prepare release/);
+  assert.match(reviewBoard, /id="column-review"[\s\S]*Story 3/);
   assert.match(reviewBoard, /Review submission/);
-  assert.doesNotMatch(await loadBoard(boardPath + "?project="), /Confirm &\#60;release&\#62;/);
+  assert.doesNotMatch(await loadBoard(boardPath + "?project="), /Story 1/);
   const updatedOverview = await (await callWith("/rooms/web-owned", cookie)).text();
   assert.match(updatedOverview, /Project created[\s\S]*source-web/);
   assert.match(updatedOverview, /Task project changed[\s\S]*Moved to Release planning/);
@@ -373,12 +391,13 @@ export async function verifyWebRooms(origin: string) {
   assert.match(emptyArchive, /No archived stories yet/);
   assert.equal((await boardPost({ action: "archive_task", task: "web-complete" })).status, 303);
   const emptiedBoard = await loadBoard(boardPath);
-  assert.doesNotMatch(emptiedBoard, /Release the pilot/);
+  assert.doesNotMatch(emptiedBoard, /Story 2/);
   const archiveHtml = await (await callWith(archivePath, cookie)).text();
-  assert.match(archiveHtml, /Release the pilot/);
+  assert.match(archiveHtml, /Story 2/);
+  assert.doesNotMatch(archiveHtml, /Release the pilot/);
   assert.match(archiveHtml, /class="tag complete">Complete</);
   assert.match(archiveHtml, /name="action" value="restore_task"/);
-  assert.match(await (await callWith(archivePath + "?q=pilot", cookie)).text(), /Release the pilot/);
+  assert.match(await (await callWith(archivePath + "?q=pilot", cookie)).text(), /Story 2/);
   assert.match(await (await callWith(archivePath + "?q=nowhere", cookie)).text(), /No archived stories match/);
   assert.equal((await callWith(archivePath + "?q=" + "x".repeat(201), cookie)).status, 400);
   const archivedTask = await (await callWith("/rooms/web-owned/tasks/web-complete", cookie)).text();
@@ -389,11 +408,11 @@ export async function verifyWebRooms(origin: string) {
     body: new URLSearchParams({ action: "restore_task", task: "web-complete" }),
   });
   assert.equal(restored.status, 303);
-  assert.match(await loadBoard(boardPath), /Release the pilot/);
-  assert.doesNotMatch(await (await callWith(archivePath, cookie)).text(), /Release the pilot/);
+  assert.match(await loadBoard(boardPath), /Story 2/);
+  assert.doesNotMatch(await (await callWith(archivePath, cookie)).text(), /Story 2/);
   const secondArchive = await boardPost({ action: "archive_task", task: "web-complete" });
   assert.equal(secondArchive.status, 303);
-  assert.match(await (await callWith(archivePath, cookie)).text(), /Release the pilot/);
+  assert.match(await (await callWith(archivePath, cookie)).text(), /Story 2/);
   assert.equal((await call(archivePath, {
     method: "POST", headers: { Origin: origin, Cookie: cookie },
     body: new URLSearchParams({ action: "restore_task", task: "missing-task" }),
@@ -403,11 +422,12 @@ export async function verifyWebRooms(origin: string) {
   const contextUpdate = await call(settings, {
     method: "POST", headers: { Origin: origin, Cookie: cookie },
     body: new URLSearchParams({ name: "Web-created public room", handle: "web-created-public",
-      goal: "Deliver the release safely", context: "Verify in staging first" }),
+      goal: "## Deliver the release safely\n[Release plan](https://example.com/release-plan)",
+      context: "### Verify in staging first\n![Staging diagram](https://images.example.com/staging.png)" }),
   });
   assert.equal(contextUpdate.status, 303);
   const knowledgeContext = await (await callWith(kbPath, visitor)).text();
-  assert.match(knowledgeContext, /Deliver the release safely[\s\S]*Shared room context[\s\S]*Verify in staging first/);
+  assert.match(knowledgeContext, /<h3>Deliver the release safely<\/h3><p><a href="https:\/\/example.com\/release-plan" target="_blank" rel="noopener noreferrer">Release plan<\/a><\/p>[\s\S]*Shared room context[\s\S]*<h4>Verify in staging first<\/h4><p><a class="markdown-image-link" href="https:\/\/images.example.com\/staging.png"/);
   const update = (path: string, name: string, handle: string, credential = cookie) => call(path, {
     method: "POST", headers: { Origin: origin, Cookie: credential }, body: new URLSearchParams({ name, handle }),
   });
@@ -429,8 +449,8 @@ export async function verifyWebRooms(origin: string) {
   assert.equal((await post({ ...draft, room: "release_updates-2026" }, cookie)).status, 409);
 
   assert.equal((await update("/rooms/web-owned/settings", "Renamed project room", "planning_room")).status, 303);
-  assert.match(await loadBoard("/rooms/planning_room/board"), /Prepare release/);
-  assert.match(await loadBoard("/rooms/web-owned/board"), /Prepare release/);
+  assert.match(await loadBoard("/rooms/planning_room/board"), /Story 3/);
+  assert.match(await loadBoard("/rooms/web-owned/board"), /Story 3/);
   const projectOverview = await (await callWith("/rooms/planning_room", cookie)).text();
   assert.match(projectOverview, /\/rooms\/planning_room\/board\?project=/);
   assert.match(projectOverview, /Moved to Release planning/);
