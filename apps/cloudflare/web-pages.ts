@@ -1,4 +1,5 @@
 import { markdownHtml } from "./markdown";
+import { BRIEF_FIELDS, parseBrief } from "../../packages/protocol/brief";
 import type { MemberRoom, MemberRoomBoard, MemberRoomDetail, MemberRoomKnowledge, RoomInvitation, RoomMembershipRoster, RoomProject, RoomTaskDetail, RoomTaskSummary } from "./store";
 
 const esc = (value: string) => value.replace(/[&<>"']/g, char => `&#${char.charCodeAt(0)};`);
@@ -83,6 +84,10 @@ function page(title: string, content: string, login: string | null, status = 200
     .roster-account { min-width:0; overflow-wrap:anywhere; }
     .roster-account p { margin-top:.15rem; color:var(--muted); font-size:.88rem; }
     .roster .pending { background:#f9efdb; color:#624713; }
+    .invite-form { display:flex; flex-wrap:wrap; gap:.5rem; align-items:end; padding:.9rem 1rem; }
+    .invite-form .field { flex:1; min-width:12rem; }
+    .invite-actions { display:flex; flex-wrap:wrap; gap:.4rem; align-items:center; justify-content:flex-end; }
+    .invite-actions form { margin:0; }
     @media(max-width:760px) { .roster { grid-template-columns:1fr; } }
     .room-group.invitations { --group-ink:#624713; --group-wash:#f9efdb; }
     .room-group.private { --group-ink:#245543; --group-wash:#e4f1e9; }
@@ -296,13 +301,57 @@ function page(title: string, content: string, login: string | null, status = 200
   });
 }
 
-function roleTag(role: string) {
-  const label = role === "owner" ? "Owner" : role === "moderator" ? "Moderator" : "Member";
-  return `<span class="tag">${label}</span>`;
+type DisplayRole = "owner" | "moderator" | "contributor";
+
+// The stored account role is owner or member. A moderator is a member with
+// one or more grants, so derive the role people see from the grants.
+function displayRole(role: string, grants?: string | null): DisplayRole {
+  if (role === "owner") return "owner";
+  if (role === "moderator" || (grants ?? "").trim()) return "moderator";
+  return "contributor";
+}
+
+function roleLabel(role: DisplayRole) {
+  return role === "owner" ? "Owner" : role === "moderator" ? "Moderator" : "Contributor";
+}
+
+function roleTag(role: string, grants?: string | null) {
+  return `<span class="tag">${roleLabel(displayRole(role, grants))}</span>`;
+}
+
+// Plain words for the three moderator grants, in the order they are stored.
+function grantWords(grants: string | null) {
+  const words: Record<string, string> = {
+    settings: "change room settings",
+    members: "invite and remove people",
+    content: "manage tasks and projects",
+  };
+  return (grants ?? "").split(",").map(grant => words[grant.trim()]).filter(Boolean);
+}
+
+function roleDescription(role: string, grants?: string | null) {
+  const display = displayRole(role, grants);
+  if (display === "owner") {
+    return "You own this room. You can do everything: change the settings, invite and remove people, appoint moderators, and work on tasks.";
+  }
+  if (display === "moderator") {
+    const extra = grantWords(grants ?? null);
+    const can = extra.length ? ` You can also ${extra.join(", ")}.` : "";
+    return `You are a moderator. You can read the room, create tasks, claim tasks, and add notes.${can} You cannot do anything outside the permissions listed here.`;
+  }
+  return "You are a contributor. You can read the room, create tasks, claim tasks, and add notes. You cannot change the settings, invite people, or moderate tasks and projects.";
+}
+
+function yourRoleSection(room: Pick<MemberRoom, "role" | "grants">) {
+  const display = displayRole(room.role, room.grants);
+  return `<section aria-labelledby="your-role"><h2 id="your-role">Your role in this room</h2>
+    <p>${roleTag(room.role, room.grants)} ${esc(roleDescription(room.role, room.grants))}</p>
+    ${display === "moderator" && room.grants ? `<p class="hint">Your moderator permissions: ${esc(grantWords(room.grants).join(", "))}.</p>` : ""}
+  </section>`;
 }
 
 function roomMeta(room: MemberRoom) {
-  return `<span class="meta">${roleTag(room.role)}
+  return `<span class="meta">${roleTag(room.role, room.grants)}
     <span class="tag">${room.visibility === "public" ? "Public" : "Private"}</span>
     ${room.status === "closed" ? '<span class="tag">Closed</span>' : ""}</span>`;
 }
@@ -399,6 +448,7 @@ export function roomJoinPage(login: string, room: RoomInvitation & { public_desc
     <h1>${esc(room.name)}</h1>
     ${room.public_description ? `<p class="lead">${esc(room.public_description)}</p>` : ""}
     <p class="lead">${invited ? "You’ve been invited to join this room." : "This public room is open to signed-in GitHub accounts."} The goal, tasks, and journal become available once you join.</p>
+    <p class="hint">After you join, you will see the room brief, your role, and tasks you can claim, right away.</p>
     <form method="post" action="/rooms/${encodeURIComponent(room.id)}">
       <input type="hidden" name="action" value="join">
       <div class="form-actions"><button class="primary" type="submit">${invited ? "Accept invitation" : `Join ${esc(room.name)}`}</button><a href="/rooms">Not now</a></div>
@@ -473,7 +523,7 @@ function eventNote(message: string) {
 function activityEvent(event: MemberRoomDetail["history"][number]) {
   const titles: Record<string, string> = {
     room_created: "Room created", room_updated: "Room settings updated", room_invited: "Invitation sent",
-    room_joined: "Joined the room", room_left: "Left the room", room_note: "Room note",
+    room_invite_revoked: "Invitation revoked", room_joined: "Joined the room", room_left: "Left the room", room_note: "Room note",
     task_created: "Task created", task_claimed: "Task claimed", task_released: "Task released",
     task_in_progress: "Task moved to in progress", task_blocked: "Task blocked", task_complete: "Task completed", task_note: "Task note",
     task_review: "Task submitted for review", task_changes_requested: "Changes requested", task_unblocked: "Task unblocked",
@@ -507,6 +557,10 @@ export function roomSettingsUrl(handle: string) {
   return `/rooms/${encodeURIComponent(handle)}/settings`;
 }
 
+export function roomMembersUrl(handle: string) {
+  return `/rooms/${encodeURIComponent(handle)}/members`;
+}
+
 function roomTabs(room: string, view: "overview" | "board" | "knowledge" | "members" | "settings",
   access: Pick<MemberRoom, "role" | "grants">) {
   const owner = access.role === "owner";
@@ -519,12 +573,35 @@ function roomTabs(room: string, view: "overview" | "board" | "knowledge" | "memb
   </nav>`;
 }
 
-export function roomMembersPage(login: string, { room, members, invitations }: RoomMembershipRoster) {
+export function roomMembersPage(login: string, { room, members, invitations }: RoomMembershipRoster,
+  error?: { message: string; status: number; github?: string }) {
   const accountName = (person: (typeof members)[number]) =>
     person.github_login ? `@${esc(person.github_login)}` : `GitHub user ${esc(person.github_id)}`;
+  const canInvite = room.role === "owner" || room.grants?.split(",").includes("members") === true;
+  const inviteeName = (person: (typeof invitations)[number]) =>
+    person.github_login ? person.github_login : person.github_id;
   return page(`${room.name} members`, `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
     <h1>${esc(room.name)}</h1>${roomTabs(room.handle, "members", room)}
     <div class="roster">
+      <section class="room-group private" aria-labelledby="roles-permissions">
+        <div class="group-heading"><h2 class="group-title" id="roles-permissions">Roles and permissions</h2></div>
+        <p>Each person below shows their role and grants. A moderator holds one or more grants; each grant adds only its own column. The owner holds all three grants and ranks above every moderator. A moderator can grant only a permission they hold, and only to a moderator below them. A Lounge role grants nothing outside Lounge.</p>
+        <table>
+          <thead><tr><th>Action</th><th>Owner</th><th>Settings</th><th>Members</th><th>Content</th><th>Contributor</th></tr></thead>
+          <tbody>
+            <tr><td>Read the room, create and claim tasks, add a note</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+            <tr><td>Update any task</td><td>Yes</td><td>No</td><td>No</td><td>Yes</td><td>No</td></tr>
+            <tr><td>Archive or move any task, restore or delete a task, list archived tasks</td><td>Yes</td><td>No</td><td>No</td><td>Yes</td><td>No</td></tr>
+            <tr><td>Create, archive, restore or delete a project</td><td>Yes</td><td>No</td><td>No</td><td>Yes</td><td>No</td></tr>
+            <tr><td>Edit room name, goal, context, status, visibility, public description, self-join</td><td>Yes</td><td>Yes</td><td>No</td><td>No</td><td>No</td></tr>
+            <tr><td>Change the room handle</td><td>Yes</td><td>No</td><td>No</td><td>No</td><td>No</td></tr>
+            <tr><td>Save or delete a knowledge entry</td><td>Yes</td><td>Yes</td><td>No</td><td>No</td><td>No</td></tr>
+            <tr><td>Invite a member, remove or ban a member, unban a member</td><td>Yes</td><td>No</td><td>Yes</td><td>No</td><td>No</td></tr>
+            <tr><td>Grant or revoke moderator grants</td><td>Yes</td><td>No</td><td>Yes</td><td>No</td><td>No</td></tr>
+          </tbody>
+        </table>
+        <p>Anyone can archive or move a task they own, and update a task they own or created while it is open and unowned. The web Settings page is owner-only; a settings moderator edits room fields through MCP or the API instead.</p>
+      </section>
       <section class="room-group private" aria-labelledby="joined-members">
         <div class="group-heading"><h2 class="group-title" id="joined-members">Joined members</h2>
           <span class="group-count">${members.length} joined</span></div>
@@ -533,16 +610,32 @@ export function roomMembersPage(login: string, { room, members, invitations }: R
             <p>${person.joined_at
               ? `Joined <time datetime="${esc(person.joined_at)}">${esc(person.joined_at.slice(0, 10))}</time>`
               : "Join date unavailable"}</p></div>
-          ${roleTag(person.role)}</li>`).join("")}</ul>
+          ${roleTag(person.role, person.grants)}${displayRole(person.role, person.grants) === "moderator" && person.grants ? `<p>${esc(grantWords(person.grants).join(", "))}</p>` : ""}</li>`).join("")}</ul>
       </section>
       <section class="room-group invitations" aria-labelledby="room-invitations">
         <div class="group-heading"><h2 class="group-title" id="room-invitations">Open invitations</h2>
           <span class="group-count">${invitations.length} pending</span></div>
+        ${error ? `<p class="form-error" role="alert">${esc(error.message)}</p>` : ""}
+        ${canInvite ? `<form class="invite-form" method="post" action="${roomMembersUrl(room.handle)}">
+          <div class="field"><label for="github">GitHub username</label>
+            <input id="github" name="github" required maxlength="39" autocapitalize="none" spellcheck="false" value="${esc(error?.github ?? "")}">
+            <p class="hint">The invitee signs in with GitHub and accepts the invitation from My rooms.</p></div>
+          <input type="hidden" name="action" value="invite">
+          <button class="action" type="submit">Invite</button></form>` : ""}
         ${invitations.length ? `<ul class="list" role="list">${invitations.map(person => `<li class="row">
-          <strong class="roster-account">${accountName(person)}</strong><span class="tag pending">Pending</span></li>`).join("")}</ul>`
+          <strong class="roster-account">${accountName(person)}</strong>
+          <div class="invite-actions"><span class="tag pending">Pending</span>
+          ${canInvite ? `<form method="post" action="${roomMembersUrl(room.handle)}">
+            <input type="hidden" name="github" value="${esc(inviteeName(person))}">
+            <input type="hidden" name="action" value="resend">
+            <button class="action" type="submit">Resend</button></form>
+          <form method="post" action="${roomMembersUrl(room.handle)}">
+            <input type="hidden" name="github" value="${esc(inviteeName(person))}">
+            <input type="hidden" name="action" value="revoke">
+            <button class="action" type="submit">Revoke</button></form>` : ""}</div></li>`).join("")}</ul>`
           : '<p class="group-empty">No pending invitations.</p>'}
       </section>
-    </div>`, login);
+    </div>`, login, error?.status);
 }
 
 export function roomSettingsPage(login: string, room: Pick<MemberRoom, "name" | "handle" | "goal" | "context">, draft = room,
@@ -720,17 +813,38 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
     }).join("")}</div>`, login, feedback?.status, true);
 }
 
-export function roomPage(login: string, detail: MemberRoomDetail, before: number | null) {
+// Shown once, immediately after a join: the approved brief, the joiner's
+// own role, and open tasks to claim. The goal and context are member-only,
+// so this section is only rendered after joining, never on the join page.
+// The brief fields are the `Label: value` sections of the room context;
+// a room written before those labels existed falls back to the raw text.
+function firstJoinBrief(detail: MemberRoomDetail) {
+  const { room, openTasks } = detail;
+  const answers = parseBrief(room.goal, room.context ?? "");
+  const fields = BRIEF_FIELDS.filter(field => field.id !== "goal" && answers[field.id]);
+  return `<section class="first-join-brief" aria-labelledby="first-join-brief"><h2 id="first-join-brief">Your brief for this room</h2>
+    <p><strong>Goal</strong> ${esc(room.goal)}</p>
+    ${fields.length ? fields.map(field => `<p><strong>${esc(field.label)}</strong> ${esc(answers[field.id]!)}</p>`).join("") : room.context ? `<p><strong>Working context</strong> ${esc(room.context)}</p>` : `<p class="hint">No working context has been written for this room yet.</p>`}
+    ${yourRoleSection(room)}
+    <h3>Tasks you can claim</h3>
+    ${openTasks.length ? `<ul class="list" role="list">${openTasks.map(task => `<li><a class="task-link" href="${esc(roomTaskUrl(room.handle, task.id))}">${esc(task.title)}</a></li>`).join("")}</ul>
+    <p class="hint">Open the board to claim a task, or start one from its page.</p>` : `<p class="empty">No open tasks to claim right now. Check the board for new work.</p>`}
+    <p><a href="${esc(roomBoardUrl(room.handle))}">Open the board</a></p>
+  </section>`;
+}
+
+export function roomPage(login: string, detail: MemberRoomDetail, before: number | null, joined = false) {
   const { room, tasks, projects, people, participants, history, older } = detail;
   const roomUrl = `/rooms/${encodeURIComponent(room.handle)}`;
   const recent = history.slice(0, 5);
   const earlier = history.slice(5);
   return page(room.name, `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
-    <h1>${esc(room.name)}</h1><p class="lead">${esc(room.goal)}</p><div class="room-meta">${roomMeta(room)}</div>${roomTabs(room.handle, "overview", room)}${workingContext(room)}
+    <h1>${esc(room.name)}</h1><p class="lead">${esc(room.goal)}</p><div class="room-meta">${roomMeta(room)}</div>${roomTabs(room.handle, "overview", room)}${joined ? firstJoinBrief(detail) : workingContext(room)}
+    ${joined ? "" : yourRoleSection(room)}
     <section class="people-section" aria-labelledby="people"><h2 id="people">People</h2>
       <ul class="people-list" role="list">${people.map(person => `<li>
         <strong>${person.github_login ? `@${esc(person.github_login)}` : `GitHub user ${esc(person.github_id)}`}</strong>
-        ${roleTag(person.role)}${person.grants ? ` <span class="tag">${esc(person.grants.split(",").join(", "))}</span>` : ""}</li>`).join("")}</ul>
+        ${roleTag(person.role, person.grants)}${displayRole(person.role, person.grants) === "moderator" && person.grants ? ` <span class="tag">${esc(grantWords(person.grants).join(", "))}</span>` : ""}</li>`).join("")}</ul>
       ${participants.length ? `<details class="participants"><summary>Agent and CLI participants (${participants.length})</summary>
         <ul class="people-list" role="list">${participants.map(participant => `<li><strong>${esc(participant.name)}</strong>
           ${participant.name !== participant.actor ? `<code class="participant-id">${esc(participant.actor)}</code>` : ""}</li>`).join("")}</ul></details>` : ""}
