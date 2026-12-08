@@ -83,7 +83,7 @@ test("separate CLI processes discover rooms, claim concurrently, hand off and pe
 test("MCP subprocess joins and writes to the same instance as the CLI", async () => {
   await withInstance(async ({ env, ok, start, stop }) => {
     await start();
-    await ok("room", "create", "--room", "demo", "--name", "Demo", "--goal", "Try MCP");
+    await ok("room", "create", "--room", "demo", "--name", "Demo", "--goal", "Try MCP coordination together", "--product-requirement", "Build the change together in one room", "--expected-output", "A reviewed pull request merged to main", "--background", "The team needs one shared place", "--out-of-scope", "none", "--done-looks-like", "The change is merged and the room agrees");
     const child = Bun.spawn([...command, "mcp", "--actor", "mcp-agent"], { env, stdin: "pipe", stdout: "pipe", stderr: "inherit" });
     try {
       const input = createInterface({ input: Readable.fromWeb(child.stdout) });
@@ -126,7 +126,7 @@ test("MCP subprocess joins and writes to the same instance as the CLI", async ()
 test("members archive, restore, and delete tasks with a durable journal record", async () => {
   await withInstance(async ({ cli, ok, start, stop }) => {
     await start();
-    await ok("room", "create", "--room", "arch", "--name", "Archive", "--goal", "Try archiving");
+    await ok("room", "create", "--room", "arch", "--name", "Archive", "--goal", "Try archiving tasks together", "--product-requirement", "Build the change together in one room", "--expected-output", "A reviewed pull request merged to main", "--background", "The team needs one shared place", "--out-of-scope", "none", "--done-looks-like", "The change is merged and the room agrees");
     await ok("room", "join", "--room", "arch", "--actor", "agent-a");
     const keep = await ok("task", "create", "--room", "arch", "--actor", "agent-a", "--title", "Keep me");
     const task = await ok("task", "create", "--room", "arch", "--actor", "agent-a", "--title", "Archive me");
