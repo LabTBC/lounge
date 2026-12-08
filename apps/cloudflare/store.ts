@@ -107,7 +107,7 @@ export type MemberRoomKnowledge = NonNullable<Awaited<ReturnType<typeof memberRo
 export async function memberRoomDetail(db: D1, githubId: string, roomId: string, before: number | null) {
   const pageSize = 30;
   const moderator = contentModerator(await memberAccess(db, githubId, roomId)) ? 1 : 0;
-  const [room, tasks, projects, people, participants, events] = await db.batch([
+  const [room, tasks, projects, people, participants, events, briefCheck] = await db.batch([
     db.prepare(`SELECT ${memberFields} ${joinedRooms} AND r.id = ?`).bind(githubId, roomId),
     db.prepare(`SELECT id, title FROM tasks WHERE room IN (${allowedRoom})
       AND status = 'in_progress' AND (? = 1 OR archived = 0) ORDER BY rowid`).bind(githubId, roomId, moderator),
@@ -123,6 +123,10 @@ export async function memberRoomDetail(db: D1, githubId: string, roomId: string,
       LEFT JOIN members ON members.room = activity.room AND members.actor = activity.actor
       WHERE activity.room IN (${allowedRoom}) AND activity.id < coalesce(?, 9223372036854775807)
       ORDER BY activity.id DESC LIMIT ?`).bind(githubId, roomId, before, pageSize + 1),
+    db.prepare(`SELECT activity.id, activity.actor, activity.actor_login, activity.kind, activity.message,
+      activity.created_at, activity.source
+      FROM activity WHERE activity.room IN (${allowedRoom}) AND activity.kind = 'brief_check'
+      AND activity.actor LIKE 'github:' || ? || ':%' ORDER BY activity.id DESC LIMIT 1`).bind(githubId, roomId, githubId),
   ]);
   const details = room.results[0] as MemberRoom | undefined;
   if (!details) return null;
@@ -130,6 +134,7 @@ export async function memberRoomDetail(db: D1, githubId: string, roomId: string,
   return {
     room: details, tasks: tasks.results as RoomTaskSummary[], projects: projects.results as RoomProject[], people: people.results as RoomPerson[],
     participants: participants.results as RoomParticipant[], history,
+    briefCheck: (briefCheck.results[0] as RoomEvent | undefined) ?? null,
     older: events.results.length > pageSize ? history.at(-1)!.id : null,
   };
 }
@@ -837,6 +842,23 @@ export async function execute(
         SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${active} AND ${member} RETURNING *`,
         room, task ?? null, actor, task ? "task_note" : "room_note", message, source, eventLogin, room, room, actor).first();
       return entry ?? rejected("Room changed before the log could be written");
+    }
+    case "room_brief_check": {
+      // A first-join check, not a test and not a blocker: the joiner writes the
+      // brief in their own words, the entry goes in the journal, and an owner
+      // or moderator compares it with the room goal and working context.
+      const answers = { goal: a.goal ?? "", requirement: a.requirement ?? "", output: a.output ?? "", role: a.role ?? "" };
+      const note = ["Goal", "Requirement", "Expected output", "My role"]
+        .map((label, index) => `${label}: ${Object.values(answers)[index]}`).join("\n");
+      const entry = await sql(`INSERT INTO activity (room, task, actor, kind, message, source, actor_login)
+        SELECT ?, NULL, ?, 'brief_check', ?, ?, ? WHERE ${active} AND ${member} RETURNING *`,
+        room, actor, note, source, eventLogin, room, room, actor).first();
+      if (!entry) return rejected("Room changed before the brief check could be recorded");
+      const access = account ? await sql("SELECT role, grants FROM room_access WHERE room = ? AND github_id = ?",
+        room, account.githubId).first() as { role: string; grants: string | null } | null : null;
+      return { ...entry, answers, needs_review: true,
+        room_goal: currentRoom.goal, room_context: currentRoom.context,
+        role: access?.grants ? "moderator" : access?.role ?? "member", grants: access?.grants ?? null };
     }
     case "task_create": {
       return await insertTask(db, room, title, description ?? "", author) ?? rejected("Room changed before the task could be created");
