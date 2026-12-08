@@ -21,7 +21,7 @@ type GitHubUser = { id: string; login: string };
 type ActivitySource = "web" | "mcp" | "api";
 type EventAuthor = { actor: string; source: ActivitySource; login: string | null };
 export type PublicRoom = { id: string; name: string; description: string };
-export type MemberRoom = { id: string; handle: string; name: string; goal: string; context: string; status: string; visibility: string; role: string; grants: string | null };
+export type MemberRoom = { id: string; handle: string; name: string; goal: string; context: string; status: string; visibility: string; role: string; grants: string | null; "product-requirement": string; "expected-output": string; background: string; "out-of-scope": string; "done-looks-like": string };
 export type RoomTask = { title: string; description: string; status: string; owner: string | null; archived: number };
 type RoomPerson = { github_id: string; github_login: string | null; role: string; grants: string | null };
 type RoomParticipant = { actor: string; name: string };
@@ -32,7 +32,7 @@ type RoomEvent = {
 
 const joinedRooms = `FROM rooms r JOIN room_access a ON a.room = r.id
   WHERE a.github_id = ? AND a.role IN ('owner', 'member')`;
-const memberFields = "r.id, coalesce(r.handle, r.id) AS handle, r.name, r.goal, r.context, r.status, r.visibility, a.role, a.grants";
+const memberFields = "r.id, coalesce(r.handle, r.id) AS handle, r.name, r.goal, r.context, r.status, r.visibility, a.role, a.grants, coalesce(r.product_requirement, '') AS \"product-requirement\", coalesce(r.expected_output, '') AS \"expected-output\", coalesce(r.background, '') AS background, coalesce(r.out_of_scope, '') AS \"out-of-scope\", coalesce(r.done_looks_like, '') AS \"done-looks-like\"";
 const allowedRoom = `SELECT r.id ${joinedRooms} AND r.id = ?`;
 
 type AccessRow = { role: string; grants: string | null };
@@ -85,8 +85,8 @@ export async function findRoomHandle(db: D1, handle: string) {
 }
 
 export async function ownerRoomSettings(db: D1, githubId: string, roomId: string) {
-  return await db.prepare(`SELECT r.name, r.goal, r.context, coalesce(r.handle, r.id) AS handle ${joinedRooms}
-    AND r.id = ? AND a.role = 'owner'`).bind(githubId, roomId).first() as Pick<MemberRoom, "name" | "handle" | "goal" | "context"> | null;
+  return await db.prepare(`SELECT r.name, r.goal, r.context, coalesce(r.product_requirement, '') AS "product-requirement", coalesce(r.expected_output, '') AS "expected-output", coalesce(r.background, '') AS background, coalesce(r.out_of_scope, '') AS "out-of-scope", coalesce(r.done_looks_like, '') AS "done-looks-like", coalesce(r.handle, r.id) AS handle ${joinedRooms}
+    AND r.id = ? AND a.role = 'owner'`).bind(githubId, roomId).first() as Pick<MemberRoom, "name" | "handle" | "goal" | "context" | "product-requirement" | "expected-output" | "background" | "out-of-scope" | "done-looks-like"> | null;
 }
 
 export async function memberRoomKnowledge(db: D1, githubId: string, roomId: string, query: string, entry: string | null) {
@@ -409,10 +409,11 @@ export async function execute(
       ORDER BY r.id`, account.githubId, a.all === true ? 1 : 0);
   }
   if (method === "room_create") {
-    const insert = sql(`INSERT INTO rooms (id, name, goal, context, visibility, public_description, self_join)
-      SELECT ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM room_aliases WHERE handle = ?)
+    const insert = sql(`INSERT INTO rooms (id, name, goal, product_requirement, expected_output, background, out_of_scope, done_looks_like, context, visibility, public_description, self_join)
+      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM room_aliases WHERE handle = ?)
       ON CONFLICT(id) DO NOTHING RETURNING *`,
-      room, name, goal, context ?? "", visibility ?? "private", publicDescription ?? "",
+      room, name, goal, a["product-requirement"], a["expected-output"], a["background"], a["out-of-scope"], a["done-looks-like"],
+      context ?? "", visibility ?? "private", publicDescription ?? "",
       visibility === "public" ? (selfJoin ?? 1) : 0, room);
     const statements = [insert];
     if (account) statements.push(sql(`INSERT INTO room_access (room, github_id, role, github_login, joined_at)
@@ -663,10 +664,16 @@ export async function execute(
     case "room_update": {
       if (!can("settings")) throw forbidden("Updating the room requires the settings permission");
       if (handle && (!account || access !== "owner")) throw forbidden("Only the room owner can change its handle");
-      if ([name, handle, goal, context, status, visibility, publicDescription, selfJoin].every(value => value === undefined)) {
+      const brief = { productRequirement: a["product-requirement"], expectedOutput: a["expected-output"],
+        background: a["background"], outOfScope: a["out-of-scope"], doneLooksLike: a["done-looks-like"] };
+      if ([name, handle, goal, context, status, visibility, publicDescription, selfJoin,
+          brief.productRequirement, brief.expectedOutput, brief.background, brief.outOfScope, brief.doneLooksLike].every(value => value === undefined)) {
         throw new LoungeError("invalid_request", "Supply a room field to update");
       }
       const changes = [name !== undefined ? "name" : null, goal !== undefined ? "goal" : null,
+        brief.productRequirement !== undefined ? "product requirement" : null,
+        brief.expectedOutput !== undefined ? "expected output" : null,
+        brief.background !== undefined || brief.outOfScope !== undefined || brief.doneLooksLike !== undefined ? "brief" : null,
         context !== undefined ? "working context" : null, status ? `status to ${status === "active" ? "open" : status}` : null,
         visibility ? `visibility to ${visibility}` : null, publicDescription !== undefined ? "public description" : null,
         selfJoin !== undefined ? `self-join to ${selfJoin ? "open" : "off"}` : null,
@@ -681,12 +688,17 @@ export async function execute(
         AND NOT EXISTS (SELECT 1 FROM rooms reserved WHERE reserved.id = ? AND reserved.id <> rooms.id)
         ON CONFLICT(handle) DO NOTHING`, handle, room, account!.githubId, status ?? null, handle));
       statements.push(sql(`UPDATE rooms SET name = coalesce(?, name), goal = coalesce(?, goal),
+        product_requirement = coalesce(?, product_requirement), expected_output = coalesce(?, expected_output),
+        background = coalesce(?, background), out_of_scope = coalesce(?, out_of_scope),
+        done_looks_like = coalesce(?, done_looks_like),
         context = coalesce(?, context), status = coalesce(?, status),
         visibility = coalesce(?, visibility), public_description = coalesce(?, public_description),
         self_join = coalesce(?, self_join), handle = coalesce(?, handle)
         WHERE id = ? AND ${canSetStatus} ${rename ? `AND ${owner}
           AND EXISTS (SELECT 1 FROM room_aliases WHERE handle = ? AND room = rooms.id)` : ""} RETURNING *`,
-        name ?? null, goal ?? null, context ?? null, status ?? null, visibility ?? null,
+        name ?? null, goal ?? null, brief.productRequirement ?? null, brief.expectedOutput ?? null,
+        brief.background ?? null, brief.outOfScope ?? null, brief.doneLooksLike ?? null,
+        context ?? null, status ?? null, visibility ?? null,
         publicDescription ?? null, selfJoin ?? null, rename ? handle : null, room, status ?? null,
         ...(rename ? [account!.githubId, handle] : []),
       ), eventSql("room_updated", null, `Changed ${changes.filter(Boolean).join(", ")}.`));
