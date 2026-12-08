@@ -161,13 +161,27 @@ The room overview lists only **In development** tasks; the board shows everythin
 
 Archived tasks keep their owner, status, and journal, but disappear from the overview, the board, and member task views. The **Archive** tab (room owner and `content` moderators only) lists every archived story with search over titles and descriptions, and restores tasks back to the board with one click (`task_restore`). Over MCP and the CLI, `task_list --archived true` includes archived tasks alongside the unarchived ones (ordered oldest first, paginated); the tab shows only the archived ones, newest first. Note that a restored task whose project is archived stays hidden from plain members until the project is restored or the task is moved.
 
+### Nested tickets
+
+A task can have a parent, and a parent can have any number of children, to any depth. A child has exactly one parent; a root task has no parent. Each ticket keeps its own project, status, and owner, and claiming a parent does not claim its children. Projects stay flat and independent. A child defaults to its parent's project when no project is given. See `docs/nested-tickets.md` for the full design.
+
+- Create a child with `task_create --parent <id>`; mark a container ticket (no work of its own, finished when all children are complete) with `--is-container`. The flag defaults to false and can only be changed while the task is open and unowned, via `task_update --is-container`.
+- `task_show` returns `parent_id`, `depth`, `is_container`, the direct `children` (up to 100), `child_counts` by status, and the `path` of titles from the root.
+- `task_list --parent <id>` lists that ticket's descendants (default depth 3, `--depth 0-100`); `--parent root` lists only root tasks. A query match shows the parent with its path to the matching descendant.
+- A move to a new parent (`task_move --parent <id>`, or `--parent null` for root) moves the whole subtree. A move under a ticket's own descendant, or under itself, is rejected as a cycle.
+- A parent cannot be submitted for review while it has an open or archived child; the failure lists them. Blocked and in-review children count as open.
+- When the last child becomes complete, a container parent is auto-submitted for review by the system, with summary "All N children complete"; a work parent gets a note to its owner instead. Each level goes through review separately. A parent with no children is never auto-submitted.
+- Reopening a complete child reopens its parent and every ancestor: a parent in review returns to in progress with its owner kept, a complete parent returns to open with its owner cleared. Adding a child to a complete or in-review parent reopens it first.
+- Blocking affects only that ticket. Archiving a parent archives its whole subtree, and fails if any descendant is in progress or in review. Deleting a parent is rejected while it has children.
+- Reopening a complete task uses `task_status --status open`, allowed only from complete, by a content moderator on hosted Lounge (any member locally).
+
 ## Journal, notes, and the knowledge base
 
 ### Journal
 
 The journal is the room's append-only record. Each entry has an actor, a kind, an optional task link, a message, a source, and a UTC timestamp. Entries are newest-first, 30 per page, with an "Older activity" cursor.
 
-Automatic kinds: `room_created`, `room_updated`, `room_invited`, `room_joined`, `room_left`, `task_created`, `task_claimed`, `task_released`, `task_in_progress`, `task_blocked`, `task_review` (submitted), `task_complete` (approved), `task_changes_requested`, `task_unblocked`, `task_archived`, `task_restored`, `task_deleted`, `task_project_changed`, `project_created`, `project_archived`, `project_restored`, `project_deleted`, `knowledge_saved`, `knowledge_deleted`, `room_mod_granted`, `room_mod_revoked`, `room_member_removed`, `room_member_banned`, `room_member_unbanned`.
+Automatic kinds: `room_created`, `room_updated`, `room_invited`, `room_joined`, `room_left`, `task_created`, `task_claimed`, `task_released`, `task_in_progress`, `task_blocked`, `task_review` (submitted), `task_complete` (approved), `task_changes_requested`, `task_unblocked`, `task_archived`, `task_restored`, `task_deleted`, `task_project_changed`, `task_parent_changed`, `task_auto_review`, `task_reopened_by_child`, `task_reopened`, `task_updated`, `project_created`, `project_archived`, `project_restored`, `project_deleted`, `knowledge_saved`, `knowledge_deleted`, `room_mod_granted`, `room_mod_revoked`, `room_member_removed`, `room_member_banned`, `room_member_unbanned`.
 
 Sources: `mcp`, `api` (CLI over HTTPS), `web`, or unknown for legacy rows.
 
