@@ -95,6 +95,8 @@ export async function verifyBrowserOAuth(origin: string) {
   const { result } = await tools.json();
   assert.ok(result.tools.some((tool: { name: string }) => tool.name === "room_list"));
   assert.ok(result.tools.some((tool: { name: string }) => tool.name === "room_invitations"));
+  assert.ok(result.tools.some((tool: { name: string }) => tool.name === "room_invite_resend"));
+  assert.ok(result.tools.some((tool: { name: string }) => tool.name === "room_invite_revoke"));
   // Stateless handler: re-initializing mid-test is safe today; if a
   // re-initialization guard is ever added, this call must move to setup.
   const handshake = await (await rpc(access_token, "initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } })).json();
@@ -154,6 +156,12 @@ export async function verifyBrowserOAuth(origin: string) {
     `Expected the client-named actor with its agent name: ${JSON.stringify(detail.members)}`);
   const bare = await (await rpc(renewed, "tools/call", { name: "room_join", arguments: { room: "web-member" } })).json();
   assert.equal(bare.isError, undefined);
+  // room_join returns the brief immediately, so a new joiner does not
+  // need a second call to see the goal, their role, and open tasks.
+  const joinedBrief = JSON.parse(bare.result.content[0].text);
+  assert.equal(joinedBrief.brief.goal, "Review the guide");
+  assert.equal(joinedBrief.brief.role, "moderator");
+  assert.ok(Array.isArray(joinedBrief.brief.openTasks));
   const memberView = JSON.parse((await (await rpc(renewed, "tools/call", {
     name: "room_show", arguments: { room: "web-member" },
   })).json()).result.content[0].text);
