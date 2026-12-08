@@ -156,10 +156,10 @@ export function openStore(path: string) {
       }
       return false;
     }
-    function reopenAncestors(childRow: Task, causeId: string) {
+    function reopenAncestors(childRow: Task, causeId: string, causeNote = "reopened") {
       const reopened: string[] = [];
       for (const ancestor of ancestorsOf(childRow)) {
-        if (reopenTicket(ancestor, causeId, "reopened")) reopened.push(ancestor.id);
+        if (reopenTicket(ancestor, causeId, causeNote)) reopened.push(ancestor.id);
       }
       return reopened;
     }
@@ -354,7 +354,12 @@ export function openStore(path: string) {
         let parent: Task | null = null;
         if (parentId) {
           parent = validateParent(parentId, null);
-          if (parent) reopenTicket(parent, id, "was added");
+          if (parent) {
+            // Adding a child reopens the parent and every ancestor: a complete
+            // grandparent must not keep hiding open work underneath it.
+            reopenTicket(parent, id, "was added");
+            reopenAncestors(parent, id, "was added");
+          }
         }
         run("INSERT INTO tasks (id, room, title, description, parent_id, is_container) VALUES (?, ?, ?, ?, ?, ?)",
           id, room, title, description ?? "", parentId, isContainer ? 1 : 0);
@@ -426,12 +431,16 @@ export function openStore(path: string) {
         const newParentId = rawParent === null || rawParent === "null" || rawParent === "root" ? null : rawParent as string;
         const oldParentId = currentTask?.parent_id ?? null;
         if (newParentId !== oldParentId) {
-          const newParent = validateParent(newParentId, task);
-          if (newParent) reopenTicket(newParent, task, "gained a child");
+          validateParent(newParentId, task);
         }
         run("UPDATE tasks SET parent_id = ? WHERE room = ? AND id = ? AND archived = 0", newParentId, room, task);
         event(room, task, actor, "task_parent_changed", `Parent changed from ${oldParentId ?? "root"} to ${newParentId ?? "root"}`);
         if (oldParentId && oldParentId !== newParentId) checkAutoSubmit(oldParentId);
+        if (newParentId !== oldParentId) {
+          // Moving a child under a complete or in-review parent reopens that
+          // parent and every ancestor, as adding a child does.
+          reopenAncestors(get<Task>("SELECT * FROM tasks WHERE id = ?", task)!, task, "gained a child");
+        }
         return { ...enrichTask(get<Task>("SELECT * FROM tasks WHERE id = ?", task)!), room, task, project: null };
       }
       case "task_log":
@@ -440,6 +449,16 @@ export function openStore(path: string) {
         const submission = get<{ id: number; actor: string }>("SELECT id, actor FROM activity WHERE room = ? AND task = ? AND kind = 'task_review' ORDER BY id DESC LIMIT 1", room, task);
         if (currentTask?.status !== "review" || !submission || String(submission.id) !== a.submission) throw new LoungeError("conflict", "Submission changed; reload the task");
         if (submission.actor === actor) throw new LoungeError("forbidden", "Another participant must review this submission");
+        if (a.decision === "approve") {
+          // A child may have become open or archived after submission (for
+          // example archived while the parent waited in review). Approval is
+          // what marks the parent complete, so re-check here, not only at
+          // submission: a parent with a non-complete child cannot be approved.
+          const blocking = childrenOf(task).filter(k => OPEN_STATUSES.includes(k.status) || k.archived);
+          if (blocking.length) {
+            throw new LoungeError("invalid_request", `Parent ${task} has ${blocking.length} open or archived child(ren): ${blocking.map(k => `${k.id} ${k.title}`).join(", ")}`);
+          }
+        }
         const result = run("UPDATE tasks SET status = ? WHERE room = ? AND id = ? AND status = 'review' AND archived = 0", a.decision === "approve" ? "complete" : "open", room, task);
         if (!result.changes) throw new LoungeError("conflict", "Task is unavailable for review");
         event(room, task, actor, a.decision === "approve" ? "task_complete" : "task_changes_requested", message);
