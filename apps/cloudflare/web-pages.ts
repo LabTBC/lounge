@@ -784,7 +784,7 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
           <form class="board-form" method="post" action="${formUrl}">
             <input type="hidden" name="action" value="create_task">
             <div class="field"><label for="task-title">Story title <span class="optional">Internal reference</span></label><input id="task-title" name="title" required value="${esc(feedback?.title ?? "")}">
-              <p class="hint">The room dashboard displays a story number instead of this title.</p></div>
+              <p class="hint">The room dashboard displays a story number instead of this title. Numbers follow creation order and renumber when stories are deleted.</p></div>
             <div class="field"><label for="task-description">Description <span class="optional">Markdown supported</span></label>
               <textarea id="task-description" name="description" rows="2">${esc(feedback?.description ?? "")}</textarea></div>
             <label for="task-project">Task project</label><select id="task-project" name="project">${projectOptions(projects, feedback?.project ?? project ?? "")}</select>

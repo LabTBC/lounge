@@ -49,6 +49,8 @@ assert.equal(markdownHtml("![bad](data:image/svg+xml,x)"), "<p>bad</p>");
 assert.doesNotMatch(markdownHtml("![bad](javascript:alert(1))"), /<img/);
 assert.doesNotMatch(markdownHtml("[bad](/\\evil.example)"), /<a /);
 assert.doesNotMatch(markdownHtml("![bad](/\\evil.example)"), /<img/);
+assert.doesNotMatch(markdownHtml("[bad](//evil.example)"), /<a /);
+assert.doesNotMatch(markdownHtml("![bad](//evil.example)"), /<img/);
 
 // Raw HTML and attributes are always escaped.
 assert.equal(markdownHtml("<script>alert(1)</script>"), "<p>&#60;script&#62;alert(1)&#60;/script&#62;</p>");
