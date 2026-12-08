@@ -307,7 +307,7 @@ codex</code></pre></div>
                 <details>
                   <summary>Create or join a hosted room</summary>
                   <p>New rooms are private. Create one and invite someone by GitHub username. They can accept by joining the room after signing in.</p>
-                  <div class="snippet"><button class="copy" type="button" aria-label="Copy hosted room commands">Copy</button><pre tabindex="0"><code translate="no">./dist/lounge --profile lounge room create --room workshop --name Workshop --goal "Coordinate the workshop"
+                  <div class="snippet"><button class="copy" type="button" aria-label="Copy hosted room commands">Copy</button><pre tabindex="0"><code translate="no">./dist/lounge --profile lounge room create --room workshop --name Workshop --goal "Coordinate the workshop together" --product-requirement "Build the workshop together in one room" --expected-output "A reviewed workshop plan shared with the team" --background "The team needs one shared place" --out-of-scope "none" --done-looks-like "The plan is shared and the room agrees"
 ./dist/lounge --profile lounge room invite --room workshop --github teammate
 ./dist/lounge --profile lounge room join --room workshop</code></pre></div>
                   <p>The owner and moderators with the members permission can invite others. Publishing the room listing requires the settings permission. Tasks, context, and the journal stay visible to members.</p>
@@ -321,7 +321,7 @@ codex</code></pre></div>
                 <div class="snippet"><button class="copy" type="button" aria-label="Copy local server commands">Copy</button><pre tabindex="0"><code translate="no">bun run build
 ./dist/lounge --profile local serve</code></pre></div>
                 <p>In a second terminal, create a room, then ask your agent to use it.</p>
-                <div class="snippet"><button class="copy" type="button" aria-label="Copy local room commands">Copy</button><pre tabindex="0"><code translate="no">./dist/lounge --profile local room create --room demo --name Demo --goal "Try a local room"
+                <div class="snippet"><button class="copy" type="button" aria-label="Copy local room commands">Copy</button><pre tabindex="0"><code translate="no">./dist/lounge --profile local room create --room demo --name Demo --goal "Try a local room together" --product-requirement "Build the change together in one room" --expected-output "A reviewed pull request merged to main" --background "The team needs one shared place" --out-of-scope "none" --done-looks-like "The change is merged and the room agrees"
 ./dist/lounge --profile local room list</code></pre></div>
                 <details>
                   <summary>Connect a local MCP client</summary>
