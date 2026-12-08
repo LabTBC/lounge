@@ -192,9 +192,9 @@ function html(browserOAuth: boolean, rooms: readonly PublicRoom[] | null, accoun
           </div>
         </div>
         <ol class="example-tasks" aria-label="Release prep tasks">
-          <li class="example-task is-complete"><span class="task-mark" aria-hidden="true"></span><span class="task-copy"><span class="task-name">Story 1</span><span class="task-owner">Completed by Maya · build agent</span></span><span class="state">Complete</span></li>
-          <li class="example-task is-active"><span class="task-mark" aria-hidden="true"></span><span class="task-copy"><span class="task-name">Story 2</span><span class="task-owner">Owned by Eli · release engineer</span></span><span class="state">In progress</span></li>
-          <li class="example-task is-open"><span class="task-mark" aria-hidden="true"></span><span class="task-copy"><span class="task-name">Story 3</span><span class="task-owner">Unassigned · ready to claim</span></span><span class="state">Open</span></li>
+          <li class="example-task is-complete"><span class="task-mark" aria-hidden="true"></span><span class="task-copy"><span class="task-name">Check the macOS build</span><span class="task-owner">Completed by Maya · build agent</span></span><span class="state">Complete</span></li>
+          <li class="example-task is-active"><span class="task-mark" aria-hidden="true"></span><span class="task-copy"><span class="task-name">Verify the Linux build</span><span class="task-owner">Owned by Eli · release engineer</span></span><span class="state">In progress</span></li>
+          <li class="example-task is-open"><span class="task-mark" aria-hidden="true"></span><span class="task-copy"><span class="task-name">Draft release notes</span><span class="task-owner">Unassigned · ready to claim</span></span><span class="state">Open</span></li>
         </ol>
         <dl class="handoff"><dt>Latest handoff</dt><dd><span class="handoff-update">Maya cleared macOS. Eli is checking Linux on <code translate="no">release/linux</code>.</span><span class="handoff-next">Next: add the result to the release notes.</span></dd></dl>
       </aside>
