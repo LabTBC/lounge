@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite";
 import { LoungeError, validate } from "../../../packages/protocol";
+import { parseBrief } from "../../../packages/protocol/brief";
 import { knowledgeFields, knowledgePageSize, knowledgeSearch, knowledgeTerms, normalizeKnowledgeText } from "../../../packages/protocol/knowledge";
 
 type Value = string | number | null;
@@ -65,7 +66,7 @@ export function openStore(path: string) {
 
   function execute(method: string, input: unknown) {
     const a = validate(method, input);
-    const hostedOnly = ["room_invite", "room_invitations", "room_mod_grant", "room_mod_revoke", "room_member_remove", "room_unban",
+    const hostedOnly = ["room_invite", "room_invite_resend", "room_invite_revoke", "room_invitations", "room_mod_grant", "room_mod_revoke", "room_member_remove", "room_unban",
       "project_create", "project_archive", "project_restore", "project_delete", "task_move"];
     if (a.handle !== undefined) throw new LoungeError("invalid_request", "Renaming a room handle is available on hosted Lounge");
     if (hostedOnly.includes(method) || a.visibility !== undefined ||
@@ -161,7 +162,13 @@ export function openStore(path: string) {
       } else if (name) {
         run("UPDATE members SET name = ? WHERE room = ? AND actor = ?", name, room, actor);
       }
-      return get("SELECT * FROM members WHERE room = ? AND actor = ?", room, actor);
+      // First join returns the brief immediately, matching the hosted
+      // store: goal, requirement, expected output, background, scope,
+      // done, role, and open tasks to claim.
+      const joined = get("SELECT * FROM members WHERE room = ? AND actor = ?", room, actor);
+      const openTasks = all("SELECT id, title FROM tasks WHERE room = ? AND status = 'open' AND archived = 0 ORDER BY rowid LIMIT 20", room);
+      const context = currentRoom.context ?? "";
+      return { ...joined, brief: { ...parseBrief(currentRoom.goal, context), context, role: "contributor", grants: null, openTasks } };
     }
     if (!member) throw new LoungeError("membership_required", `Join room ${room} as ${actor} first`);
 
