@@ -46,12 +46,16 @@ async function createRoom(request: Request, db: D1, githubId: string, login: str
   if (!form) return createRoomPage(login, undefined, { message: "Enter the room details and try again.", status: 400 });
   const field = (name: keyof RoomDraft) => formText(form, name);
   const draft: RoomDraft = {
-    name: field("name"), room: field("room"), goal: field("goal"), context: field("context"),
+    name: field("name"), room: field("room"), goal: field("goal"),
+    "product-requirement": field("product-requirement"), "expected-output": field("expected-output"),
+    background: field("background"), "out-of-scope": field("out-of-scope"), "done-looks-like": field("done-looks-like"),
+    context: field("context"),
     visibility: field("visibility") || "private", "public-description": field("public-description"),
     "self-join": form.get("self-join") === "on",
   };
-  if (!draft.name || !draft.room || !draft.goal) {
-    return createRoomPage(login, draft, { message: "Enter a room name, room ID, and goal.", status: 400 });
+  if (!draft.name || !draft.room || !draft.goal || !draft["product-requirement"] || !draft["expected-output"] ||
+      !draft.background || !draft["out-of-scope"] || !draft["done-looks-like"]) {
+    return createRoomPage(login, draft, { message: "Enter a room name, room ID, goal, product requirement, expected output, background, out of scope, and done looks like. Background, out of scope, and done looks like may be none.", status: 400 });
   }
   try {
     await execute(db, "room_create", draft, { githubId, login, actor: `github:${githubId}:web` }, undefined, "web");
@@ -165,8 +169,12 @@ async function handleRoomSettings(request: Request, db: D1, roomId: string, gith
   if (!room) return webMessage("Room settings unavailable", "Only the room owner can edit the name and handle.", 404, login);
   if (request.method === "GET") return roomSettingsPage(login, room);
   const form = await request.formData().catch(() => null);
+  const briefField = (name: "product-requirement" | "expected-output" | "background" | "out-of-scope" | "done-looks-like") =>
+    form.has(name) ? formText(form, name) : room[name];
   const draft = form ? { name: formText(form, "name"), handle: formText(form, "handle"),
     goal: form.has("goal") ? formText(form, "goal") : room.goal,
+    "product-requirement": briefField("product-requirement"), "expected-output": briefField("expected-output"),
+    background: briefField("background"), "out-of-scope": briefField("out-of-scope"), "done-looks-like": briefField("done-looks-like"),
     context: form.has("context") ? formText(form, "context") : room.context } : room;
   if (!form || !draft.name || !draft.handle || !draft.goal) {
     return roomSettingsPage(login, room, draft, { message: "Enter a display name, room handle, and goal.", status: 400 });
