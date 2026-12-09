@@ -111,7 +111,7 @@ try {
     method: "POST", headers: { Authorization: `Bearer ${githubToken}`, "Content-Type": "application/json" },
     body: JSON.stringify({ method, args }),
   });
-  const created = await api("room_create", { room: "directory-test", name: "Directory test", goal: "Private working goal" });
+  const created = await api("room_create", { room: "directory-test", name: "Directory test", goal: "Private working goal", "product-requirement": "Build the change together in one room", "expected-output": "A reviewed pull request merged to main", background: "The team needs one shared place", "out-of-scope": "none", "done-looks-like": "The change is merged and the room agrees" });
   if (!created.ok) throw new Error("Could not create a private D1 room");
   const owned = await (await api("room_list", {})).json();
   if (!owned.result.some(room => room.id === "directory-test" && room.access === "owner")) {
@@ -129,27 +129,26 @@ try {
   console.log("D1 resolved and revoked an individual token and rejected the demo token in GitHub mode");
   await stop(worker);
   await checked([...wrangler, "d1", "execute", "lounge-prototype", "--local", "--persist-to", dir, "--command", `
-    INSERT INTO rooms (id, name, goal, context, status, visibility) VALUES
-      ('web-owned', 'Owned room', 'Get the build ready', 'Product requirement: Ship a verified release build. Expected output: A release checklist with every check signed off, filed in the room. Background: The team ships monthly. Out of scope: none. Done looks like: Every check on the list is signed off.', 'active', 'private'),
-      ('web-member', 'Joined room', 'Review the guide', '', 'active', 'public'),
-      ('web-closed', 'Closed workshop', 'Review the last release', '', 'closed', 'public'),
-      ('web-invited', 'Invited room', 'Private goal', 'Product requirement: Draft the first version of the guide. Expected output: A draft guide, posted in the room journal. Background: none. Out of scope: Publishing the guide. Done looks like: The draft is posted and reviewed.', 'active', 'private'),
-      ('web-unrelated', 'Unrelated room', 'Private goal', '', 'active', 'private');
+    INSERT INTO rooms (id, name, goal, status, visibility) VALUES
+      ('web-owned', 'Owned room', 'Get the build ready', 'active', 'private'),
+      ('web-member', 'Joined room', 'Review the guide', 'active', 'public'),
+      ('web-closed', 'Closed workshop', 'Review the last release', 'closed', 'public'),
+      ('web-invited', 'Invited room', 'Private goal', 'active', 'private'),
+      ('web-unrelated', 'Unrelated room', 'Private goal', 'active', 'private');
     INSERT INTO room_access (room, github_id, role, grants, mod_rank) VALUES
       ('web-owned','501','owner',NULL,0), ('web-member','501','member','content',1),
       ('web-closed','501','owner',NULL,0), ('web-invited','501','invited',NULL,NULL);
     INSERT INTO tasks (id, room, title, description, status)
       VALUES ('web-task', 'web-owned', 'Confirm <release>', 'Verify the release build', 'in_progress'),
-      ('web-open-task', 'web-invited', 'Pick a first task', 'A first task to claim', 'open');
+        ('web-complete', 'web-owned', 'Release the pilot', 'Ship the pilot to production', 'complete');
     INSERT INTO room_projects (id, room, name, status) VALUES
       ('web-archived-project', 'web-owned', 'Archived work', 'archived');
     INSERT INTO web_sessions (token_hash, github_id, github_login, expires_at) VALUES
       ('${new Bun.CryptoHasher("sha256").update("b".repeat(64)).digest("hex")}', '504', 'web-visitor', unixepoch() + 3600),
-      ('${new Bun.CryptoHasher("sha256").update("c".repeat(64)).digest("hex")}', '503', 'pending-invitee', unixepoch() + 3600),
-      ('${new Bun.CryptoHasher("sha256").update("d".repeat(64)).digest("hex")}', '506', 'second-invitee', unixepoch() + 3600);
+      ('${new Bun.CryptoHasher("sha256").update("c".repeat(64)).digest("hex")}', '503', 'pending-invitee', unixepoch() + 3600);
     INSERT INTO room_access (room, github_id, github_login, role) VALUES
       ('web-owned','502','teammate','member'), ('web-owned','503','pending-invitee','invited'),
-      ('web-owned','506','second-invitee','invited'), ('web-member','505','joined-room-invitee','invited');
+      ('web-member','505','joined-room-invitee','invited');
     WITH RECURSIVE old_events(n) AS (VALUES (1) UNION ALL SELECT n + 1 FROM old_events WHERE n < 31)
     INSERT INTO activity (room, actor, kind, message)
       SELECT 'web-closed', 'legacy-agent', 'room_note', 'Archived entry ' || n FROM old_events;
@@ -167,8 +166,8 @@ try {
   const tokenDigest = (token: string) => new Bun.CryptoHasher("sha256").update(token).digest("hex");
   const rolesExpiry = Math.floor(Date.now() / 1000) + 600;
   await checked([...wrangler, "d1", "execute", "lounge-prototype", "--local", "--persist-to", dir, "--command", `
-    INSERT INTO rooms (id, name, goal, context, status, visibility) VALUES
-      ('roles-test', 'Roles test', 'Verify room roles', 'Product requirement: Verify room roles in the test room. Expected output: A verified roles matrix. Background: The roles test fixture. Out of scope: none. Done looks like: Every grant and hierarchy check passes.', 'active', 'private');
+    INSERT INTO rooms (id, name, goal, status, visibility) VALUES
+      ('roles-test', 'Roles test', 'Verify room roles', 'active', 'private');
     INSERT INTO room_access (room, github_id, role, grants, mod_rank, github_login) VALUES
       ('roles-test','101','owner',NULL,0,'room-owner'),
       ('roles-test','601','member','content,members,settings',1,'mod-full'),
