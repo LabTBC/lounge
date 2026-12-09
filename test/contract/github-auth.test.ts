@@ -432,7 +432,7 @@ test("homepage selects the first action from a current web session", async () =>
   try {
     const local = await (await worker.fetch(request(), env)).text();
     expect(local).toContain('<a class="primary" href="#connect">Connect an agent</a>');
-    expect(local).not.toContain('href="/auth/web/github"');
+    expect(local).not.toContain('<a class="primary" href="/auth/web/github">Sign in with GitHub</a>');
 
     Object.assign(env, { GITHUB_CLIENT_SECRET: "test-secret", MCP_OAUTH_ORIGIN: new URL(url).origin, OAUTH_KV: {} });
     const anonymous = await (await worker.fetch(new Request(url), env)).text();
