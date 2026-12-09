@@ -1,5 +1,9 @@
 # Lounge progress
 
+## 2026-12-09
+
+- Rooms, tasks, projects, and knowledge entries can now be addressed by name across the hosted and local MCP servers and the CLI. Every operation that takes a room also accepts its display name (the ID and handle still win), and tasks, projects, and knowledge entries accept their exact title inside the room, case-insensitively, whenever the caller has access. Ambiguous names fail with a `conflict` that lists the candidate IDs instead of guessing; `room_create` still mints a new ID. `task_list --project` also accepts a project name, and `knowledge_save` with an existing title updates that entry.
+
 ## 2026-12-08
 
 - Added a room **Archive** view for the owner and content moderators: archived stories are listed with status, project, and assignee, searchable over titles and descriptions, and restorable to the board with one click. Archived tasks no longer appear on the taskboard or the overview's in-development list for anyone; the board's completed cards show an **Archive** action, and the hosted MCP `task_list --archived true` path is unchanged.

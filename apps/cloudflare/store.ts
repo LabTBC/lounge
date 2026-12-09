@@ -84,6 +84,18 @@ export async function findRoomHandle(db: D1, handle: string) {
     { id: string; handle: string } | null;
 }
 
+// Name fallback for room lookup, scoped to rooms the caller can reach:
+// their own memberships plus public active rooms (already listed publicly).
+export async function findRoomName(db: D1, name: string, githubId?: string) {
+  const { results } = await db.prepare(`SELECT r.id FROM rooms r WHERE r.name = ? COLLATE NOCASE
+    AND (? IS NULL OR EXISTS (SELECT 1 FROM room_access a WHERE a.room = r.id AND a.github_id = ? AND a.role IN ('owner', 'member', 'invited'))
+      OR (r.visibility = 'public' AND r.status = 'active'))`)
+    .bind(name, githubId ?? null, githubId ?? null).all();
+  const ids = [...new Set(results.map(row => row.id as string))];
+  if (ids.length > 1) throw new LoungeError("conflict", `Several rooms are named "${name}"; use the room ID: ${ids.join(", ")}`);
+  return ids[0] ?? null;
+}
+
 export async function ownerRoomSettings(db: D1, githubId: string, roomId: string) {
   return await db.prepare(`SELECT r.name, r.goal, r.context, coalesce(r.product_requirement, '') AS "product-requirement", coalesce(r.expected_output, '') AS "expected-output", coalesce(r.background, '') AS background, coalesce(r.out_of_scope, '') AS "out-of-scope", coalesce(r.done_looks_like, '') AS "done-looks-like", coalesce(r.handle, r.id) AS handle ${joinedRooms}
     AND r.id = ? AND a.role = 'owner'`).bind(githubId, roomId).first() as Pick<MemberRoom, "name" | "handle" | "goal" | "context" | "product-requirement" | "expected-output" | "background" | "out-of-scope" | "done-looks-like"> | null;
@@ -373,18 +385,19 @@ export async function execute(
 ) {
   if (method === "ping") return { backend: "cloudflare-d1", prototype: true };
   const a = validate(method, input);
-  const { actor, title, description, task, message, context, name, goal, status } = a;
-  const room = a.room && method !== "room_create" ? (await findRoomHandle(db, a.room))?.id ?? a.room : a.room;
-  const handle = a.handle?.toLowerCase();
-  const visibility = a.visibility;
-  const publicDescription = a["public-description"];
-  const selfJoin = a["self-join"] === undefined ? undefined : a["self-join"] === true ? 1 : 0;
+  const { actor, title, description, message, context, name, goal, status } = a;
+  let task = a.task as string;
+  const conflict = (message: string) => new LoungeError("conflict", message);
+  // room_create mints the ID from --room, so it never resolves by name. Every
+  // other operation falls back from the ID or handle to an exact room name,
+  // scoped to rooms the caller can reach.
+  const room = a.room && method !== "room_create"
+    ? (await findRoomHandle(db, a.room))?.id ?? await findRoomName(db, a.room, account?.githubId) ?? a.room
+    : a.room;
   const sql = (query: string, ...args: Value[]) => db.prepare(query).bind(...args);
   const all = async (query: string, ...args: Value[]) => (await sql(query, ...args).all()).results;
   const roomRow = () => sql("SELECT * FROM rooms WHERE id = ?", room).first();
-  const taskRow = () => sql("SELECT * FROM tasks WHERE room = ? AND id = ?", room, task).first();
   const memberRow = () => sql("SELECT room, actor, name FROM members WHERE room = ? AND actor = ?", room, actor).first();
-  const conflict = (message: string) => new LoungeError("conflict", message);
   const missing = (message: string) => new LoungeError("not_found", message);
   const inviteError = (code: string, message: string, reason: InvitationFailureReason) =>
     new InvitationError(code, message, reason);
@@ -394,6 +407,10 @@ export async function execute(
   const eventLogin = account?.login ?? null;
   const author = { actor: eventActor, source, login: eventLogin };
   const eventSql = (kind: string, id: string | null, note: string | null) => eventStatement(db, room, author, kind, id, note);
+  const handle = a.handle?.toLowerCase();
+  const visibility = a.visibility;
+  const publicDescription = a["public-description"];
+  const selfJoin = a["self-join"] === undefined ? undefined : a["self-join"] === true ? 1 : 0;
 
   if (method === "room_invitations") {
     if (!account) throw new LoungeError("invalid_request", "Invitations require hosted GitHub sign-in");
@@ -431,6 +448,39 @@ export async function execute(
       ? inviteError("not_found", `Room ${a.room} was not found`, "room_not_found")
       : missing(`Room ${a.room} was not found`);
   }
+  // Tasks resolve by ID first, then by exact title inside the room; several
+  // matching titles stay ambiguous so callers get the candidate IDs.
+  const resolveTask = async () => {
+    const byId = await sql("SELECT * FROM tasks WHERE room = ? AND id = ?", room, task).first();
+    if (byId) return byId;
+    const matches = await all("SELECT * FROM tasks WHERE room = ? AND title = ? COLLATE NOCASE", room, task);
+    if (matches.length > 1) {
+      throw conflict(`Several tasks are titled "${task}" in ${room}; use the task ID: ${matches.map(row => row.id).join(", ")}`);
+    }
+    return matches[0] ?? null;
+  };
+  // Projects are unique by name inside a room, so a name only conflicts when
+  // one project's name equals another project's ID.
+  const resolveProject = async (value: string) => {
+    const matches = await all("SELECT id, name, status FROM room_projects WHERE room = ? AND (id = ? OR name = ? COLLATE NOCASE)", room, value, value);
+    if (matches.length > 1) {
+      throw conflict(`Several projects match "${value}" in ${room}; use the project ID: ${matches.map(row => row.id).join(", ")}`);
+    }
+    return matches[0] as { id: string; name: string; status: string } | null;
+  };
+  // Knowledge entries resolve by ID first, then by exact title inside the
+  // room under the same visibility scope as the surrounding operation.
+  const resolveEntry = async (value: string, scope: string, ...scopeArgs: Value[]) => {
+    const byId = await sql(`SELECT id, title FROM room_knowledge WHERE room = ? AND id = ? AND ${scope}`,
+      room, value, ...scopeArgs).first() as { id: string; title: string } | null;
+    if (byId) return byId;
+    const matches = await all(`SELECT id, title FROM room_knowledge WHERE room = ? AND title = ? COLLATE NOCASE AND ${scope}`,
+      room, value, ...scopeArgs) as { id: string; title: string }[];
+    if (matches.length > 1) {
+      throw conflict(`Several knowledge entries are titled "${value}" in ${room}; use the entry ID: ${matches.map(row => row.id).join(", ")}`);
+    }
+    return matches[0] ?? null;
+  };
   const canonicalHandle = currentRoom.handle ?? room;
   const accessRow = account
     ? await sql("SELECT role, grants, mod_rank FROM room_access WHERE room = ? AND github_id = ?", room, account.githubId).first()
@@ -586,8 +636,9 @@ export async function execute(
       }
     }
   }
-  const currentTask = task ? await taskRow() : null;
-  if (task && !currentTask) throw missing(`Task ${task} was not found in ${room}`);
+  const currentTask = task ? await resolveTask() : null;
+  if (currentTask) task = currentTask.id as string;
+  if (task && !currentTask) throw missing(`Task ${a.task} was not found in ${room}`);
   switch (method) {
     case "room_show": {
       const [members, recent] = await db.batch([
@@ -598,14 +649,16 @@ export async function execute(
     }
     case "room_journal":
       return all("SELECT * FROM activity WHERE room = ? ORDER BY id", room);
-    case "task_list":
+    case "task_list": {
       if (a.archived === true && !can("content")) throw forbidden("The content permission is required to list archived tasks");
+      const projectFilter = a.project ? (await resolveProject(a.project))?.id ?? a.project : null;
       return all(`SELECT * FROM tasks WHERE room = ? AND (? = 1 OR archived = 0)
         AND (? IS NULL OR status = ?) AND (? IS NULL OR owner = ?) AND (? IS NULL OR project_id = ?)
         AND (? IS NULL OR instr(lower(title || ' ' || description), lower(?)) > 0)
         ORDER BY rowid LIMIT ? OFFSET ?`, room, (a.archived === true || (a.archived === undefined && can("content"))) ? 1 : 0, a.status ?? null, a.status ?? null,
-        a.owner ?? null, a.owner ?? null, a.project ?? null, a.project ?? null, a.query ?? null, a.query ?? null,
+        a.owner ?? null, a.owner ?? null, projectFilter, projectFilter, a.query ?? null, a.query ?? null,
         Number(a.limit ?? 100), Number(a.offset ?? 0));
+    }
     case "task_show": {
       if (currentTask?.archived && !can("content")) throw missing(`Task ${task} was not found in ${room}`);
       return { ...currentTask, room_context: { goal: currentRoom.goal, context: currentRoom.context },
@@ -626,30 +679,30 @@ export async function execute(
         return { entries: matches.slice(0, knowledgePageSize), more: matches.length > knowledgePageSize };
       }
       if (method === "knowledge_read") {
-        const entry = await sql(`SELECT ${knowledgeFields} FROM room_knowledge WHERE room = ? AND id = ? AND ${scope}`,
-          room, a.entry, room, identity).first();
-        if (!entry) throw missing("Knowledge entry not found in this room");
-        return entry;
+        const resolved = await resolveEntry(a.entry, scope, room, identity);
+        if (!resolved) throw missing("Knowledge entry not found in this room");
+        return await sql(`SELECT ${knowledgeFields} FROM room_knowledge WHERE room = ? AND id = ? AND ${scope}`,
+          room, resolved.id, room, identity).first();
       }
       if (method === "knowledge_delete") {
         if (!can("settings")) throw forbidden("Removing room knowledge requires the settings permission");
         if (currentRoom.status === "closed") throw conflict(`Room ${a.room} is closed`);
-        const existing = await sql(`SELECT title FROM room_knowledge WHERE room = ? AND id = ? AND ${scope}`,
-          room, a.entry, room, identity).first() as { title: string } | null;
-        if (!existing) throw missing("Knowledge entry not found in this room");
         const writeScope = account ? roomSettingsMod : actorMember;
+        const existing = await resolveEntry(a.entry, writeScope, room, identity);
+        if (!existing) throw missing("Knowledge entry not found in this room");
         const [removed] = await db.batch([
           sql(`DELETE FROM room_knowledge WHERE room = ? AND id = ? AND ${active} AND ${writeScope} RETURNING id`,
-            room, a.entry, room, room, identity),
+            room, existing.id, room, room, identity),
           eventSql("knowledge_deleted", null, `Removed knowledge entry ${existing.title}`),
         ]);
         if (!removed.results[0]) throw conflict("Knowledge entry is unavailable or the room changed. Refresh and try again.");
-        return { room, entry: a.entry, deleted: true };
+        return { room, entry: existing.id, deleted: true };
       }
       if (!can("settings")) throw forbidden("Editing room knowledge requires the settings permission");
       if (currentRoom.status === "closed") throw conflict(`Room ${a.room} is closed`);
       const writeScope = account ? roomSettingsMod : actorMember;
-      const id = a.entry ?? crypto.randomUUID();
+      const resolvedEntry = a.entry ? await resolveEntry(a.entry, writeScope, room, identity) : null;
+      const id = resolvedEntry?.id ?? a.entry ?? crypto.randomUUID();
       const keywords = a.keywords?.trim() ?? "";
       const values = [title.trim(), keywords, a.body, normalizeKnowledgeText(`${title} ${keywords} ${a.body}`), eventActor, new Date().toISOString()];
       const write = a.entry
@@ -769,37 +822,37 @@ export async function execute(
           return { room, project: id, name };
         }
         case "project_archive": {
-          const row = await sql("SELECT name, status FROM room_projects WHERE room = ? AND id = ?", room, a.project).first();
+          const row = await resolveProject(a.project);
           if (!row) throw missing(`Project ${a.project} was not found in ${room}`);
           if (row.status !== "active") throw conflict("The project is already archived");
           await db.batch([
-            sql(`UPDATE room_projects SET status = 'archived' WHERE room = ? AND id = ? AND status = 'active' AND ${active}`, room, a.project, room),
-            eventSql("project_archived", null, row.name as string),
+            sql(`UPDATE room_projects SET status = 'archived' WHERE room = ? AND id = ? AND status = 'active' AND ${active}`, room, row.id, room),
+            eventSql("project_archived", null, row.name),
           ]);
-          return { room, project: a.project, status: "archived" };
+          return { room, project: row.id, status: "archived" };
         }
         case "project_restore": {
-          const row = await sql("SELECT name, status FROM room_projects WHERE room = ? AND id = ?", room, a.project).first();
+          const row = await resolveProject(a.project);
           if (!row) throw missing(`Project ${a.project} was not found in ${room}`);
           if (row.status !== "archived") throw conflict("The project is not archived");
           await db.batch([
-            sql(`UPDATE room_projects SET status = 'active' WHERE room = ? AND id = ? AND status = 'archived' AND ${active}`, room, a.project, room),
-            eventSql("project_restored", null, row.name as string),
+            sql(`UPDATE room_projects SET status = 'active' WHERE room = ? AND id = ? AND status = 'archived' AND ${active}`, room, row.id, room),
+            eventSql("project_restored", null, row.name),
           ]);
-          return { room, project: a.project, status: "active" };
+          return { room, project: row.id, status: "active" };
         }
         case "project_delete": {
-          const row = await sql("SELECT name, status FROM room_projects WHERE room = ? AND id = ?", room, a.project).first();
+          const row = await resolveProject(a.project);
           if (!row) throw missing(`Project ${a.project} was not found in ${room}`);
           if (row.status !== "archived") throw conflict("Archive the project before deleting it");
-          if (await sql("SELECT id FROM tasks WHERE project_id = ? LIMIT 1", a.project).first()) {
+          if (await sql("SELECT id FROM tasks WHERE project_id = ? LIMIT 1", row.id).first()) {
             throw conflict("Move or remove the project's tasks first");
           }
           await db.batch([
-            sql(`DELETE FROM room_projects WHERE room = ? AND id = ? AND status = 'archived' AND ${active}`, room, a.project, room),
-            eventSql("project_deleted", null, row.name as string),
+            sql(`DELETE FROM room_projects WHERE room = ? AND id = ? AND status = 'archived' AND ${active}`, room, row.id, room),
+            eventSql("project_deleted", null, row.name),
           ]);
-          return { room, project: a.project, deleted: true };
+          return { room, project: row.id, deleted: true };
         }
       }
     }
@@ -834,13 +887,12 @@ export async function execute(
       }
       case "task_move": {
         if (!content && !ownedByActor) throw forbidden("Moving requires owning the task or the content permission");
-        const project = a.project ?? null;
-        const projectRow = project !== null
-          ? await sql("SELECT id, name, status FROM room_projects WHERE room = ? AND id = ?", room, project).first()
-          : null;
-        if (project !== null && (projectRow?.status !== "active")) {
-          throw missing(`Project ${project} was not found in ${room}`);
+        const requestedProject = a.project ?? null;
+        const projectRow = requestedProject !== null ? await resolveProject(requestedProject) : null;
+        if (requestedProject !== null && (projectRow?.status !== "active")) {
+          throw missing(`Project ${requestedProject} was not found in ${room}`);
         }
+        const project = projectRow?.id ?? null;
         const [updated] = await db.batch([
           sql(`UPDATE tasks SET project_id = ? WHERE room = ? AND id = ? AND project_id IS NOT ? AND archived = 0 AND ${active} RETURNING id`,
             project, room, task, project, room),

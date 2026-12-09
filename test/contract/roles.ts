@@ -68,6 +68,10 @@ export async function verifyRoomRoles(origin: string, credentials: RolesCredenti
   await succeeds("content", "task_restore", { room, task: memberTask.id });
 
   await succeeds("full", "room_update", { room, name: "Roles test renamed" });
+  // Names resolve for members; an outsider cannot use a private room's name.
+  assert.equal((await succeeds("member", "room_show", { room: "Roles test renamed" })).id, room);
+  assert.equal((await succeeds("member", "task_show", { room: "Roles test renamed", task: "Member task" })).id, memberTask.id);
+  await fails("joiner", "room_show", { room: "Roles test renamed" }, "not_found", 404);
   await fails("full", "room_update", { room, handle: "roles_new" }, "forbidden", 403);
   await fails("content", "room_update", { room, name: "Nope" }, "forbidden", 403);
 
