@@ -320,7 +320,11 @@ export async function verifyWebRooms(origin: string) {
   assert.match(allBoard, /<li class="board-card" draggable="true" data-task="[^"]+" data-status="open" data-task-url="/);
   assert.match(allBoard, /board\.addEventListener\("drop"/);
   assert.match(allBoard, /board\.addEventListener\("dragenter"/);
-  assert.doesNotMatch(allBoard, /Change project|data-action="|Block…|Submit for review…|Unblock…/);
+  assert.doesNotMatch(allBoard, /Change project|data-action="|name="action" value="task_submit"|name="action" value="task_block"|name="action" value="task_unblock"/);
+  assert.match(allBoard, /details class="card-move"/);
+  assert.match(allBoard, /Move…<\/summary><div class="card-move-actions">/);
+  const boardCsp = await callWith(boardPath, cookie);
+  assert.match(boardCsp.headers.get("Content-Security-Policy") ?? "", /script-src 'unsafe-inline'/);
   const releaseBoard = await loadBoard(release.location);
   assert.match(releaseBoard, /Prepare release/);
   assert.doesNotMatch(releaseBoard, /Write docs|Confirm &\#60;release&\#62;/);
@@ -372,7 +376,7 @@ export async function verifyWebRooms(origin: string) {
   assert.match(blockedTaskPage, /name="action" value="task_unblock"/);
   const blockedBoard = await loadBoard(release.location);
   assert.match(blockedBoard, /id="column-blocked"[\s\S]*Prepare release/);
-  assert.doesNotMatch(blockedBoard, /Unblock/);
+  assert.doesNotMatch(blockedBoard, /name="action" value="task_unblock"/);
   assert.equal((await boardPost({ action: "task_unblock", task: prepareId })).status, 400);
   assert.equal((await boardPost({ action: "task_unblock", task: prepareId, description: "Credentials received" })).status, 303);
   assert.match(await loadBoard(release.location), /id="column-open"[\s\S]*Prepare release/);
