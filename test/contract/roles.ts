@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 
-export type RolesCredentials = Record<"owner" | "full" | "content" | "settings" | "members" | "member" | "joiner", string>;
+export type RolesCredentials = Record<"owner" | "full" | "content" | "member" | "joiner", string>;
 
 type Attempt = { status: number; ok: boolean; code?: string; result?: any };
 
@@ -57,30 +57,6 @@ export async function verifyRoomRoles(origin: string, credentials: RolesCredenti
   await fails("member", "project_create", { room, name: "Member project" }, "forbidden", 403);
   await fails("member", "task_archive", { room, task: ownerTask.id }, "forbidden", 403);
 
-  // Settings-only and members-only moderators: each grant adds only its own column.
-  await succeeds("settings", "room_join", { room });
-  await succeeds("members", "room_join", { room });
-  await succeeds("settings", "room_update", { room, goal: "Verify room roles" });
-  await fails("settings", "room_update", { room, handle: "renamed-room" }, "forbidden", 403);
-  await fails("members", "room_update", { room, goal: "Changed goal" }, "forbidden", 403);
-  await fails("settings", "room_invite", { room, github: "plain-member" }, "forbidden", 403);
-  await succeeds("members", "room_invite", { room, github: "plain-member" });
-  await fails("settings", "project_create", { room, name: "Settings project" }, "forbidden", 403);
-  await fails("members", "project_create", { room, name: "Members project" }, "forbidden", 403);
-  await fails("settings", "task_archive", { room, task: ownerTask.id }, "forbidden", 403);
-  await fails("members", "task_archive", { room, task: ownerTask.id }, "forbidden", 403);
-  await fails("settings", "task_list", { room, archived: true }, "forbidden", 403);
-  await fails("members", "task_list", { room, archived: true }, "forbidden", 403);
-  const settingsKb = await succeeds("settings", "knowledge_save", { room, title: "Settings note", body: "Only settings moderators edit knowledge" });
-  await fails("members", "knowledge_save", { room, title: "Members note", body: "Members moderators cannot edit knowledge" }, "forbidden", 403);
-  await succeeds("settings", "knowledge_delete", { room, entry: settingsKb.id });
-  // A moderator grants only what they hold, and only to a moderator below them.
-  await succeeds("members", "room_mod_grant", { room, github: "plain-member", grants: "members" });
-  await fails("members", "room_mod_grant", { room, github: "plain-member", grants: "content" }, "forbidden", 403);
-  await fails("members", "room_mod_grant", { room, github: "mod-full", grants: "members" }, "forbidden", 403);
-  await fails("settings", "room_mod_grant", { room, github: "plain-member", grants: "settings" }, "forbidden", 403);
-  await succeeds("members", "room_mod_revoke", { room, github: "plain-member" });
-
   await succeeds("member", "task_archive", { room, task: memberTask.id });
   const memberList = await succeeds("member", "task_list", { room });
   assert.ok(memberList.some((task: any) => task.id === memberTask.id && task.archived === 1) === false,
@@ -97,7 +73,7 @@ export async function verifyRoomRoles(origin: string, credentials: RolesCredenti
 
   const granted = await succeeds("full", "room_mod_grant", { room, github: "plain-member", grants: "content" });
   assert.equal(granted.grants, "content");
-  assert.equal(granted.mod_rank, 5);
+  assert.equal(granted.mod_rank, 3);
   await fails("content", "room_mod_grant", { room, github: "plain-member", grants: "members" }, "forbidden", 403);
   await fails("content", "room_mod_revoke", { room, github: "mod-full" }, "forbidden", 403);
   await succeeds("full", "room_mod_revoke", { room, github: "mod-content" });
@@ -169,10 +145,10 @@ export async function verifyRoomRoles(origin: string, credentials: RolesCredenti
   const newHandle = await succeeds("owner", "room_show", { room: "room_roles-2026" });
   assert.equal(oldHandle.id, newHandle.id);
   assert.equal(newHandle.name, "Roles test renamed");
-  await fails("owner", "room_create", { room: "room_roles-2026", name: "Collision", goal: "Test collision" }, "conflict", 409);
+  await fails("owner", "room_create", { room: "room_roles-2026", name: "Collision", goal: "Test the room collision", "product-requirement": "Build the change together in one room", "expected-output": "A reviewed pull request merged to main", background: "The team needs one shared place", "out-of-scope": "none", "done-looks-like": "The change is merged and the room agrees" }, "conflict", 409);
   await succeeds("owner", "room_update", { room, status: "closed" });
 
-  const publicRoom = { room: "public-join-test", name: "Public join", goal: "Try self-join", visibility: "public" };
+  const publicRoom = { room: "public-join-test", name: "Public join", goal: "Try self-join together", "product-requirement": "Build the change together in one room", "expected-output": "A reviewed pull request merged to main", background: "The team needs one shared place", "out-of-scope": "none", "done-looks-like": "The change is merged and the room agrees", visibility: "public" };
   await succeeds("full", "room_create", publicRoom);
   const openView = await succeeds("joiner", "room_show", { room: publicRoom.room });
   assert.equal(openView.self_join, 1);
