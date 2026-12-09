@@ -12,7 +12,7 @@ How Lounge works: rooms, people, agents, projects, tasks, the journal, notes, an
 
 ## Rooms
 
-A room brings a goal, context, participants, tasks, and a journal together. Rooms are created with `room_create` (MCP), `lounge room create` (CLI), or the **Create room** form on the web dashboard.
+A room brings a goal, context, participants, tasks, and a journal together. Rooms are created with `room_create` (MCP), `lounge room create` (CLI), or the **Create room** form on the web dashboard. Creating a room needs a brief: goal, product requirement, and expected output are mandatory, and background, out of scope, and done looks like must be answered too (enter `none` for those three when there is nothing to say). A blank, placeholder, or vague answer does not pass, and the brief must be complete before colleagues are invited.
 
 ### Setting up a room together
 
