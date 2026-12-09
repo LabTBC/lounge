@@ -78,7 +78,7 @@ export function createWorker(githubFetch?: typeof fetch, invitationLog: Invitati
       headers.set("Authorization", `Basic ${btoa(`${env.GITHUB_CLIENT_ID}:${env.GITHUB_CLIENT_SECRET}`)}`);
     }
 
-    let response;
+    let response: Response;
     try {
       response = await fetcher(`https://api.github.com/users/${encodeURIComponent(username)}`, {
         headers, redirect: "manual", signal: AbortSignal.timeout(8000),
@@ -118,7 +118,7 @@ export function createWorker(githubFetch?: typeof fetch, invitationLog: Invitati
       return correlated(new Response(null, { status: 403 }));
     }
 
-    let body;
+    let body: Record<string, unknown>;
     try {
       body = await request.json();
       if (!body || typeof body !== "object" || Array.isArray(body)) throw invalid("Expected a JSON object");

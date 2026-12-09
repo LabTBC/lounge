@@ -70,6 +70,12 @@ For an MCP host, configure the absolute path to the built binary as the command 
 
 Run `bun test` for local tests. Run `bun run test:cloudflare` to also exercise the Worker, D1, and browser OAuth in Wrangler. Set `LOUNGE_TEST_BINARY="$PWD/dist/lounge"` after building to use the standalone CLI in the tests.
 
+## Lint
+
+Run `bun run lint` to lint TypeScript, JSON, and JSONC with Biome 2.6.10, pinned as a devDependency in `package.json` and `bun.lockb`. It uses the recommended rule preset with the formatter off, so it checks lint rules only and does not reformat code. It skips `dist`, `node_modules`, `.wrangler`, and `.dev.vars` files, and it respects `.gitignore`.
+
+Four rules are off by choice, to avoid mass formatting of existing code: `style/useTemplate` and `style/noNonNullAssertion`, which are widespread in the current code and tests, `suspicious/noExplicitAny`, used by test helpers for generic CLI and JSON data, and `complexity/noUselessEscapeInRegex`. The markdown renderer's internal `\u0000` code-span sentinel carries a targeted `biome-ignore` comment with that reason. The same command runs in GitHub CI once a workflow step is added.
+
 ## Repository layout
 
 - `apps/local` contains the Bun CLI, SQLite server, and stdio MCP adapter.

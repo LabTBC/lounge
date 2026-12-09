@@ -40,7 +40,7 @@ function fixtures(includeJoinDates = true, invitationLog?: InvitationLogWriter) 
   const switchableInvitationLog: InvitationLogWriter = (level, event) => activeInvitationLog?.(level, event);
   const worker = createWorker((async (url: string, init?: RequestInit) => {
     if (url.endsWith("/device/code")) {
-      expect((init?.body as URLSearchParams).get("client_id")).toBe("test-app");
+      expect((init?.body as URLSearchParams | undefined)?.get("client_id")).toBe("test-app");
       return Response.json({
         device_code: `device-code-123456789-${++nextId}`, user_code: "ABCD-EFGH",
         verification_uri: "https://github.com/login/device", expires_in: 900, interval: 5,
@@ -48,7 +48,7 @@ function fixtures(includeJoinDates = true, invitationLog?: InvitationLogWriter) 
     }
     if (url.endsWith("/access_token")) {
       tokenRequests++;
-      expect((init?.body as URLSearchParams).get("grant_type")).toBe("urn:ietf:params:oauth:grant-type:device_code");
+      expect((init?.body as URLSearchParams | undefined)?.get("grant_type")).toBe("urn:ietf:params:oauth:grant-type:device_code");
       if (pendingOnce) {
         pendingOnce = false;
         return Response.json({ error: "slow_down", interval: 10 });

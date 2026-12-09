@@ -414,7 +414,7 @@ export async function execute(
     const insert = sql(`INSERT INTO rooms (id, name, goal, product_requirement, expected_output, background, out_of_scope, done_looks_like, context, visibility, public_description, self_join)
       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM room_aliases WHERE handle = ?)
       ON CONFLICT(id) DO NOTHING RETURNING *`,
-      room, name, goal, a["product-requirement"], a["expected-output"], a["background"], a["out-of-scope"], a["done-looks-like"],
+      room, name, goal, a["product-requirement"], a["expected-output"], a.background, a["out-of-scope"], a["done-looks-like"],
       context ?? "", visibility ?? "private", publicDescription ?? "",
       visibility === "public" ? (selfJoin ?? 1) : 0, room);
     const statements = [insert];
@@ -506,7 +506,7 @@ export async function execute(
     const login = (target?.github_login as string | null) ?? a.github;
     switch (method) {
       case "room_mod_grant": {
-        if (!target || target.role !== "member") {
+        if (target?.role !== "member") {
           if (target?.role === "owner") throw forbidden("The room owner already holds every permission");
           throw missing(`@${a.github} is not a member of ${room}`);
         }
@@ -548,7 +548,7 @@ export async function execute(
       }
       case "room_member_remove": {
         if (!account) throw forbidden("Member removal requires hosted GitHub sign-in");
-        if (!target || target.role !== "member") {
+        if (target?.role !== "member") {
           if (target?.role === "owner") throw forbidden("The room owner cannot be removed");
           throw missing(`@${a.github} is not a member of ${room}`);
         }
@@ -667,7 +667,7 @@ export async function execute(
       if (!can("settings")) throw forbidden("Updating the room requires the settings permission");
       if (handle && (!account || access !== "owner")) throw forbidden("Only the room owner can change its handle");
       const brief = { productRequirement: a["product-requirement"], expectedOutput: a["expected-output"],
-        background: a["background"], outOfScope: a["out-of-scope"], doneLooksLike: a["done-looks-like"] };
+        background: a.background, outOfScope: a["out-of-scope"], doneLooksLike: a["done-looks-like"] };
       if ([name, handle, goal, context, status, visibility, publicDescription, selfJoin,
           brief.productRequirement, brief.expectedOutput, brief.background, brief.outOfScope, brief.doneLooksLike].every(value => value === undefined)) {
         throw new LoungeError("invalid_request", "Supply a room field to update");
@@ -838,7 +838,7 @@ export async function execute(
         const projectRow = project !== null
           ? await sql("SELECT id, name, status FROM room_projects WHERE room = ? AND id = ?", room, project).first()
           : null;
-        if (project !== null && (!projectRow || projectRow.status !== "active")) {
+        if (project !== null && (projectRow?.status !== "active")) {
           throw missing(`Project ${project} was not found in ${room}`);
         }
         const [updated] = await db.batch([
