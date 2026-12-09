@@ -1,5 +1,4 @@
 import { LoungeError, validate } from "../../packages/protocol";
-import { missingBriefAnswers, parseBrief } from "../../packages/protocol/brief";
 import { InvitationError, type InvitationFailureReason } from "./observability";
 import { knowledgeFields, knowledgePageSize, knowledgeSearch, knowledgeTerms, normalizeKnowledgeText,
   type KnowledgeEntry, type KnowledgeSummary } from "../../packages/protocol/knowledge";
@@ -22,7 +21,7 @@ type GitHubUser = { id: string; login: string };
 type ActivitySource = "web" | "mcp" | "api";
 type EventAuthor = { actor: string; source: ActivitySource; login: string | null };
 export type PublicRoom = { id: string; name: string; description: string };
-export type MemberRoom = { id: string; handle: string; name: string; goal: string; context: string; status: string; visibility: string; role: string; grants: string | null };
+export type MemberRoom = { id: string; handle: string; name: string; goal: string; context: string; status: string; visibility: string; role: string; grants: string | null; "product-requirement": string; "expected-output": string; background: string; "out-of-scope": string; "done-looks-like": string };
 export type RoomTask = { title: string; description: string; status: string; owner: string | null; archived: number };
 type RoomPerson = { github_id: string; github_login: string | null; role: string; grants: string | null };
 type RoomParticipant = { actor: string; name: string };
@@ -33,7 +32,7 @@ type RoomEvent = {
 
 const joinedRooms = `FROM rooms r JOIN room_access a ON a.room = r.id
   WHERE a.github_id = ? AND a.role IN ('owner', 'member')`;
-const memberFields = "r.id, coalesce(r.handle, r.id) AS handle, r.name, r.goal, r.context, r.status, r.visibility, a.role, a.grants";
+const memberFields = "r.id, coalesce(r.handle, r.id) AS handle, r.name, r.goal, r.context, r.status, r.visibility, a.role, a.grants, coalesce(r.product_requirement, '') AS \"product-requirement\", coalesce(r.expected_output, '') AS \"expected-output\", coalesce(r.background, '') AS background, coalesce(r.out_of_scope, '') AS \"out-of-scope\", coalesce(r.done_looks_like, '') AS \"done-looks-like\"";
 const allowedRoom = `SELECT r.id ${joinedRooms} AND r.id = ?`;
 
 type AccessRow = { role: string; grants: string | null };
@@ -86,8 +85,8 @@ export async function findRoomHandle(db: D1, handle: string) {
 }
 
 export async function ownerRoomSettings(db: D1, githubId: string, roomId: string) {
-  return await db.prepare(`SELECT r.name, r.goal, r.context, coalesce(r.handle, r.id) AS handle ${joinedRooms}
-    AND r.id = ? AND a.role = 'owner'`).bind(githubId, roomId).first() as Pick<MemberRoom, "name" | "handle" | "goal" | "context"> | null;
+  return await db.prepare(`SELECT r.name, r.goal, r.context, coalesce(r.product_requirement, '') AS "product-requirement", coalesce(r.expected_output, '') AS "expected-output", coalesce(r.background, '') AS background, coalesce(r.out_of_scope, '') AS "out-of-scope", coalesce(r.done_looks_like, '') AS "done-looks-like", coalesce(r.handle, r.id) AS handle ${joinedRooms}
+    AND r.id = ? AND a.role = 'owner'`).bind(githubId, roomId).first() as Pick<MemberRoom, "name" | "handle" | "goal" | "context" | "product-requirement" | "expected-output" | "background" | "out-of-scope" | "done-looks-like"> | null;
 }
 
 export async function memberRoomKnowledge(db: D1, githubId: string, roomId: string, query: string, entry: string | null) {
@@ -107,13 +106,12 @@ export type MemberRoomKnowledge = NonNullable<Awaited<ReturnType<typeof memberRo
 
 export async function memberRoomDetail(db: D1, githubId: string, roomId: string, before: number | null) {
   const pageSize = 30;
-  const moderator = contentModerator(await memberAccess(db, githubId, roomId)) ? 1 : 0;
-  const [room, tasks, openTasks, projects, people, participants, events] = await db.batch([
+  const [room, tasks, projects, people, participants, events] = await db.batch([
     db.prepare(`SELECT ${memberFields} ${joinedRooms} AND r.id = ?`).bind(githubId, roomId),
-    db.prepare(`SELECT id, title FROM tasks WHERE room IN (${allowedRoom})
-      AND status = 'in_progress' AND (? = 1 OR archived = 0) ORDER BY rowid`).bind(githubId, roomId, moderator),
-    db.prepare(`SELECT id, title FROM tasks WHERE room IN (${allowedRoom})
-      AND status = 'open' AND (? = 1 OR archived = 0) ORDER BY rowid LIMIT 20`).bind(githubId, roomId, moderator),
+    db.prepare(`SELECT t.id, t.title, t.status, t.project_id, t.owner, m.name AS owner_name
+      FROM tasks t
+      LEFT JOIN members m ON m.room = t.room AND m.actor = t.owner
+      WHERE t.room IN (${allowedRoom}) AND t.archived = 0 ORDER BY t.rowid`).bind(githubId, roomId),
     memberProjects(db, githubId, roomId, 0),
     db.prepare(`SELECT github_id, github_login, CASE WHEN grants IS NOT NULL THEN 'moderator' ELSE role END AS role, grants
       FROM room_access WHERE room IN (${allowedRoom}) AND role IN ('owner', 'member')
@@ -131,8 +129,7 @@ export async function memberRoomDetail(db: D1, githubId: string, roomId: string,
   if (!details) return null;
   const history = events.results.slice(0, pageSize) as RoomEvent[];
   return {
-    room: details, tasks: tasks.results as RoomTaskSummary[], openTasks: openTasks.results as RoomTaskSummary[],
-    projects: projects.results as RoomProject[], people: people.results as RoomPerson[],
+    room: details, tasks: tasks.results as RoomOverviewTask[], projects: projects.results as RoomProject[], people: people.results as RoomPerson[],
     participants: participants.results as RoomParticipant[], history,
     older: events.results.length > pageSize ? history.at(-1)!.id : null,
   };
@@ -142,13 +139,13 @@ export async function roomMembershipRoster(db: D1, githubId: string, roomId: str
   const moderatorRoom = `${joinedRooms} AND r.id = ? AND (a.role = 'owner' OR a.grants IS NOT NULL)`;
   const [room, roster] = await db.batch([
     db.prepare(`SELECT ${memberFields} ${moderatorRoom}`).bind(githubId, roomId),
-    db.prepare(`SELECT github_id, github_login, CASE WHEN grants IS NOT NULL THEN 'moderator' ELSE role END AS role, grants, joined_at
+    db.prepare(`SELECT github_id, github_login, CASE WHEN grants IS NOT NULL THEN 'moderator' ELSE role END AS role, joined_at
       FROM room_access WHERE room IN (SELECT r.id ${moderatorRoom}) AND role IN ('owner', 'member', 'invited')
       ORDER BY CASE WHEN role = 'owner' THEN 0 WHEN grants IS NOT NULL THEN 1 ELSE 2 END,
         github_login COLLATE NOCASE, github_id`).bind(githubId, roomId),
   ]);
   const details = room.results[0] as MemberRoom | undefined;
-  const people = roster.results as (Pick<RoomPerson, "github_id" | "github_login" | "role" | "grants"> & { joined_at: string | null })[];
+  const people = roster.results as (Pick<RoomPerson, "github_id" | "github_login" | "role"> & { joined_at: string | null })[];
   return details ? { room: details, members: people.filter(person => person.role !== "invited"),
     invitations: people.filter(person => person.role === "invited") } : null;
 }
@@ -159,14 +156,15 @@ export type MemberRoomDetail = NonNullable<Awaited<ReturnType<typeof memberRoomD
 
 export type RoomProject = { id: string; name: string; status: string };
 type BoardTask = RoomTask & { id: string; project_id: string | null; owner_name: string | null };
-export type RoomTaskSummary = { id: string; title: string };
+export type RoomOverviewTask = { id: string; title: string; status: string; project_id: string | null; owner: string | null; owner_name: string | null };
 
 export type RoomTaskDetail = NonNullable<Awaited<ReturnType<typeof memberRoomTask>>>;
 
 export async function memberRoomTask(db: D1, githubId: string, roomId: string, taskId: string) {
   const access = await memberAccess(db, githubId, roomId);
   const moderator = contentModerator(access) ? 1 : 0;
-  const task = await db.prepare(`SELECT t.id, t.title, t.description, t.status, t.owner, t.archived, p.name AS project, m.name AS owner_name,
+  const task = await db.prepare(`SELECT t.id, t.title, t.description, t.status, t.owner, t.archived,
+      p.name AS project, m.name AS owner_name,
       (SELECT id FROM activity a WHERE a.room = t.room AND a.task = t.id AND a.kind = 'task_review' ORDER BY id DESC LIMIT 1) AS submission_id,
       (SELECT message FROM activity a WHERE a.room = t.room AND a.task = t.id AND a.kind = 'task_review' ORDER BY id DESC LIMIT 1) AS submission
     FROM tasks t
@@ -177,7 +175,9 @@ export async function memberRoomTask(db: D1, githubId: string, roomId: string, t
   if (!task) return null;
   const history = await db.prepare(`SELECT id, actor, actor_login, kind, message, created_at, source FROM activity
     WHERE room = ? AND task = ? ORDER BY id`).bind(roomId, taskId).all();
-  return { ...task, canReview: Boolean(access && ["owner", "member"].includes(access.role)), history: history.results as RoomEvent[] };
+  const projects = await db.prepare(`SELECT id, name FROM room_projects WHERE room = ? AND status = 'active' ORDER BY name`).bind(roomId).all();
+  return { ...task, canReview: Boolean(access && ["owner", "member"].includes(access.role)), viewer_actor: `github:${githubId}:web`,
+    projects: projects.results as { id: string; name: string }[], history: history.results as RoomEvent[] };
 }
 
 export async function reviewRoomTask(db: D1, githubId: string, login: string, roomId: string, taskId: string,
@@ -210,20 +210,42 @@ export async function memberRoomBoard(db: D1, githubId: string, roomId: string, 
   const [room, projects, tasks] = await db.batch([
     db.prepare(`SELECT ${memberFields} ${joinedRooms} AND r.id = ?`).bind(githubId, roomId),
     memberProjects(db, githubId, roomId, moderator),
-    db.prepare(`SELECT t.id, t.title, t.description, t.status, t.owner, t.project_id, t.archived, m.name AS owner_name
+    db.prepare(`SELECT t.id, t.title, t.description, t.status, t.owner, t.project_id, t.archived,
+      m.name AS owner_name
       FROM tasks t
       LEFT JOIN members m ON m.room = t.room AND m.actor = t.owner
-      WHERE t.room IN (${allowedRoom}) AND (? = 1 OR t.archived = 0)
+      WHERE t.room IN (${allowedRoom}) AND t.archived = 0
         AND (? = 1 OR t.project_id IS NULL OR
           EXISTS (SELECT 1 FROM room_projects p WHERE p.id = t.project_id AND p.status = 'active'))
         AND (? IS NULL OR coalesce(t.project_id, '') = ?)
-      ORDER BY t.rowid`).bind(githubId, roomId, moderator, moderator, project, project),
+      ORDER BY t.rowid`).bind(githubId, roomId, moderator, project, project),
   ]);
   const details = room.results[0] as MemberRoom | undefined;
   return details ? { room: details, projects: projects.results as RoomProject[], tasks: tasks.results as BoardTask[] } : null;
 }
 
 export type MemberRoomBoard = NonNullable<Awaited<ReturnType<typeof memberRoomBoard>>>;
+
+// The archive view lists retired tasks for content moderators only, mirroring
+// the memberRoomTask rule that hides archived tasks from other members.
+export async function memberRoomArchive(db: D1, githubId: string, roomId: string, query: string) {
+  if (!contentModerator(await memberAccess(db, githubId, roomId))) return null;
+  const [room, tasks] = await db.batch([
+    db.prepare(`SELECT ${memberFields} ${joinedRooms} AND r.id = ?`).bind(githubId, roomId),
+    db.prepare(`SELECT t.id, t.title, t.description, t.status, t.owner, t.project_id, t.archived,
+      p.name AS project, m.name AS owner_name
+      FROM tasks t
+      LEFT JOIN room_projects p ON p.id = t.project_id AND p.room = t.room
+      LEFT JOIN members m ON m.room = t.room AND m.actor = t.owner
+      WHERE t.room IN (${allowedRoom}) AND t.archived = 1
+        AND (? IS NULL OR instr(lower(t.title || ' ' || t.description), lower(?)) > 0)
+      ORDER BY t.rowid DESC`).bind(githubId, roomId, query || null, query || null),
+  ]);
+  const details = room.results[0] as MemberRoom | undefined;
+  return details ? { room: details, tasks: tasks.results as (BoardTask & { project: string | null })[] } : null;
+}
+
+export type MemberRoomArchive = NonNullable<Awaited<ReturnType<typeof memberRoomArchive>>>;
 
 function eventStatement(db: D1, room: string, author: EventAuthor, kind: string, task: string | null, note: string | null) {
   return db.prepare(`INSERT INTO activity (room, task, actor, kind, message, source, actor_login)
@@ -318,6 +340,24 @@ export async function moveBoardTask(db: D1, room: string, githubId: string, logi
   return Boolean(updated.results[0]);
 }
 
+export async function archiveBoardTask(db: D1, room: string, githubId: string, login: string, task: string) {
+  const [updated] = await db.batch([
+    db.prepare(`UPDATE tasks SET archived = 1 WHERE room = ? AND id = ? AND archived = 0 AND ${activeRoom} AND ${roomContentMod} RETURNING *`)
+      .bind(room, task, room, room, githubId),
+    eventStatement(db, room, webAuthor(githubId, login), "task_archived", task, null),
+  ]);
+  return updated.results[0] ?? null;
+}
+
+export async function restoreBoardTask(db: D1, room: string, githubId: string, login: string, task: string) {
+  const [updated] = await db.batch([
+    db.prepare(`UPDATE tasks SET archived = 0 WHERE room = ? AND id = ? AND archived = 1 AND ${activeRoom} AND ${roomContentMod} RETURNING *`)
+      .bind(room, task, room, room, githubId),
+    eventStatement(db, room, webAuthor(githubId, login), "task_restored", task, null),
+  ]);
+  return updated.results[0] ?? null;
+}
+
 export async function publicRooms(db: D1, order: "id" | "recent" = "id"): Promise<PublicRoom[]> {
   const ranking = order === "recent"
     ? `ORDER BY (SELECT id FROM activity WHERE room = r.id ORDER BY id DESC LIMIT 1) DESC, r.id LIMIT 10`
@@ -371,10 +411,11 @@ export async function execute(
       ORDER BY r.id`, account.githubId, a.all === true ? 1 : 0);
   }
   if (method === "room_create") {
-    const insert = sql(`INSERT INTO rooms (id, name, goal, context, visibility, public_description, self_join)
-      SELECT ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM room_aliases WHERE handle = ?)
+    const insert = sql(`INSERT INTO rooms (id, name, goal, product_requirement, expected_output, background, out_of_scope, done_looks_like, context, visibility, public_description, self_join)
+      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM room_aliases WHERE handle = ?)
       ON CONFLICT(id) DO NOTHING RETURNING *`,
-      room, name, goal, context ?? "", visibility ?? "private", publicDescription ?? "",
+      room, name, goal, a["product-requirement"], a["expected-output"], a["background"], a["out-of-scope"], a["done-looks-like"],
+      context ?? "", visibility ?? "private", publicDescription ?? "",
       visibility === "public" ? (selfJoin ?? 1) : 0, room);
     const statements = [insert];
     if (account) statements.push(sql(`INSERT INTO room_access (room, github_id, role, github_login, joined_at)
@@ -431,13 +472,6 @@ export async function execute(
     }
     if (currentRoom.status !== "active") {
       throw inviteError("conflict", `Room ${room} is closed`, "room_closed");
-    }
-    const missing = missingBriefAnswers(currentRoom.goal as string, (currentRoom.context as string | null) ?? "");
-    if (missing.length) {
-      throw inviteError("invalid_request",
-        `Complete the room brief before inviting colleagues. Missing: ${missing.join(", ")}. ` +
-        `Ask one targeted question at a time for each missing answer, read the whole brief back, ` +
-        `and wait for explicit confirmation before inviting anyone.`, "invalid_request");
     }
     const known = await localUser(a.github);
     const invitee = known
@@ -670,10 +704,16 @@ export async function execute(
     case "room_update": {
       if (!can("settings")) throw forbidden("Updating the room requires the settings permission");
       if (handle && (!account || access !== "owner")) throw forbidden("Only the room owner can change its handle");
-      if ([name, handle, goal, context, status, visibility, publicDescription, selfJoin].every(value => value === undefined)) {
+      const brief = { productRequirement: a["product-requirement"], expectedOutput: a["expected-output"],
+        background: a["background"], outOfScope: a["out-of-scope"], doneLooksLike: a["done-looks-like"] };
+      if ([name, handle, goal, context, status, visibility, publicDescription, selfJoin,
+          brief.productRequirement, brief.expectedOutput, brief.background, brief.outOfScope, brief.doneLooksLike].every(value => value === undefined)) {
         throw new LoungeError("invalid_request", "Supply a room field to update");
       }
       const changes = [name !== undefined ? "name" : null, goal !== undefined ? "goal" : null,
+        brief.productRequirement !== undefined ? "product requirement" : null,
+        brief.expectedOutput !== undefined ? "expected output" : null,
+        brief.background !== undefined || brief.outOfScope !== undefined || brief.doneLooksLike !== undefined ? "brief" : null,
         context !== undefined ? "working context" : null, status ? `status to ${status === "active" ? "open" : status}` : null,
         visibility ? `visibility to ${visibility}` : null, publicDescription !== undefined ? "public description" : null,
         selfJoin !== undefined ? `self-join to ${selfJoin ? "open" : "off"}` : null,
@@ -688,12 +728,17 @@ export async function execute(
         AND NOT EXISTS (SELECT 1 FROM rooms reserved WHERE reserved.id = ? AND reserved.id <> rooms.id)
         ON CONFLICT(handle) DO NOTHING`, handle, room, account!.githubId, status ?? null, handle));
       statements.push(sql(`UPDATE rooms SET name = coalesce(?, name), goal = coalesce(?, goal),
+        product_requirement = coalesce(?, product_requirement), expected_output = coalesce(?, expected_output),
+        background = coalesce(?, background), out_of_scope = coalesce(?, out_of_scope),
+        done_looks_like = coalesce(?, done_looks_like),
         context = coalesce(?, context), status = coalesce(?, status),
         visibility = coalesce(?, visibility), public_description = coalesce(?, public_description),
         self_join = coalesce(?, self_join), handle = coalesce(?, handle)
         WHERE id = ? AND ${canSetStatus} ${rename ? `AND ${owner}
           AND EXISTS (SELECT 1 FROM room_aliases WHERE handle = ? AND room = rooms.id)` : ""} RETURNING *`,
-        name ?? null, goal ?? null, context ?? null, status ?? null, visibility ?? null,
+        name ?? null, goal ?? null, brief.productRequirement ?? null, brief.expectedOutput ?? null,
+        brief.background ?? null, brief.outOfScope ?? null, brief.doneLooksLike ?? null,
+        context ?? null, status ?? null, visibility ?? null,
         publicDescription ?? null, selfJoin ?? null, rename ? handle : null, room, status ?? null,
         ...(rename ? [account!.githubId, handle] : []),
       ), eventSql("room_updated", null, `Changed ${changes.filter(Boolean).join(", ")}.`));
@@ -743,18 +788,7 @@ export async function execute(
       if ((await roomRow())?.status === "closed") throw closed();
       throw membershipRequired();
     }
-    // First join returns the brief immediately, so a new joiner sees the
-    // goal, requirement, expected output, background, scope, done, their
-    // own role, and tasks they can claim without a second call. The goal
-    // and context stay member-only: they are only returned here, after
-    // joining, never before it. The brief fields are parsed from the
-    // room context, where they are written as `Label: value` sections.
-    const member = joined.results[0] as Row;
-    const grants = access === "owner" ? "settings,members,content" : (moderatorGrants ?? null);
-    const role = access === "owner" ? "owner" : (grants ? "moderator" : "contributor");
-    const openTasks = await all("SELECT id, title FROM tasks WHERE room = ? AND status = 'open' AND archived = 0 ORDER BY rowid LIMIT 20", room);
-    const context = currentRoom.context ?? "";
-    return { ...member, brief: { ...parseBrief(currentRoom.goal, context), context, role, grants, openTasks } };
+    return joined.results[0];
   }
   if (["task_archive", "task_restore", "task_delete", "task_move",
       "project_create", "project_archive", "project_restore", "project_delete"].includes(method)) {
