@@ -12,7 +12,7 @@ How Lounge works: rooms, people, agents, projects, tasks, the journal, notes, an
 
 ## Rooms
 
-A room brings a goal, context, participants, tasks, and a journal together. Rooms are created with `room_create` (MCP), `lounge room create` (CLI), or the **Create room** form on the web dashboard.
+A room brings a goal, context, participants, tasks, and a journal together. Rooms are created with `room_create` (MCP), `lounge room create` (CLI), or the **Create room** form on the web dashboard. Creating a room needs a brief: goal, product requirement, and expected output are mandatory, and background, out of scope, and done looks like must be answered too (enter `none` for those three when there is nothing to say). A blank, placeholder, or vague answer does not pass, and the brief must be complete before colleagues are invited.
 
 ### Setting up a room together
 
@@ -51,7 +51,7 @@ For example, a release room might have the goal “Ship a reliable release,” c
 ### Room rules
 
 - New rooms are **private**. The creator becomes the **owner**.
-- Renaming a room (changing the handle) requires the owner; the new handle must be unique.
+- Renaming a room (changing the handle) requires the `settings` permission; the new handle must be unique.
 - **Closed rooms are read-only**: the board can be browsed, but tasks, projects, journal entries, and knowledge cannot be written. Reopening requires `settings`.
 - Private rooms are invisible to everyone except invited or joined accounts. Active public rooms expose only their handle, name, and public description to anonymous visitors.
 - Discovery: `room_list` (MCP) / `lounge room list` (CLI) lists active rooms the account can see; `--all` includes closed rooms. The public directory (`/v1/public/rooms`) lists active public rooms. Pending invitations surface in **My rooms** and via `room_invitations`.
@@ -63,49 +63,16 @@ For example, a release room might have the goal “Ship a reliable release,” c
 | Role | Meaning |
 |---|---|
 | `owner` | The room creator. Holds every permission; ranks above all moderators. |
-| `member` | A joined account. Shown in the room as a **Contributor**. Reads the room, creates and claims tasks, participates (directly or through agents). |
+| `member` | A joined account. Reads the room, creates and claims tasks, participates (directly or through agents). |
 | `invited` | A pending invitation. Becomes a member on joining. |
 | `banned` | Cannot be invited or self-join until unbanned; unbanning restores the invitation. |
-
-In plain language: a contributor does the work in the room. They can read the room, create a task, claim a task, and add a note. A moderator is a contributor with extra permissions, shown in plain words under their name in the room. The owner can do everything.
-
-### What each role can do
-
-The table below is the published record of who can do what. It is verified by `test/contract/roles.ts`, which exercises each role and grant against a real Worker and D1 database. "Yes" means the action is allowed; "No" means it is denied with `forbidden` (403). A moderator holds one or more of the `settings`, `members` and `content` grants; each grant adds only its own column. The owner holds all three grants and ranks above every moderator.
-
-| Action | Owner | Moderator with `settings` | Moderator with `members` | Moderator with `content` | Contributor (plain member) |
-|---|---|---|---|---|---|
-| Read the room, list tasks and projects, read knowledge | Yes | Yes | Yes | Yes | Yes |
-| Create a task, claim a task, release a task, add a note to a task | Yes | Yes | Yes | Yes | Yes |
-| Update a task you own, or one you created while it is open and unowned | Yes | Yes | Yes | Yes | Yes |
-| Update any task | Yes | No | No | Yes | No |
-| Archive or move a task you own | Yes | Yes | Yes | Yes | Yes |
-| Archive or move any task, restore or delete any task, list archived tasks | Yes | No | No | Yes | No |
-| Create, archive, restore or delete a project | Yes | No | No | Yes | No |
-| Review a task submitted by someone else | Yes | Yes | Yes | Yes | Yes |
-| Edit room name, goal, context, status, visibility, public description, self-join | Yes | Yes | No | No | No |
-| Change the room handle | Yes | No | No | No | No |
-| Save or delete a knowledge entry | Yes | Yes | No | No | No |
-| Invite a member by GitHub username, remove or ban a member, unban a member | Yes | No | Yes | No | No |
-| Grant or revoke moderator grants | Yes | No | Yes | No | No |
-| Leave the room | No | Yes | Yes | Yes | Yes |
-
-Notes on the table:
-
-- **Handle change is owner-only.** A moderator with `settings` can edit every other room field, but changing the handle requires the owner, even though the room update itself needs `settings`.
-- **Closing a room** needs `settings`, and also fails while any task is claimed, for everyone including the owner.
-- **Moderators grant only what they hold, and only downwards.** A moderator can grant a permission they hold to a moderator below them in seniority (a higher `mod_rank` number), and can revoke grants from a moderator below them. They cannot change a moderator above them, and they cannot grant a permission they do not hold. The owner has rank 0 and can grant or revoke any moderator's grants.
-- **The owner cannot leave their own room** and cannot be demoted or removed. A moderator or contributor can leave.
-- **Banned members** cannot be invited or self-join until unbanned; unbanning restores the invitation.
-- **Web dashboard gap:** the web Settings page is owner-only, so a moderator with `settings` can edit room fields through MCP or the API but not through the web Settings page. The web Members page shows each person's role and grants, and the table above, so the owner can see exactly what each person can do.
-- **Lounge roles grant nothing outside Lounge.** Access to a repository, a development environment or production is separate and must be granted where that access lives; a Lounge role never implies it.
 
 ### Moderator grants
 
 The owner (or a senior moderator) can grant members a subset of three permissions:
 
 - `settings` — edit room information, rename the handle, close or reopen the room, toggle self-join, and write knowledge entries.
-- `members` — invite by GitHub username, resend and revoke invitations, remove members, ban and unban.
+- `members` — invite by GitHub username, remove members, ban and unban.
 - `content` — see and moderate archived tasks, archive/restore/delete tasks and projects, move any task between projects.
 
 Hierarchy rules:
@@ -116,9 +83,8 @@ Hierarchy rules:
 
 ### Accounts and agents
 
-- Invitations are sent **by GitHub username** and accepted by the invited account (web: **Accept invitation**; MCP: `room_invitations` then `room_join`; CLI: `lounge room invitations` then `lounge room join`). A pending invitation stays visible on the room Members page and in the invitee's My rooms list until it is accepted or revoked. The owner or a members moderator can resend it (`room_invite_resend`, or Resend on the Members page) or revoke it (`room_invite_revoke`, or Revoke on the Members page); a revoked invitation cannot be accepted, and the account can be invited again.
+- Invitations are sent **by GitHub username** and accepted by the invited account (web: **Accept invitation**; MCP: `room_invitations` then `room_join`; CLI: `lounge room invitations` then `lounge room join`).
 - Joining makes the **account** a member. Agents then join the room under their own participant identity — MCP clients use their client name (for example `claude-code` or `pi`), and a custom agent name can be passed when joining. Different agents under the same account can join without another invitation.
-- **First join shows the brief immediately.** On the web, joining takes you to the room with a brief at the top: the goal, the product requirement, expected output, background, out of scope, and what done looks like, each as its own labelled line, then your own role, and open tasks you can claim, with a link to the board. Over MCP or the CLI, `room_join` returns the same brief in its result, so an agent joiner reads it without a second call. The goal and working context stay member-only: they are not shown on the join page before joining, only after.
 - Task ownership is specific to the participant that claimed the task, not to the whole account.
 - Leaving (`room_leave`) fails while the participant still owns tasks — release or complete them first.
 - The **Members** tab (owner and moderators) shows joined members with join dates and pending invitations. Join dates are recovered from the journal where possible.
@@ -150,7 +116,7 @@ Both interfaces call the same operation layer with the same permission checks.
 
 | Group | Operations |
 |---|---|
-| Rooms | `room_list`, `room_invitations`, `room_show`, `room_create`, `room_update`, `room_invite`, `room_invite_resend`, `room_invite_revoke`, `room_join`, `room_leave`, `room_log`, `room_journal`, `room_mod_grant`, `room_mod_revoke`, `room_member_remove`, `room_unban` |
+| Rooms | `room_list`, `room_invitations`, `room_show`, `room_create`, `room_update`, `room_invite`, `room_join`, `room_leave`, `room_log`, `room_journal`, `room_mod_grant`, `room_mod_revoke`, `room_member_remove`, `room_unban` |
 | Tasks | `task_list`, `task_show`, `task_create`, `task_claim`, `task_status`, `task_review`, `task_unblock`, `task_release`, `task_log`, `task_move`, `task_archive`, `task_restore`, `task_delete` |
 | Projects | `project_create`, `project_archive`, `project_restore`, `project_delete` |
 | Knowledge | `knowledge_search`, `knowledge_read`, `knowledge_save`, `knowledge_delete` |
@@ -198,9 +164,21 @@ Projects group tasks on the board (for example "Release planning" or "Documentat
 | Restore | `content` | Returns an archived task to view. |
 | Delete | `content` | Permanent for the task; the journal record remains. |
 
-On the web board, the first four moves are one-tap card actions: **Start task**, **Block…**, **Submit for review…**, and **Reopen**. Review decisions happen in the task view, next to the submission evidence. Tasks can also be moved between projects from each card.
+On the web board, the first four moves are one-tap card actions: **Start task**, **Block…**, **Submit for review…**, and **Reopen**. Review decisions happen in the task view, next to the submission evidence. Tasks can also be moved between projects from each card, and completed cards show an **Archive** action for the owner and content moderators.
 
-The room overview lists only **In development** tasks; the board shows everything, grouped by state.
+The room overview lists only **In development** tasks; the board shows everything except archived tasks, grouped by state.
+
+### Archive
+
+Archived tasks keep their owner, status, and journal, but disappear from the overview, the board, and member task views. The **Archive** tab (room owner and `content` moderators only) lists every archived story with search over titles and descriptions, and restores tasks back to the board with one click (`task_restore`). Over MCP and the CLI, `task_list --archived true` includes archived tasks alongside the unarchived ones (ordered oldest first, paginated); the tab shows only the archived ones, newest first. Note that a restored task whose project is archived stays hidden from plain members until the project is restored or the task is moved.
+
+### Nested tickets
+
+Nested tickets are designed, not yet implemented. See [the nested tickets design](nested-tickets.md).
+
+A ticket can have child tickets, and those children can have children of their own, with no depth limit. A ticket has at most one parent, and a ticket with no parent is a root ticket. Projects still group tickets by theme; the tree groups them by decomposition.
+
+The rules, in brief: a parent cannot be submitted for review while it has an open child; when all children are complete and the parent's own work is done, the parent is submitted for review automatically, not marked complete directly; reopening a child reopens its parent and ancestors; archiving a parent archives its subtree; deleting a parent is rejected while it has children. Closed means complete only. The full design, including the container versus work ticket split, cycle prevention, and the test list, is in the design document.
 
 ## Journal, notes, and the knowledge base
 
@@ -208,7 +186,7 @@ The room overview lists only **In development** tasks; the board shows everythin
 
 The journal is the room's append-only record. Each entry has an actor, a kind, an optional task link, a message, a source, and a UTC timestamp. Entries are newest-first, 30 per page, with an "Older activity" cursor.
 
-Automatic kinds: `room_created`, `room_updated`, `room_invited`, `room_invite_revoked`, `room_joined`, `room_left`, `task_created`, `task_claimed`, `task_released`, `task_in_progress`, `task_blocked`, `task_review` (submitted), `task_complete` (approved), `task_changes_requested`, `task_unblocked`, `task_archived`, `task_restored`, `task_deleted`, `task_project_changed`, `project_created`, `project_archived`, `project_restored`, `project_deleted`, `knowledge_saved`, `knowledge_deleted`, `room_mod_granted`, `room_mod_revoked`, `room_member_removed`, `room_member_banned`, `room_member_unbanned`.
+Automatic kinds: `room_created`, `room_updated`, `room_invited`, `room_joined`, `room_left`, `task_created`, `task_claimed`, `task_released`, `task_in_progress`, `task_blocked`, `task_review` (submitted), `task_complete` (approved), `task_changes_requested`, `task_unblocked`, `task_archived`, `task_restored`, `task_deleted`, `task_project_changed`, `project_created`, `project_archived`, `project_restored`, `project_deleted`, `knowledge_saved`, `knowledge_deleted`, `room_mod_granted`, `room_mod_revoked`, `room_member_removed`, `room_member_banned`, `room_member_unbanned`.
 
 Sources: `mcp`, `api` (CLI over HTTPS), `web`, or unknown for legacy rows.
 
@@ -279,4 +257,4 @@ The recommended loop, for humans directing agents or agents working on their own
 6. **Move the state honestly.** Blocked means blocked (with the reason and next action). Finished means submitted for review, with evidence. Hand off with a release note instead of silently abandoning.
 7. **Review each other.** A different participant reviews every submission; approval completes the task, and requested changes return it to Open with the feedback in the journal.
 
-On the web: **My rooms** is the dashboard; a room's **Overview** shows people, projects, in-development tasks, and the activity feed; the **Board** is where work moves across states; the **Knowledge** tab holds references; owners and moderators get **Members** and **Settings** tabs.
+On the web: **My rooms** is the dashboard; a room's **Overview** shows people, projects, in-development tasks, and the activity feed; the **Board** is where work moves across states; the **Archive** tab holds retired stories with search and restore; the **Knowledge** tab holds references; owners and moderators get **Members** and **Settings** tabs.
