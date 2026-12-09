@@ -269,6 +269,9 @@ function page(title: string, content: string, login: string | null, status = 200
     .board-column.complete { --column-accent:#2f7057; background:#e5efe9; }
     .board-cards { display:grid; gap:.65rem; padding:0; list-style:none; }
     .board-card { min-width:0; padding:.7rem .75rem .6rem; border:1px solid var(--line); border-radius:.5rem; background:white; overflow-wrap:anywhere; }
+    .board-card[draggable="true"] { cursor:grab; }
+    .board-card.dragging { opacity:.45; }
+    .board-column.drag-over { outline:2px dashed var(--violet); outline-offset:-3px; }
     .board-card .task-link { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; white-space:normal; overflow:hidden; }
     .card-meta { display:flex; flex-wrap:wrap; gap:.3rem .4rem; margin-top:.5rem; }
     .chip { display:inline-block; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:.08rem .5rem; border:1px solid var(--line); border-radius:1rem; background:var(--paper); color:var(--muted); font-size:.78rem; font-weight:600; }
@@ -770,14 +773,14 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
     if (!closed) {
       if (task.status === "open") actions.push(`<form action="${formUrl}" method="post">${hiddenTask}
             <input type="hidden" name="action" value="task_claim"><button class="action" type="submit">Start task</button></form>`);
-      if (task.status === "blocked") actions.push(`<details class="card-fold"><summary>Unblock…</summary><form action="${formUrl}" method="post">${hiddenTask}
+      if (task.status === "blocked") actions.push(`<details class="card-fold" data-action="task_unblock"><summary>Unblock…</summary><form action="${formUrl}" method="post">${hiddenTask}
             <input type="hidden" name="action" value="task_unblock"><label>Resolution <textarea name="description" required maxlength="4000"></textarea></label><button class="action" type="submit">Unblock task</button></form></details>`);
       if (task.status === "in_progress" && viewerActor && task.owner === viewerActor) {
-        actions.push(`<details class="card-fold"><summary>Block…</summary>
+        actions.push(`<details class="card-fold" data-action="task_block"><summary>Block…</summary>
             <form action="${formUrl}" method="post">${hiddenTask}<input type="hidden" name="action" value="task_block">
               <textarea name="description" rows="2" required maxlength="4000" placeholder="What is blocking this task?" aria-label="What is blocking this task?"></textarea>
               <button class="action" type="submit">Block task</button></form></details>`);
-        actions.push(`<details class="card-fold"><summary>Submit for review…</summary>
+        actions.push(`<details class="card-fold" data-action="task_submit"><summary>Submit for review…</summary>
             <form action="${formUrl}" method="post">${hiddenTask}<input type="hidden" name="action" value="task_submit">
               <textarea name="description" rows="2" required maxlength="4000" placeholder="Summary and validation evidence" aria-label="Summary and validation evidence"></textarea>
               <button class="action" type="submit">Submit for review</button></form></details>`);
@@ -792,7 +795,7 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
               <button class="sign-out" type="submit">Move task</button>
             </form></details>`);
     }
-    return `<li class="board-card">
+    return `<li class="board-card" draggable="true" data-task="${esc(task.id)}" data-status="${esc(task.status)}" data-form-url="${esc(formUrl)}">
           <a class="task-link" href="${esc(taskHref)}" title="${esc(task.title)}">${esc(task.title)}</a>
           ${chips.length ? `<div class="card-meta">${chips.join("")}</div>` : ""}
           ${actions.length ? `<div class="card-actions">${actions.join("")}</div>` : ""}
@@ -825,13 +828,78 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
       </div>`}
     </div>
     ${feedback ? `<p class="form-error" role="alert">${esc(feedback.message)}</p>` : ""}
-    <div class="board-columns">${states.map(([state, label]) => {
+    <div class="board-columns" data-post-url="${esc(formUrl)}">${states.map(([state, label]) => {
       const cards = tasks.filter(task => task.status === state);
-      return `<section class="board-column ${state}" aria-labelledby="column-${state}">
+      return `<section class="board-column ${state}" data-lane="${state}" aria-labelledby="column-${state}">
         <div class="column-title"><h2 id="column-${state}">${label}</h2><span class="group-count">${cards.length}</span></div>
         ${cards.length ? `<ul class="board-cards" role="list">${cards.map(cardHtml).join("")}</ul>` : '<p class="board-empty">No tasks here yet</p>'}
       </section>`;
-    }).join("")}</div>`, login, feedback?.status, true);
+    }).join("")}</div>
+    <script>
+    (() => {
+      const board = document.querySelector(".board-columns");
+      if (!board) return;
+      const transitions = {
+        "open>in_progress": { post: "task_claim" },
+        "in_progress>review": { form: "task_submit" },
+        "in_progress>blocked": { form: "task_block" },
+        "blocked>open": { form: "task_unblock" },
+      };
+      let dragged = null;
+      const clearCue = () => board.querySelectorAll(".drag-over").forEach(el => el.classList.remove("drag-over"));
+      const target = (card, lane) => transitions[card.dataset.status + ">" + lane.dataset.lane];
+      board.addEventListener("dragstart", (event) => {
+        const card = event.target.closest(".board-card");
+        if (!card || !card.dataset.task) return;
+        dragged = card;
+        card.classList.add("dragging");
+        event.dataTransfer.effectAllowed = "move";
+        event.dataTransfer.setData("text/plain", card.dataset.task);
+      });
+      board.addEventListener("dragend", () => {
+        if (dragged) dragged.classList.remove("dragging");
+        dragged = null;
+        clearCue();
+      });
+      board.addEventListener("dragover", (event) => {
+        const lane = event.target.closest(".board-column");
+        if (!lane || !dragged || lane.contains(dragged) || !target(dragged, lane)) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "move";
+        clearCue();
+        lane.classList.add("drag-over");
+      });
+      board.addEventListener("dragleave", (event) => {
+        const lane = event.target.closest(".board-column");
+        if (lane && !lane.contains(event.relatedTarget)) lane.classList.remove("drag-over");
+      });
+      board.addEventListener("drop", (event) => {
+        const lane = event.target.closest(".board-column");
+        clearCue();
+        if (!lane || !dragged || lane.contains(dragged)) return;
+        const action = target(dragged, lane);
+        if (!action) return;
+        event.preventDefault();
+        if (action.post) {
+          const form = document.createElement("form");
+          form.method = "post";
+          form.action = dragged.dataset.formUrl || board.dataset.postUrl;
+          form.hidden = true;
+          form.innerHTML = '<input type="hidden" name="task" value=""><input type="hidden" name="action" value="' + action.post + '">';
+          form.elements.task.value = dragged.dataset.task;
+          document.body.append(form);
+          form.submit();
+          return;
+        }
+        const details = dragged.querySelector('details[data-action="' + action.form + '"]');
+        if (details) {
+          details.open = true;
+          const field = details.querySelector("textarea");
+          if (field) field.focus();
+        }
+      });
+    })();
+    </script>`, login, feedback?.status, true);
 }
 
 export function roomPage(login: string, detail: MemberRoomDetail, before: number | null) {

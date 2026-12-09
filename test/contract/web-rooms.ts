@@ -315,6 +315,10 @@ export async function verifyWebRooms(origin: string) {
   assert.ok(openColumn.includes('href="/rooms/web-owned/tasks/'));
   assert.doesNotMatch(openColumn, /class="tag"|Assigned to/);
   assert.match(openColumn, /<button class="action" type="submit">Start task<\/button>/);
+  assert.match(allBoard, /<div class="board-columns" data-post-url="\/rooms\/web-owned\/board"/);
+  assert.match(allBoard, /<section class="board-column open" data-lane="open"/);
+  assert.match(allBoard, /<li class="board-card" draggable="true" data-task="[^"]+" data-status="open" data-form-url="/);
+  assert.match(allBoard, /board\.addEventListener\("drop"/);
   const releaseBoard = await loadBoard(release.location);
   assert.match(releaseBoard, /Prepare release/);
   assert.doesNotMatch(releaseBoard, /Write docs|Confirm &\#60;release&\#62;/);
@@ -353,11 +357,14 @@ export async function verifyWebRooms(origin: string) {
   assert.match(claimedBoard, /id="column-in_progress"[\s\S]*Prepare release/);
   assert.match(claimedBoard, /chip owner/);
   assert.match(claimedBoard, /Block…[\s\S]*Submit for review…/);
+  assert.match(claimedBoard, /data-action="task_block"/);
+  assert.match(claimedBoard, /data-action="task_submit"/);
   const blockedAttempt = await boardPost({ action: "task_block", task: prepareId });
   assert.equal(blockedAttempt.status, 400);
   assert.match(await blockedAttempt.text(), /Describe what is blocking/);
   assert.equal((await boardPost({ action: "task_block", task: prepareId, description: "Waiting on credentials" })).status, 303);
   const blockedBoard = await loadBoard(release.location);
+  assert.match(blockedBoard, /data-action="task_unblock"/);
   assert.match(blockedBoard, /id="column-blocked"[\s\S]*Prepare release/);
   assert.match(blockedBoard, /Unblock/);
   assert.equal((await boardPost({ action: "task_unblock", task: prepareId })).status, 400);
