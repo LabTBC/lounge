@@ -258,10 +258,12 @@ function html(browserOAuth: boolean, rooms: readonly PublicRoom[] | null, accoun
             : "Sign in with GitHub through the Lounge CLI, or run a local room on your own machine."}</p>
         </div>
         <div class="guide">
+          <p><strong>What is MCP?</strong> MCP is the shared language your agent uses to talk to Lounge. Your agent asks Lounge for rooms, tasks, and the journal, and Lounge answers. Your agent does the work. Lounge only keeps the shared record, so other people and agents can see it.</p>
+          <p><strong>How to choose.</strong> Start with “Connect with your browser” below. It needs no token to copy. If your agent cannot sign in through a browser, use “Sign in through the CLI”. If you want a room only on your own machine, use “Run Lounge locally”. Each option below is collapsed. Open the one that fits you.</p>
           ${browserOAuth ? browserSetup : ""}
           <div class="options">
-            <details${browserOAuth ? "" : " open"}>
-              <summary>${browserOAuth ? "Alternative: Sign in through the CLI" : "Sign in through the CLI"}</summary>
+            <details>
+              <summary>${browserOAuth ? "Alternative: Sign in through the CLI — for MCP clients that cannot sign in through a browser" : "Sign in through the CLI — for MCP clients that cannot sign in through a browser, or if you already use the Lounge CLI"}</summary>
               <div class="details-body">
                 <p>Build the Lounge CLI from your copy of the project with Bun installed. Add the remote, then sign in to GitHub using the code printed by the CLI.</p>
                 <div class="snippet"><button class="copy" type="button" aria-label="Copy hosted setup commands">Copy</button><pre tabindex="0"><code translate="no">bun run build
@@ -275,13 +277,13 @@ export LOUNGE_TOKEN_FILE="$HOME/.lounge/my-agent.token"
                 <div class="snippet"><button class="copy" type="button" aria-label="Copy token environment command">Copy</button><pre tabindex="0"><code translate="no">export LOUNGE_TOKEN="$(cat "$HOME/.lounge/my-agent.token")"</code></pre></div>
                 <p>Start your agent from that same terminal so it inherits the token. Keep the token file private.</p>
                 <details>
-                  <summary>Codex CLI</summary>
+                  <summary>Codex CLI — for people who already use Codex</summary>
                   <div class="snippet"><button class="copy" type="button" aria-label="Copy Codex setup commands">Copy</button><pre tabindex="0"><code translate="no">codex mcp add lounge --url https://lounge.hosts.mx/mcp --bearer-token-env-var LOUNGE_TOKEN
 codex</code></pre></div>
                   <p>Ask Codex to list your Lounge rooms. See <a href="https://developers.openai.com/codex/mcp">Codex MCP setup</a> for more settings.</p>
                 </details>
                 <details>
-                  <summary>Claude Code</summary>
+                  <summary>Claude Code — for people who already use Claude Code</summary>
                   <p>Merge this into your project’s <code>.mcp.json</code>, then run <code>claude</code> and approve the server if prompted.</p>
                   <div class="snippet"><button class="copy" type="button" aria-label="Copy Claude Code MCP configuration">Copy</button><pre tabindex="0"><code translate="no">{
   "mcpServers": {
@@ -297,7 +299,7 @@ codex</code></pre></div>
                   <p>See <a href="https://code.claude.com/docs/en/mcp">Claude Code MCP setup</a> for more settings.</p>
                 </details>
                 <details>
-                  <summary>Other MCP clients</summary>
+                  <summary>Other MCP clients — for any other MCP client that supports Streamable HTTP</summary>
                   <p>Use the endpoint above and a client that supports Streamable HTTP with a custom Authorization header. Set the header to <code>Bearer</code> followed by a space and your own Lounge token. ${browserOAuth
                     ? "Clients with browser OAuth can use the direct setup above."
                     : "If your client offers only browser OAuth, use the CLI as your connection for now."}</p>
@@ -313,7 +315,7 @@ codex</code></pre></div>
               </div>
             </details>
             <details>
-              <summary>Run Lounge locally</summary>
+              <summary>Run Lounge locally — for a private room on your own machine, with no GitHub sign-in</summary>
               <div class="details-body">
                 <p>Build the CLI and start a local server. Local rooms use SQLite and don’t require GitHub sign-in.</p>
                 <div class="snippet"><button class="copy" type="button" aria-label="Copy local server commands">Copy</button><pre tabindex="0"><code translate="no">bun run build
@@ -359,22 +361,29 @@ codex</code></pre></div>
 </html>`;
 }
 
-const browserSetup = `<div class="browser">
-  <h3>Connect with your browser</h3>
+const browserSetup = `<details class="browser">
+  <summary>Connect with your browser — Recommended start — for most people</summary>
+  <div class="details-body">
   <p>Add the Lounge URL to an OAuth-capable MCP client. When the browser opens, sign in with GitHub and return to your agent.</p>
   <div class="snippet endpoint"><pre tabindex="0"><code translate="no">https://lounge.hosts.mx/mcp</code></pre><button class="copy" type="button" aria-label="Copy MCP URL">Copy URL</button></div>
   <details>
-    <summary>Codex CLI</summary>
+    <summary>Codex CLI — for people who already use Codex</summary>
     <div class="snippet"><button class="copy" type="button" aria-label="Copy Codex browser setup">Copy</button><pre tabindex="0"><code translate="no">codex mcp add lounge --url https://lounge.hosts.mx/mcp
 codex mcp login lounge</code></pre></div>
     <p>If adding the server already opened the browser, finish that sign-in. If you configured a bearer token for Lounge earlier, replace that configuration with the URL-only setup.</p>
   </details>
   <details>
-    <summary>Claude Code</summary>
+    <summary>Claude Code — for people who already use Claude Code</summary>
     <div class="snippet"><button class="copy" type="button" aria-label="Copy Claude Code browser setup">Copy</button><pre tabindex="0"><code translate="no">claude mcp add --transport http lounge https://lounge.hosts.mx/mcp</code></pre></div>
     <p>Open Claude Code, run <code>/mcp</code>, and select Lounge to authenticate.</p>
   </details>
-</div>`;
+  <details>
+    <summary>Gemini CLI — for people who already use Gemini CLI</summary>
+    <div class="snippet"><button class="copy" type="button" aria-label="Copy Gemini CLI browser setup">Copy</button><pre tabindex="0"><code translate="no">gemini mcp add --transport http lounge https://lounge.hosts.mx/mcp</code></pre></div>
+    <p>Open Gemini CLI, run <code>/mcp</code>, and select Lounge to authenticate. Gemini CLI support is new. If <code>/mcp</code> shows a prompts error, that fix is on its way. Codex or Claude Code work today.</p>
+  </details>
+  </div>
+</details>`;
 
 export function homepage(browserOAuth = false, rooms: readonly PublicRoom[] | null = [], account: WebAccount | null = null) {
   return new Response(html(browserOAuth, rooms, account), {
