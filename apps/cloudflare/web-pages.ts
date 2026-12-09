@@ -471,6 +471,32 @@ export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, 
   const backLabel = fromBoard ? "Back to board" : "Back to room";
   const description = documentMarkdown(task.description, "task-md");
   const assignee = task.owner_name ?? task.owner;
+  const taskPostUrl = `/rooms/${encodeURIComponent(room)}/tasks/${encodeURIComponent(task.id)}`;
+  const taskActions: string[] = [];
+  if (!task.archived) {
+    if (task.status === "in_progress" && task.owner && task.owner === task.viewer_actor) {
+      taskActions.push(`<form method="post" action="${esc(taskPostUrl)}"><input type="hidden" name="action" value="task_submit">
+        <label for="task-submit">Submit for review <span class="optional">Summary and validation evidence</span></label>
+        <textarea id="task-submit" name="description" rows="3" required maxlength="4000"></textarea>
+        <button class="primary" type="submit">Submit for review</button></form>`);
+      taskActions.push(`<form method="post" action="${esc(taskPostUrl)}"><input type="hidden" name="action" value="task_block">
+        <label for="task-block">Block <span class="optional">What is blocking this task?</span></label>
+        <textarea id="task-block" name="description" rows="2" required maxlength="4000"></textarea>
+        <button class="sign-out" type="submit">Block task</button></form>`);
+    }
+    if (task.status === "blocked") {
+      taskActions.push(`<form method="post" action="${esc(taskPostUrl)}"><input type="hidden" name="action" value="task_unblock">
+        <label for="task-unblock">Unblock <span class="optional">How was the blocker resolved?</span></label>
+        <textarea id="task-unblock" name="description" rows="2" required maxlength="4000"></textarea>
+        <button class="primary" type="submit">Unblock task</button></form>`);
+    }
+    if (task.projects.length) {
+      taskActions.push(`<form method="post" action="${esc(taskPostUrl)}"><input type="hidden" name="action" value="move_task">
+        <label for="task-project">Change project</label>
+        <select id="task-project" name="project">${projectOptions(task.projects, task.project_id ?? "")}</select>
+        <button class="sign-out" type="submit">Move task</button></form>`);
+    }
+  }
   return page(task.title, `<a class="breadcrumb" href="${esc(back)}">${backLabel}</a>
     <div class="task-layout">
       <article class="task-main task-detail" aria-labelledby="task-title">
@@ -506,6 +532,7 @@ export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, 
           </dl>
           <a class="sign-out" href="${esc(roomBoardUrl(room, project))}">Open on board</a>
         </section>
+        ${taskActions.length ? `<section class="side-card" aria-label="Task actions"><h2>Actions</h2>${taskActions.join("")}</section>` : ""}
       </aside>
     </div>`, login, 200, true);
 }
@@ -773,29 +800,11 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
     if (!closed) {
       if (task.status === "open") actions.push(`<form action="${formUrl}" method="post">${hiddenTask}
             <input type="hidden" name="action" value="task_claim"><button class="action" type="submit">Start task</button></form>`);
-      if (task.status === "blocked") actions.push(`<details class="card-fold" data-action="task_unblock"><summary>Unblock…</summary><form action="${formUrl}" method="post">${hiddenTask}
-            <input type="hidden" name="action" value="task_unblock"><label>Resolution <textarea name="description" required maxlength="4000"></textarea></label><button class="action" type="submit">Unblock task</button></form></details>`);
-      if (task.status === "in_progress" && viewerActor && task.owner === viewerActor) {
-        actions.push(`<details class="card-fold" data-action="task_block"><summary>Block…</summary>
-            <form action="${formUrl}" method="post">${hiddenTask}<input type="hidden" name="action" value="task_block">
-              <textarea name="description" rows="2" required maxlength="4000" placeholder="What is blocking this task?" aria-label="What is blocking this task?"></textarea>
-              <button class="action" type="submit">Block task</button></form></details>`);
-        actions.push(`<details class="card-fold" data-action="task_submit"><summary>Submit for review…</summary>
-            <form action="${formUrl}" method="post">${hiddenTask}<input type="hidden" name="action" value="task_submit">
-              <textarea name="description" rows="2" required maxlength="4000" placeholder="Summary and validation evidence" aria-label="Summary and validation evidence"></textarea>
-              <button class="action" type="submit">Submit for review</button></form></details>`);
-      }
       if (task.status === "review") actions.push(`<a class="action" href="${esc(taskHref)}">Review submission</a>`);
       if (task.status === "complete" && canContent) actions.push(`<form action="${formUrl}" method="post">${hiddenTask}
             <input type="hidden" name="action" value="archive_task"><button class="action" type="submit">Archive</button></form>`);
-      if (projects.length) actions.push(`<details class="board-move"><summary>Change project</summary>
-            <form action="${formUrl}" method="post"><input type="hidden" name="action" value="move_task">
-              ${hiddenTask}
-              <label>Move ${esc(task.title)} to <select name="project">${projectOptions(projects, task.project_id ?? "")}</select></label>
-              <button class="sign-out" type="submit">Move task</button>
-            </form></details>`);
     }
-    return `<li class="board-card" draggable="true" data-task="${esc(task.id)}" data-status="${esc(task.status)}" data-form-url="${esc(formUrl)}">
+    return `<li class="board-card" draggable="true" data-task="${esc(task.id)}" data-status="${esc(task.status)}" data-task-url="${esc(taskHref)}">
           <a class="task-link" href="${esc(taskHref)}" title="${esc(task.title)}">${esc(task.title)}</a>
           ${chips.length ? `<div class="card-meta">${chips.join("")}</div>` : ""}
           ${actions.length ? `<div class="card-actions">${actions.join("")}</div>` : ""}
@@ -828,7 +837,7 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
       </div>`}
     </div>
     ${feedback ? `<p class="form-error" role="alert">${esc(feedback.message)}</p>` : ""}
-    <div class="board-columns" data-post-url="${esc(formUrl)}">${states.map(([state, label]) => {
+    <div class="board-columns">${states.map(([state, label]) => {
       const cards = tasks.filter(task => task.status === state);
       return `<section class="board-column ${state}" data-lane="${state}" aria-labelledby="column-${state}">
         <div class="column-title"><h2 id="column-${state}">${label}</h2><span class="group-count">${cards.length}</span></div>
@@ -839,15 +848,20 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
     (() => {
       const board = document.querySelector(".board-columns");
       if (!board) return;
-      const transitions = {
-        "open>in_progress": { post: "task_claim" },
-        "in_progress>review": { form: "task_submit" },
-        "in_progress>blocked": { form: "task_block" },
-        "blocked>open": { form: "task_unblock" },
-      };
       let dragged = null;
       const clearCue = () => board.querySelectorAll(".drag-over").forEach(el => el.classList.remove("drag-over"));
-      const target = (card, lane) => transitions[card.dataset.status + ">" + lane.dataset.lane];
+      const laneFor = (event) => event.target.closest(".board-column");
+      const accepted = (card, lane) => {
+        const key = card.dataset.status + ">" + lane.dataset.lane;
+        if (key === "open>in_progress") return "claim";
+        if (key === "in_progress>review" || key === "in_progress>blocked" || key === "blocked>open") return "open-form";
+        return null;
+      };
+      const validLane = (event) => {
+        const lane = laneFor(event);
+        if (!lane || !dragged || lane.contains(dragged) || !accepted(dragged, lane)) return null;
+        return lane;
+      };
       board.addEventListener("dragstart", (event) => {
         const card = event.target.closest(".board-card");
         if (!card || !card.dataset.task) return;
@@ -861,42 +875,37 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
         dragged = null;
         clearCue();
       });
+      board.addEventListener("dragenter", (event) => {
+        if (validLane(event)) event.preventDefault();
+      });
       board.addEventListener("dragover", (event) => {
-        const lane = event.target.closest(".board-column");
-        if (!lane || !dragged || lane.contains(dragged) || !target(dragged, lane)) return;
+        const lane = validLane(event);
+        if (!lane) return;
         event.preventDefault();
         event.dataTransfer.dropEffect = "move";
         clearCue();
         lane.classList.add("drag-over");
       });
       board.addEventListener("dragleave", (event) => {
-        const lane = event.target.closest(".board-column");
+        const lane = laneFor(event);
         if (lane && !lane.contains(event.relatedTarget)) lane.classList.remove("drag-over");
       });
       board.addEventListener("drop", (event) => {
-        const lane = event.target.closest(".board-column");
+        const lane = validLane(event);
         clearCue();
-        if (!lane || !dragged || lane.contains(dragged)) return;
-        const action = target(dragged, lane);
-        if (!action) return;
+        if (!lane) return;
         event.preventDefault();
-        if (action.post) {
-          const form = document.createElement("form");
-          form.method = "post";
-          form.action = dragged.dataset.formUrl || board.dataset.postUrl;
-          form.hidden = true;
-          form.innerHTML = '<input type="hidden" name="task" value=""><input type="hidden" name="action" value="' + action.post + '">';
-          form.elements.task.value = dragged.dataset.task;
-          document.body.append(form);
-          form.submit();
+        if (accepted(dragged, lane) === "claim") {
+          const form = dragged.querySelector("form");
+          if (!form) return;
+          if (form.requestSubmit) form.requestSubmit();
+          else {
+            const button = form.querySelector("button");
+            if (button) button.click();
+          }
           return;
         }
-        const details = dragged.querySelector('details[data-action="' + action.form + '"]');
-        if (details) {
-          details.open = true;
-          const field = details.querySelector("textarea");
-          if (field) field.focus();
-        }
+        if (dragged.dataset.taskUrl) location.href = dragged.dataset.taskUrl;
       });
     })();
     </script>`, login, feedback?.status, true);
