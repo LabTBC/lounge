@@ -13,7 +13,7 @@ function fixtures(includeJoinDates = true, invitationLog?: InvitationLogWriter) 
   db.exec("PRAGMA foreign_keys = ON");
   for (const migration of ["0001_demo.sql", "0002_workflow.sql", "0003_auth.sql", "0004_room_access.sql",
     "0005_web_sessions.sql", "0006_room_activity_attribution.sql", "0007_room_projects.sql", "0008_room_roles.sql",
-    "0009_public_self_join.sql", "0010_room_handles.sql", "0011_room_knowledge.sql", ...(includeJoinDates ? [joinDatesMigration] : [])]) {
+    "0009_public_self_join.sql", "0010_room_handles.sql", "0011_room_knowledge.sql", "0013_room_brief.sql", ...(includeJoinDates ? [joinDatesMigration] : [])]) {
     db.exec(readFileSync(join("apps/cloudflare/migrations", migration), "utf8"));
   }
   function prepare(sql: string) {
@@ -132,7 +132,7 @@ test("GitHub device sign-in issues scoped participant tokens and enforces revoca
     f.allowPoll();
     const c = (await (await poll(uninvited)).json()).result;
     expect(c.actor).toBe("github:103:unknown");
-    const privateRoom = { room: "secret-room", name: "Secret", goal: "Private goal", context: "Private context" };
+    const privateRoom = { room: "secret-room", name: "Secret", goal: "Keep this work private", "product-requirement": "Build the change together in one room", "expected-output": "A reviewed pull request merged to main", background: "The team needs one shared place", "out-of-scope": "none", "done-looks-like": "The change is merged and the room agrees", context: "Private context" };
     expect((await api(a.token, "room_create", privateRoom)).status).toBe(200);
     expect((await api(b.token, "room_show", { room: privateRoom.room })).status).toBe(404);
     expect((await api(a.token, "room_invite", { room: privateRoom.room, github: "user-102" })).status).toBe(200);

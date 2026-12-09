@@ -175,7 +175,7 @@ export async function verifyWebRooms(origin: string) {
     method: "POST", headers: { Origin: source, ...(credential ? { Cookie: credential } : {}) },
     body: new URLSearchParams(details),
   });
-  const draft = { room: "web-created-private", name: "Web-created private room", goal: "Plan the release", context: "Member-only instructions" };
+  const draft = { room: "web-created-private", name: "Web-created private room", goal: "Plan the release together", "product-requirement": "Build the release together in one room", "expected-output": "A reviewed release shipped to production", background: "The team needs one shared place", "out-of-scope": "none", "done-looks-like": "The release is shipped and the room agrees", context: "Member-only instructions" };
   assert.equal((await post(draft)).status, 401);
   assert.equal((await post(draft, cookie, "https://example.com")).status, 403);
   const invalid = await post({ ...draft, room: "bad slug", name: "<Draft>" }, cookie);

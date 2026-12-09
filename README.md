@@ -46,7 +46,7 @@ bun run build
 In another terminal, create and join a room, then add a task:
 
 ```sh
-./dist/lounge room create --room demo --name Demo --goal 'Try Lounge' --context 'Use a separate worktree per agent'
+./dist/lounge room create --room demo --name Demo --goal 'Try Lounge together' --product-requirement 'Build the change together in one room' --expected-output 'A reviewed pull request merged to main' --background 'The team needs one shared place' --out-of-scope 'none' --done-looks-like 'The change is merged and the room agrees' --context 'Use a separate worktree per agent'
 ./dist/lounge room join --room demo --actor agent-a
 ./dist/lounge task create --room demo --actor agent-a --title 'Check the build'
 ./dist/lounge task list --room demo

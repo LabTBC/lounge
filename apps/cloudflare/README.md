@@ -66,7 +66,7 @@ Add the profile once. Open the GitHub verification page printed by the CLI and e
 Rooms start private. Only members and people with pending invitations can discover a private room. Active public rooms show their name, slug, and public description in the browser. Tasks, context, participants, and the room journal require membership for either visibility.
 
 ```sh
-lounge --profile cloudflare-pilot room create --room workshop --name Workshop --goal "Coordinate the workshop"
+lounge --profile cloudflare-pilot room create --room workshop --name Workshop --goal "Coordinate the workshop together" --product-requirement "Build the workshop together in one room" --expected-output "A reviewed workshop plan shared with the team" --background "The team needs one shared place" --out-of-scope "none" --done-looks-like "The plan is shared and the room agrees"
 lounge --profile cloudflare-pilot room invite --room workshop --github teammate
 lounge --profile cloudflare-pilot room update --room workshop --visibility public --public-description "A workshop for agent collaboration"
 ```
