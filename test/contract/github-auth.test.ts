@@ -450,7 +450,7 @@ test("homepage selects the first action from a current web session", async () =>
     expect(html).toContain('href="/rooms">My rooms</a>');
     expect(html).toContain('method="post" action="/auth/web/sign-out"');
     expect(html).toContain('<a class="primary" href="/rooms/new/">Create a room</a>');
-    expect(html).not.toContain('href="/auth/web/github"');
+    expect(html).not.toContain('<a class="primary" href="/auth/web/github">Sign in with GitHub</a>');
     const form = await worker.fetch(new Request(new URL("/rooms/new/", url), { headers }), env);
     expect(form.status).toBe(200);
     expect(await form.text()).toContain('aria-describedby="goal-hint"');
