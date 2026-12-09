@@ -277,6 +277,9 @@ function page(title: string, content: string, login: string | null, status = 200
     .chip { display:inline-block; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:.08rem .5rem; border:1px solid var(--line); border-radius:1rem; background:var(--paper); color:var(--muted); font-size:.78rem; font-weight:600; }
     .chip.owner { background:#f3effc; color:var(--deep); }
     .card-actions { display:flex; flex-wrap:wrap; align-items:center; gap:.4rem; margin-top:.55rem; padding-top:.55rem; border-top:1px solid var(--line); }
+    .card-move { display:none; }
+    .card-move-actions { display:flex; flex-wrap:wrap; align-items:center; gap:.4rem; margin-top:.55rem; padding-top:.55rem; border-top:1px solid var(--line); }
+    @media (hover: none) and (pointer: coarse) { .card-move { display:block; } .card-move > summary { min-height:2.4rem; color:var(--deep); font-weight:700; cursor:pointer; } }
     .board-empty { margin-top:.1rem; border:1px dashed #b3a8c4; border-radius:.45rem; padding:1rem .6rem; text-align:center; color:var(--muted); font-size:.88rem; }
     .board-move { margin-top:.5rem; font-size:.86rem; }
     .board-move summary { color:var(--deep); cursor:pointer; font-weight:650; }
@@ -340,7 +343,7 @@ function page(title: string, content: string, login: string | null, status = 200
     headers: {
       "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store",
       "Referrer-Policy": "same-origin", "X-Content-Type-Options": "nosniff", "X-Robots-Tag": "noindex",
-      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' https: http:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' https: http:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
     },
   });
 }
@@ -797,9 +800,15 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
     if (project === null) chips.push(`<span class="chip">${esc(names.get(task.project_id ?? "") ?? "Unassigned")}</span>`);
     if (task.owner_name || task.owner) chips.push(`<span class="chip owner" title="${esc(task.owner ?? "")}">${esc(task.owner_name ?? task.owner ?? "")}</span>`);
     const actions: string[] = [];
+    const moves: string[] = [];
     if (!closed) {
       if (task.status === "open") actions.push(`<form action="${formUrl}" method="post">${hiddenTask}
             <input type="hidden" name="action" value="task_claim"><button class="action" type="submit">Start task</button></form>`);
+      if (task.status === "in_progress") {
+        moves.push(`<a class="action" href="${esc(taskHref)}">Submit for review</a>`);
+        moves.push(`<a class="action" href="${esc(taskHref)}">Block</a>`);
+      }
+      if (task.status === "blocked") moves.push(`<a class="action" href="${esc(taskHref)}">Unblock</a>`);
       if (task.status === "review") actions.push(`<a class="action" href="${esc(taskHref)}">Review submission</a>`);
       if (task.status === "complete" && canContent) actions.push(`<form action="${formUrl}" method="post">${hiddenTask}
             <input type="hidden" name="action" value="archive_task"><button class="action" type="submit">Archive</button></form>`);
@@ -808,6 +817,7 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
           <a class="task-link" href="${esc(taskHref)}" title="${esc(task.title)}">${esc(task.title)}</a>
           ${chips.length ? `<div class="card-meta">${chips.join("")}</div>` : ""}
           ${actions.length ? `<div class="card-actions">${actions.join("")}</div>` : ""}
+          ${moves.length ? `<details class="card-move"><summary>Move…</summary><div class="card-move-actions">${moves.join("")}</div></details>` : ""}
         </li>`;
   };
   return page(`${room.name} board`, `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
