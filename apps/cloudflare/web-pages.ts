@@ -782,7 +782,7 @@ export function roomArchivePage(login: string, data: MemberRoomArchive, query: s
         : closed ? "No archived stories." : "No archived stories yet. Completed tasks can be archived from the board."}</p>`}`, login, feedback?.status);
 }
 
-export function roomBoardPage(login: string, data: MemberRoomBoard, project: string | null, feedback?: BoardFeedback, viewerActor?: string) {
+export function roomBoardPage(login: string, data: MemberRoomBoard, project: string | null, feedback?: BoardFeedback, _viewerActor?: string) {
   const { room, projects, tasks } = data;
   const closed = room.status === "closed";
   const canContent = room.role === "owner" || (room.grants ?? "").split(",").includes("content");

@@ -19,14 +19,14 @@ function inline(text: string) {
     codes.push(code);
     return `\u0000${codes.length - 1}\u0000`;
   });
-  work = work.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (match: string, alt: string, url: string) => {
+  work = work.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_match: string, alt: string, url: string) => {
     const src = safeImageUrl(url);
     if (!src) return alt;
     const label = alt ? `Open image: ${alt}` : "Open image";
     return `<a class="markdown-image-link" href="${src}" target="_blank" rel="noopener noreferrer" aria-label="${label}">`
       + `<img class="markdown-image" src="${src}" alt="${alt}" loading="lazy" decoding="async"></a>`;
   });
-  work = work.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (match: string, label: string, url: string) => {
+  work = work.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_match: string, label: string, url: string) => {
     const href = safeUrl(url);
     if (!href) return label;
     return /^https?:\/\//i.test(href)

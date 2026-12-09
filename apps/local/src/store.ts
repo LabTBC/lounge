@@ -88,7 +88,7 @@ export function openStore(path: string) {
     if (method === "room_create") {
       if (currentRoom) throw new LoungeError("conflict", `Room ${room} already exists`);
       run("INSERT INTO rooms (id, name, goal, product_requirement, expected_output, background, out_of_scope, done_looks_like, context) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        room, name, goal, a["product-requirement"], a["expected-output"], a["background"], a["out-of-scope"], a["done-looks-like"], context ?? "");
+        room, name, goal, a["product-requirement"], a["expected-output"], a.background, a["out-of-scope"], a["done-looks-like"], context ?? "");
       return get("SELECT * FROM rooms WHERE id = ?", room);
     }
     if (!currentRoom) throw new LoungeError("not_found", `Room ${room} was not found`);
@@ -115,7 +115,7 @@ export function openStore(path: string) {
           activity: all("SELECT * FROM activity WHERE task = ? ORDER BY id", task) };
       case "room_update": {
         const brief = { productRequirement: a["product-requirement"], expectedOutput: a["expected-output"],
-          background: a["background"], outOfScope: a["out-of-scope"], doneLooksLike: a["done-looks-like"] };
+          background: a.background, outOfScope: a["out-of-scope"], doneLooksLike: a["done-looks-like"] };
         if ([name, goal, context, status, brief.productRequirement, brief.expectedOutput,
             brief.background, brief.outOfScope, brief.doneLooksLike].every(value => value === undefined)) {
           throw new LoungeError("invalid_request", "Supply a room field to update");

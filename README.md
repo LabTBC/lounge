@@ -72,9 +72,9 @@ Run `bun test` for local tests. Run `bun run test:cloudflare` to also exercise t
 
 ## Lint
 
-Run `bun run lint` to lint TypeScript, JSON, and JSONC with Biome 2.6.10, pinned in the script. It uses the recommended rule preset with the formatter off, so it checks lint rules only and does not reformat code. It skips `dist`, `node_modules`, `.wrangler`, and `.dev.vars` files, and it respects `.gitignore`.
+Run `bun run lint` to lint TypeScript, JSON, and JSONC with Biome 2.6.10, pinned as a devDependency in `package.json` and `bun.lockb`. It uses the recommended rule preset with the formatter off, so it checks lint rules only and does not reformat code. It skips `dist`, `node_modules`, `.wrangler`, and `.dev.vars` files, and it respects `.gitignore`.
 
-Four rules are off by choice, to avoid mass formatting of existing code: `style/useTemplate` and `style/noNonNullAssertion`, which are widespread in the current code and tests, `suspicious/noExplicitAny`, used by test helpers for generic CLI and JSON data, and `complexity/noUselessEscapeInRegex`. The same command can run in GitHub CI once a workflow is added.
+Four rules are off by choice, to avoid mass formatting of existing code: `style/useTemplate` and `style/noNonNullAssertion`, which are widespread in the current code and tests, `suspicious/noExplicitAny`, used by test helpers for generic CLI and JSON data, and `complexity/noUselessEscapeInRegex`. The markdown renderer's internal `\u0000` code-span sentinel carries a targeted `biome-ignore` comment with that reason. The same command runs in GitHub CI once a workflow step is added.
 
 ## Repository layout
 

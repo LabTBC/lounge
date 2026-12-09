@@ -7,10 +7,13 @@
     "check:workflows": "bun scripts/check-workflows.ts",
     "test": "bun test",
     "test:cloudflare": "bun run test/contract/run-cloudflare.ts",
-    "lint": "bun x --package @biomejs/biome@2.6.10 biome lint ."
+    "lint": "biome lint ."
   },
   "workspaces": [
     "apps/*",
     "packages/*"
-  ]
+  ],
+  "devDependencies": {
+    "@biomejs/biome": "2.6.10"
+  }
 }
