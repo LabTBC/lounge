@@ -5,7 +5,7 @@ import { githubAuthorizeUrl, githubCallbackPath, githubIdentity } from "./github
 import type { OAuthEnv } from "./mcp-oauth";
 import { createInvitationDiagnostics, writeInvitationLog, type InvitationLogWriter } from "./observability";
 import { archiveBoardTask, createBoardTask, createRoomProject, claimBoardTask, execute, findRoomHandle, joinableRoom, memberRooms, memberRoomArchive, memberRoomBoard, memberRoomDetail, memberRoomKnowledge, memberRoomTask, moveBoardTask, noteRoomTask, ownerRoomSettings, pendingRoomInvitations, publicRooms, restoreBoardTask, reviewRoomTask, roomMembershipRoster, statusBoardTask, unblockBoardTask, type D1 } from "./store";
-import { createRoomPage, createRoomPath, docsPage, roomArchivePage, roomArchiveUrl, roomJoinPage, roomMembersPage, roomMembersUrl, roomBoardPage, roomBoardUrl, roomKnowledgePage, roomKnowledgeUrl, roomPage, roomSettingsPage, roomTaskPage, roomsPage, webMessage, type RoomDraft } from "./web-pages";
+import { createRoomPage, createRoomPath, docsPage, roomArchivePage, roomArchiveUrl, roomJoinPage, roomMembersPage, roomBoardPage, roomBoardUrl, roomKnowledgePage, roomKnowledgeUrl, roomPage, roomSettingsPage, roomTaskPage, roomsPage, webMessage, type RoomDraft } from "./web-pages";
 
 // Loaded lazily so unit tests that import the web graph never parse markdown;
 // the wrangler Text rule bundles docs/README.md into the Worker as text.
@@ -236,7 +236,7 @@ async function handleRoomMembers(request: Request, db: D1, roomId: string, githu
     const status = error.code === "conflict" ? 409 : error.code === "not_found" ? 404 : error.code === "forbidden" ? 403 : 400;
     return fail(error.message, status, github);
   }
-  return redirect(roomMembersUrl(roster.room.handle));
+  return redirect(`/rooms/${encodeURIComponent(roster.room.handle)}/members`);
 }
 
 async function handleRoomKnowledge(request: Request, url: URL, db: D1, room: string, githubId: string, login: string) {
