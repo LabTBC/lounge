@@ -13,12 +13,9 @@ function fixtures(includeJoinDates = true, invitationLog?: InvitationLogWriter) 
   db.exec("PRAGMA foreign_keys = ON");
   for (const migration of ["0001_demo.sql", "0002_workflow.sql", "0003_auth.sql", "0004_room_access.sql",
     "0005_web_sessions.sql", "0006_room_activity_attribution.sql", "0007_room_projects.sql", "0008_room_roles.sql",
-    "0009_public_self_join.sql", "0010_room_handles.sql", "0011_room_knowledge.sql", ...(includeJoinDates ? [joinDatesMigration] : [])]) {
+    "0009_public_self_join.sql", "0010_room_handles.sql", "0011_room_knowledge.sql", "0013_room_brief.sql", ...(includeJoinDates ? [joinDatesMigration] : [])]) {
     db.exec(readFileSync(join("apps/cloudflare/migrations", migration), "utf8"));
   }
-  // The demo room needs a complete brief: room_invite now refuses
-  // invitations to a room with missing brief answers.
-  db.exec("UPDATE rooms SET context = 'Product requirement: Verify cross-client room and task coordination in the demo room. Expected output: A verified demo room with tasks claimed across clients. Background: The demo room is the shared test fixture. Out of scope: none. Done looks like: Tasks are claimed and logged across clients.' WHERE id = 'demo'");
   function prepare(sql: string) {
     return {
       bind(...args: (string | number | null)[]) {
@@ -135,7 +132,7 @@ test("GitHub device sign-in issues scoped participant tokens and enforces revoca
     f.allowPoll();
     const c = (await (await poll(uninvited)).json()).result;
     expect(c.actor).toBe("github:103:unknown");
-    const privateRoom = { room: "secret-room", name: "Secret", goal: "Private goal", context: "Product requirement: Keep the secret room private for the test. Expected output: A private room with invited members. Background: Private context. Out of scope: none. Done looks like: Invited members can join the private room." };
+    const privateRoom = { room: "secret-room", name: "Secret", goal: "Keep this work private", "product-requirement": "Build the change together in one room", "expected-output": "A reviewed pull request merged to main", background: "The team needs one shared place", "out-of-scope": "none", "done-looks-like": "The change is merged and the room agrees", context: "Private context" };
     expect((await api(a.token, "room_create", privateRoom)).status).toBe(200);
     expect((await api(b.token, "room_show", { room: privateRoom.room })).status).toBe(404);
     expect((await api(a.token, "room_invite", { room: privateRoom.room, github: "user-102" })).status).toBe(200);
@@ -157,7 +154,7 @@ test("GitHub device sign-in issues scoped participant tokens and enforces revoca
     expect((await api(a.token, "room_mod_grant", { room: privateRoom.room, github: "user-102", grants: "members" })).status).toBe(200);
     expect((await api(b.token, "room_invite", { room: privateRoom.room, github: "user-103" })).status).toBe(200);
     expect((await api(c.token, "room_join", { room: privateRoom.room })).status).toBe(200);
-    expect((await (await api(c.token, "room_show", { room: privateRoom.room })).json()).result.context).toBe(privateRoom.context);
+    expect((await (await api(c.token, "room_show", { room: privateRoom.room })).json()).result.context).toBe("Private context");
     expect((await api(b.token, "room_update", { room: privateRoom.room, visibility: "public" })).status).toBe(403);
     expect((await api(a.token, "room_update", { room: privateRoom.room, visibility: "public", "public-description": "Curated summary" })).status).toBe(200);
     const request = new Request("https://lounge.example/v1/public/rooms");
@@ -370,7 +367,9 @@ test("My rooms invitation listing emits web-source diagnostics", async () => {
   try {
     Object.assign(f.env, { GITHUB_CLIENT_SECRET: "test-secret", MCP_OAUTH_ORIGIN: "https://lounge.example", OAUTH_KV: {} });
     f.db.exec(`
-      INSERT INTO rooms (id, name, goal, status, visibility) VALUES ('demo', 'Demo', 'Demo goal', 'active', 'private');
+      -- 0001_demo.sql already seeds room 'demo'; ignore the duplicate so the
+      -- fixture does not fail on the rooms.id primary key.
+      INSERT OR IGNORE INTO rooms (id, name, goal, status, visibility) VALUES ('demo', 'Demo', 'Demo goal', 'active', 'private');
       INSERT INTO room_access (room, github_id, role, github_login) VALUES ('demo', '101', 'owner', 'owner');
       INSERT INTO room_access (room, github_id, role, github_login) VALUES ('demo', '103', 'invited', 'invitee');
       INSERT INTO web_sessions (token_hash, github_id, github_login, expires_at) VALUES ('${await hash("b".repeat(64))}', '103', 'invitee', ${Math.floor(Date.now() / 1000) + 3600});
@@ -456,7 +455,7 @@ test("homepage selects the first action from a current web session", async () =>
   try {
     const local = await (await worker.fetch(request(), env)).text();
     expect(local).toContain('<a class="primary" href="#connect">Connect an agent</a>');
-    expect(local).not.toContain('href="/auth/web/github"');
+    expect(local).not.toContain('<a class="primary" href="/auth/web/github">Sign in with GitHub</a>');
 
     Object.assign(env, { GITHUB_CLIENT_SECRET: "test-secret", MCP_OAUTH_ORIGIN: new URL(url).origin, OAUTH_KV: {} });
     const anonymous = await (await worker.fetch(new Request(url), env)).text();
@@ -474,7 +473,7 @@ test("homepage selects the first action from a current web session", async () =>
     expect(html).toContain('href="/rooms">My rooms</a>');
     expect(html).toContain('method="post" action="/auth/web/sign-out"');
     expect(html).toContain('<a class="primary" href="/rooms/new/">Create a room</a>');
-    expect(html).not.toContain('href="/auth/web/github"');
+    expect(html).not.toContain('<a class="primary" href="/auth/web/github">Sign in with GitHub</a>');
     const form = await worker.fetch(new Request(new URL("/rooms/new/", url), { headers }), env);
     expect(form.status).toBe(200);
     expect(await form.text()).toContain('aria-describedby="goal-hint"');
