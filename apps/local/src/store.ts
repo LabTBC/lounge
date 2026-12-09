@@ -71,6 +71,35 @@ export function openStore(path: string) {
     return { id, room, task, actor, kind, message, created_at };
   }
 
+  // Identifiers accept the ID first, then an exact (case-insensitive) name
+  // within the same scope. Several matches stay ambiguous so callers get the
+  // candidate IDs instead of an arbitrary pick.
+  function resolveRoom(value: string) {
+    const matches = all("SELECT * FROM rooms WHERE name = ? COLLATE NOCASE", value) as Room[];
+    if (matches.length > 1) {
+      throw new LoungeError("conflict", `Several rooms are named "${value}"; use the room ID: ${matches.map(room => room.id).join(", ")}`);
+    }
+    return matches[0] ?? null;
+  }
+  function resolveTask(room: string, value: string) {
+    const byId = get<Task>("SELECT * FROM tasks WHERE room = ? AND id = ?", room, value);
+    if (byId) return byId;
+    const matches = all("SELECT * FROM tasks WHERE room = ? AND title = ? COLLATE NOCASE", room, value) as Task[];
+    if (matches.length > 1) {
+      throw new LoungeError("conflict", `Several tasks are titled "${value}" in ${room}; use the task ID: ${matches.map(task => task.id).join(", ")}`);
+    }
+    return matches[0] ?? null;
+  }
+  function resolveEntry(room: string, value: string) {
+    const byId = get<{ id: string; title: string }>("SELECT id, title FROM room_knowledge WHERE room = ? AND id = ?", room, value);
+    if (byId) return byId;
+    const matches = all("SELECT id, title FROM room_knowledge WHERE room = ? AND title = ? COLLATE NOCASE", room, value) as { id: string; title: string }[];
+    if (matches.length > 1) {
+      throw new LoungeError("conflict", `Several knowledge entries are titled "${value}" in ${room}; use the entry ID: ${matches.map(entry => entry.id).join(", ")}`);
+    }
+    return matches[0] ?? null;
+  }
+
   function execute(method: string, input: unknown) {
     const a = validate(method, input);
     const hostedOnly = ["room_invite", "room_invitations", "room_mod_grant", "room_mod_revoke", "room_member_remove", "room_unban",
@@ -80,20 +109,28 @@ export function openStore(path: string) {
         a["public-description"] !== undefined || a["self-join"] !== undefined) {
       throw new LoungeError("invalid_request", "Room visibility, self-join, roles, projects, and GitHub invitations are available on hosted Lounge");
     }
-    const { room, actor, task, name, goal, context, status, title, description, message } = a;
+    const { actor, name, goal, context, status, title, description, message } = a;
+    let room = a.room;
     if (method === "room_list") {
       return all("SELECT id, name, goal, status FROM rooms WHERE status = 'active' OR ? ORDER BY id", a.all === true ? 1 : 0);
     }
-    const currentRoom = get<Room>("SELECT * FROM rooms WHERE id = ?", room);
+    // room_create mints the ID from --room, so it never resolves by name.
+    const currentRoom = method === "room_create"
+      ? get<Room>("SELECT * FROM rooms WHERE id = ?", room)
+      : get<Room>("SELECT * FROM rooms WHERE id = ?", room)
+        ?? resolveRoom(room);
+    if (currentRoom) room = currentRoom.id;
     if (method === "room_create") {
       if (currentRoom) throw new LoungeError("conflict", `Room ${room} already exists`);
       run("INSERT INTO rooms (id, name, goal, product_requirement, expected_output, background, out_of_scope, done_looks_like, context) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         room, name, goal, a["product-requirement"], a["expected-output"], a.background, a["out-of-scope"], a["done-looks-like"], context ?? "");
       return get("SELECT * FROM rooms WHERE id = ?", room);
     }
-    if (!currentRoom) throw new LoungeError("not_found", `Room ${room} was not found`);
-    const currentTask = task ? get<Task>("SELECT * FROM tasks WHERE room = ? AND id = ?", room, task) : null;
-    if (task && !currentTask) throw new LoungeError("not_found", `Task ${task} was not found in ${room}`);
+    if (!currentRoom) throw new LoungeError("not_found", `Room ${a.room} was not found`);
+    let task = a.task;
+    const currentTask = task ? resolveTask(room, task) : null;
+    if (currentTask) task = currentTask.id;
+    if (task && !currentTask) throw new LoungeError("not_found", `Task ${a.task} was not found in ${room}`);
     switch (method) {
       case "room_show":
         return {
@@ -145,20 +182,21 @@ export function openStore(path: string) {
       }
       const read = (id: string) => get(`SELECT ${knowledgeFields} FROM room_knowledge WHERE room = ? AND id = ?`, room, id);
       if (method === "knowledge_read") {
-        const entry = read(a.entry);
-        if (!entry) throw new LoungeError("not_found", "Knowledge entry not found in this room");
-        return entry;
+        const resolved = resolveEntry(room, a.entry);
+        if (!resolved) throw new LoungeError("not_found", "Knowledge entry not found in this room");
+        return read(resolved.id);
       }
       if (method === "knowledge_delete") {
         if (currentRoom.status === "closed") throw new LoungeError("conflict", `Room ${room} is closed`);
-        const existing = read(a.entry);
+        const existing = resolveEntry(room, a.entry);
         if (!existing) throw new LoungeError("not_found", "Knowledge entry not found in this room");
-        run("DELETE FROM room_knowledge WHERE room = ? AND id = ?", room, a.entry);
+        run("DELETE FROM room_knowledge WHERE room = ? AND id = ?", room, existing.id);
         event(room, null, actor, "knowledge_deleted", `Removed knowledge entry ${existing.title}`);
-        return { room, entry: a.entry, deleted: true };
+        return { room, entry: existing.id, deleted: true };
       }
       if (currentRoom.status === "closed") throw new LoungeError("conflict", `Room ${room} is closed`);
-      const id = a.entry ?? crypto.randomUUID();
+      const resolvedEntry = a.entry ? resolveEntry(room, a.entry) : null;
+      const id = resolvedEntry?.id ?? a.entry ?? crypto.randomUUID();
       const keywords = a.keywords?.trim() ?? "";
       const values = [title.trim(), keywords, a.body, normalizeKnowledgeText(`${title} ${keywords} ${a.body}`), actor, new Date().toISOString()];
       if (a.entry) {
