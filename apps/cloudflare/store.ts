@@ -175,7 +175,9 @@ export async function memberRoomTask(db: D1, githubId: string, roomId: string, t
   if (!task) return null;
   const history = await db.prepare(`SELECT id, actor, actor_login, kind, message, created_at, source FROM activity
     WHERE room = ? AND task = ? ORDER BY id`).bind(roomId, taskId).all();
-  return { ...task, canReview: Boolean(access && ["owner", "member"].includes(access.role)), history: history.results as RoomEvent[] };
+  const projects = await db.prepare(`SELECT id, name FROM room_projects WHERE room = ? AND status = 'active' ORDER BY name`).bind(roomId).all();
+  return { ...task, canReview: Boolean(access && ["owner", "member"].includes(access.role)), viewer_actor: `github:${githubId}:web`,
+    projects: projects.results as { id: string; name: string }[], history: history.results as RoomEvent[] };
 }
 
 export async function reviewRoomTask(db: D1, githubId: string, login: string, roomId: string, taskId: string,

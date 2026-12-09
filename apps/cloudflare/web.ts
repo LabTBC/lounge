@@ -362,6 +362,27 @@ export async function handleWeb(
           if (!saved) return webMessage("Note could not be saved", "The task or room may be closed or unavailable.", 409, login);
           return redirect(`/rooms/${encodeURIComponent(room.handle)}/tasks/${encodeURIComponent(id)}${url.search}#task-history`);
         }
+        if (action === "task_submit" || action === "task_block" || action === "task_unblock") {
+          const description = formText(form ?? new FormData(), "description");
+          if (!description || description.length > 4000) {
+            return webMessage("Task update could not be saved", action === "task_block"
+              ? "Describe what is blocking the task so the room can help."
+              : action === "task_unblock" ? "Explain how the blocker was resolved."
+              : "Summarize the work and the validation evidence for the review.", 400, login);
+          }
+          const updated = action === "task_unblock" ? await unblockBoardTask(db, room.id, githubId, login, id, description)
+            : await statusBoardTask(db, room.id, githubId, login, id, action === "task_block" ? "blocked" : "review", description);
+          if (!updated) return webMessage("Task update failed", "The task changed before it could be updated. Reload the task and try again.", 409, login);
+          return redirect(`/rooms/${encodeURIComponent(room.handle)}/tasks/${encodeURIComponent(id)}${url.search}`);
+        }
+        if (action === "move_task") {
+          const project = formText(form ?? new FormData(), "project");
+          const assigned = task.projects.find(item => item.id === project) ?? null;
+          if (await moveBoardTask(db, room.id, githubId, login, id, assigned)) {
+            return redirect(`/rooms/${encodeURIComponent(room.handle)}/tasks/${encodeURIComponent(id)}${url.search}`);
+          }
+          return webMessage("Task could not be moved", "Reload the task and try again.", 409, login);
+        }
         if ((action !== "approve" && action !== "changes") || !Number.isSafeInteger(submission) || submission < 1 || !message) {
           return webMessage("Review could not be saved", "Add a review note and try again.", 400, login);
         }
