@@ -86,6 +86,8 @@ export async function findRoomHandle(db: D1, handle: string) {
 
 // Name fallback for room lookup, scoped to rooms the caller can reach:
 // their own memberships plus public active rooms (already listed publicly).
+// Demo mode (no account) is the trusted shared-token mode used by local
+// contract tests, so its name match is intentionally unscoped.
 export async function findRoomName(db: D1, name: string, githubId?: string) {
   const { results } = await db.prepare(`SELECT r.id FROM rooms r WHERE r.name = ? COLLATE NOCASE
     AND (? IS NULL OR EXISTS (SELECT 1 FROM room_access a WHERE a.room = r.id AND a.github_id = ? AND a.role IN ('owner', 'member', 'invited'))
