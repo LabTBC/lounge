@@ -594,10 +594,6 @@ export function roomArchiveUrl(room: string, query = "") {
   return `/rooms/${encodeURIComponent(room)}/archive${query ? `?q=${encodeURIComponent(query)}` : ""}`;
 }
 
-export function roomMembersUrl(handle: string) {
-  return `/rooms/${encodeURIComponent(handle)}/members`;
-}
-
 function roomTabs(room: string, view: "overview" | "board" | "knowledge" | "archive" | "members" | "settings",
   access: Pick<MemberRoom, "role" | "grants">) {
   const owner = access.role === "owner";
@@ -619,6 +615,7 @@ export function roomMembersPage(login: string, { room, members, invitations }: R
   const canInvite = room.role === "owner" || room.grants?.split(",").includes("members") === true;
   const inviteeName = (person: (typeof invitations)[number]) =>
     person.github_login ? person.github_login : person.github_id;
+  const membersUrl = `/rooms/${encodeURIComponent(room.handle)}/members`;
   return page(`${room.name} members`, `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
     <h1>${esc(room.name)}</h1>${roomTabs(room.handle, "members", room)}
     <div class="roster">
@@ -636,7 +633,7 @@ export function roomMembersPage(login: string, { room, members, invitations }: R
         <div class="group-heading"><h2 class="group-title" id="room-invitations">Open invitations</h2>
           <span class="group-count">${invitations.length} pending</span></div>
         ${error ? `<p class="form-error" role="alert">${esc(error.message)}</p>` : ""}
-        ${canInvite ? `<form class="invite-form" method="post" action="${roomMembersUrl(room.handle)}">
+        ${canInvite ? `<form class="invite-form" method="post" action="${membersUrl}">
           <div class="field"><label for="github">GitHub username</label>
             <input id="github" name="github" required maxlength="39" autocapitalize="none" spellcheck="false" value="${esc(error?.github ?? "")}">
             <p class="hint">The invitee signs in with GitHub and accepts the invitation from My rooms.</p></div>
@@ -645,11 +642,11 @@ export function roomMembersPage(login: string, { room, members, invitations }: R
         ${invitations.length ? `<ul class="list" role="list">${invitations.map(person => `<li class="row">
           <strong class="roster-account">${accountName(person)}</strong>
           <div class="invite-actions"><span class="tag pending">Pending</span>
-          ${canInvite ? `<form method="post" action="${roomMembersUrl(room.handle)}">
+          ${canInvite ? `<form method="post" action="${membersUrl}">
             <input type="hidden" name="github" value="${esc(inviteeName(person))}">
             <input type="hidden" name="action" value="resend">
             <button class="action" type="submit">Resend</button></form>
-          <form method="post" action="${roomMembersUrl(room.handle)}">
+          <form method="post" action="${membersUrl}">
             <input type="hidden" name="github" value="${esc(inviteeName(person))}">
             <input type="hidden" name="action" value="revoke">
             <button class="action" type="submit">Revoke</button></form>` : ""}</div></li>`).join("")}</ul>`
