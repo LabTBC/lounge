@@ -4,8 +4,8 @@ import { homepage } from "./homepage";
 import { githubAuthorizeUrl, githubCallbackPath, githubIdentity } from "./github-browser";
 import type { OAuthEnv } from "./mcp-oauth";
 import { createInvitationDiagnostics, writeInvitationLog, type InvitationLogWriter } from "./observability";
-import { createBoardTask, createRoomProject, claimBoardTask, execute, findRoomHandle, joinableRoom, memberRooms, memberRoomBoard, memberRoomDetail, memberRoomKnowledge, memberRoomTask, moveBoardTask, noteRoomTask, ownerRoomSettings, pendingRoomInvitations, publicRooms, reviewRoomTask, roomMembershipRoster, statusBoardTask, unblockBoardTask, type D1 } from "./store";
-import { createRoomPage, createRoomPath, docsPage, roomJoinPage, roomMembersPage, roomMembersUrl, roomBoardPage, roomBoardUrl, roomKnowledgePage, roomKnowledgeUrl, roomPage, roomSettingsPage, roomTaskPage, roomsPage, webMessage, type RoomDraft } from "./web-pages";
+import { archiveBoardTask, createBoardTask, createRoomProject, claimBoardTask, execute, findRoomHandle, joinableRoom, memberRooms, memberRoomArchive, memberRoomBoard, memberRoomDetail, memberRoomKnowledge, memberRoomTask, moveBoardTask, noteRoomTask, ownerRoomSettings, pendingRoomInvitations, publicRooms, restoreBoardTask, reviewRoomTask, roomMembershipRoster, statusBoardTask, unblockBoardTask, type D1 } from "./store";
+import { createRoomPage, createRoomPath, docsPage, roomArchivePage, roomArchiveUrl, roomJoinPage, roomMembersPage, roomMembersUrl, roomBoardPage, roomBoardUrl, roomKnowledgePage, roomKnowledgeUrl, roomPage, roomSettingsPage, roomTaskPage, roomsPage, webMessage, type RoomDraft } from "./web-pages";
 
 // Loaded lazily so unit tests that import the web graph never parse markdown;
 // the wrangler Text rule bundles docs/README.md into the Worker as text.
@@ -16,7 +16,7 @@ const loginCookie = "__Host-lounge-web-login";
 const statePrefix = "lounge-web-";
 const loginLifetime = 600;
 const sessionLifetime = 7 * 86400;
-const roomPath = /^\/rooms\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})(?:\/(?:(board|knowledge|members|settings)|tasks\/([A-Za-z0-9_.!~*'()%-]+)))?$/;
+const roomPath = /^\/rooms\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})(?:\/(?:(board|knowledge|members|settings|archive)|tasks\/([A-Za-z0-9_.!~*'()%-]+)))?$/;
 const random = () => (crypto.randomUUID() + crypto.randomUUID()).replaceAll("-", "");
 const now = () => Math.floor(Date.now() / 1000);
 
@@ -46,12 +46,16 @@ async function createRoom(request: Request, db: D1, githubId: string, login: str
   if (!form) return createRoomPage(login, undefined, { message: "Enter the room details and try again.", status: 400 });
   const field = (name: keyof RoomDraft) => formText(form, name);
   const draft: RoomDraft = {
-    name: field("name"), room: field("room"), goal: field("goal"), context: field("context"),
+    name: field("name"), room: field("room"), goal: field("goal"),
+    "product-requirement": field("product-requirement"), "expected-output": field("expected-output"),
+    background: field("background"), "out-of-scope": field("out-of-scope"), "done-looks-like": field("done-looks-like"),
+    context: field("context"),
     visibility: field("visibility") || "private", "public-description": field("public-description"),
     "self-join": form.get("self-join") === "on",
   };
-  if (!draft.name || !draft.room || !draft.goal) {
-    return createRoomPage(login, draft, { message: "Enter a room name, room ID, and goal.", status: 400 });
+  if (!draft.name || !draft.room || !draft.goal || !draft["product-requirement"] || !draft["expected-output"] ||
+      !draft.background || !draft["out-of-scope"] || !draft["done-looks-like"]) {
+    return createRoomPage(login, draft, { message: "Enter a room name, room ID, goal, product requirement, expected output, background, out of scope, and done looks like. Background, out of scope, and done looks like may be none.", status: 400 });
   }
   try {
     await execute(db, "room_create", draft, { githubId, login, actor: `github:${githubId}:web` }, undefined, "web");
@@ -125,7 +129,39 @@ async function handleBoard(request: Request, url: URL, db: D1, room: string, git
     }
     return fail("The task could not be moved. Refresh the board and try again.", 409);
   }
+  if (action === "archive_task") {
+    const task = formText(form, "task");
+    if (!task) return fail("Choose a task to archive.", 400);
+    if (await archiveBoardTask(db, room, githubId, login, task)) return redirect(roomBoardUrl(handle, project));
+    return fail("The task could not be archived. Refresh the board and try again.", 409);
+  }
   return fail("Choose a board action.", 400);
+}
+
+async function handleArchive(request: Request, url: URL, db: D1, room: string, githubId: string, login: string) {
+  const query = url.searchParams.get("q")?.trim() ?? "";
+  if (query.length > 200) {
+    return webMessage("Search is too long", "Search archived stories with up to 200 characters.", 400, login);
+  }
+  const archive = await memberRoomArchive(db, githubId, room, query);
+  if (!archive) {
+    return webMessage("Archive unavailable", "The archive is visible to the room owner and moderators with the content permission.", 404, login);
+  }
+  if (request.method === "GET") return roomArchivePage(login, archive, query);
+  if (archive.room.status === "closed") {
+    return roomArchivePage(login, archive, query, { message: "This room is closed.", status: 409 });
+  }
+  const form = await request.formData().catch(() => null);
+  if (!form) return roomArchivePage(login, archive, query, { message: "Enter the archive details and try again.", status: 400 });
+  if (formText(form, "action") === "restore_task") {
+    const task = formText(form, "task");
+    if (!task) return roomArchivePage(login, archive, query, { message: "Choose a story to restore.", status: 400 });
+    if (await restoreBoardTask(db, room, githubId, login, task)) {
+      return redirect(roomArchiveUrl(archive.room.handle, query));
+    }
+    return roomArchivePage(login, archive, query, { message: "The story could not be restored. Refresh the archive and try again.", status: 409 });
+  }
+  return roomArchivePage(login, archive, query, { message: "Choose an archive action.", status: 400 });
 }
 
 async function handleRoomSettings(request: Request, db: D1, roomId: string, githubId: string, login: string) {
@@ -133,8 +169,12 @@ async function handleRoomSettings(request: Request, db: D1, roomId: string, gith
   if (!room) return webMessage("Room settings unavailable", "Only the room owner can edit the name and handle.", 404, login);
   if (request.method === "GET") return roomSettingsPage(login, room);
   const form = await request.formData().catch(() => null);
+  const briefField = (name: "product-requirement" | "expected-output" | "background" | "out-of-scope" | "done-looks-like") =>
+    form.has(name) ? formText(form, name) : room[name];
   const draft = form ? { name: formText(form, "name"), handle: formText(form, "handle"),
     goal: form.has("goal") ? formText(form, "goal") : room.goal,
+    "product-requirement": briefField("product-requirement"), "expected-output": briefField("expected-output"),
+    background: briefField("background"), "out-of-scope": briefField("out-of-scope"), "done-looks-like": briefField("done-looks-like"),
     context: form.has("context") ? formText(form, "context") : room.context } : room;
   if (!form || !draft.name || !draft.handle || !draft.goal) {
     return roomSettingsPage(login, room, draft, { message: "Enter a display name, room handle, and goal.", status: 400 });
@@ -370,6 +410,27 @@ export async function handleWeb(
           if (!saved) return webMessage("Note could not be saved", "The task or room may be closed or unavailable.", 409, login);
           return redirect(`/rooms/${encodeURIComponent(room.handle)}/tasks/${encodeURIComponent(id)}${url.search}#task-history`);
         }
+        if (action === "task_submit" || action === "task_block" || action === "task_unblock") {
+          const description = formText(form ?? new FormData(), "description");
+          if (!description || description.length > 4000) {
+            return webMessage("Task update could not be saved", action === "task_block"
+              ? "Describe what is blocking the task so the room can help."
+              : action === "task_unblock" ? "Explain how the blocker was resolved."
+              : "Summarize the work and the validation evidence for the review.", 400, login);
+          }
+          const updated = action === "task_unblock" ? await unblockBoardTask(db, room.id, githubId, login, id, description)
+            : await statusBoardTask(db, room.id, githubId, login, id, action === "task_block" ? "blocked" : "review", description);
+          if (!updated) return webMessage("Task update failed", "The task changed before it could be updated. Reload the task and try again.", 409, login);
+          return redirect(`/rooms/${encodeURIComponent(room.handle)}/tasks/${encodeURIComponent(id)}${url.search}`);
+        }
+        if (action === "move_task") {
+          const project = formText(form ?? new FormData(), "project");
+          const assigned = task.projects.find(item => item.id === project) ?? null;
+          if (await moveBoardTask(db, room.id, githubId, login, id, assigned)) {
+            return redirect(`/rooms/${encodeURIComponent(room.handle)}/tasks/${encodeURIComponent(id)}${url.search}`);
+          }
+          return webMessage("Task could not be moved", "Reload the task and try again.", 409, login);
+        }
         if ((action !== "approve" && action !== "changes") || !Number.isSafeInteger(submission) || submission < 1 || !message) {
           return webMessage("Review could not be saved", "Add a review note and try again.", 400, login);
         }
@@ -381,13 +442,14 @@ export async function handleWeb(
       return roomTaskPage(login, room.handle, task, url.searchParams.get("from") === "board", url.searchParams.get("project"));
     }
     if (view === "board") return await handleBoard(request, url, db, room.id, githubId, login);
+    if (view === "archive") return await handleArchive(request, url, db, room.id, githubId, login);
     if (view === "knowledge") return await handleRoomKnowledge(request, url, db, room.id, githubId, login);
     if (view === "settings") return await handleRoomSettings(request, db, room.id, githubId, login);
     if (view === "members") return await handleRoomMembers(request, db, room.id, githubId, login, env, fetcher);
     const cursor = Number(url.searchParams.get("before"));
     const before = Number.isSafeInteger(cursor) && cursor > 0 ? cursor : null;
     const detail = await memberRoomDetail(db, githubId, room.id, before);
-    if (detail) return roomPage(login, detail, before, url.searchParams.get("joined") === "1");
+    if (detail) return roomPage(login, detail, before);
     const open = await joinableRoom(db, githubId, room.id);
     if (open) {
       if (request.method === "POST") {
@@ -400,7 +462,7 @@ export async function handleWeb(
           if (!(error instanceof LoungeError)) throw error;
           return webMessage("Could not join the room", "This room may be closed or your invitation may have changed. Check My rooms.", 403, login);
         }
-        return redirect("/rooms/" + encodeURIComponent(open.id) + "?joined=1");
+        return redirect("/rooms/" + encodeURIComponent(open.id));
       }
       return roomJoinPage(login, open);
     }
