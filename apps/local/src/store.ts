@@ -15,6 +15,9 @@ export function openStore(path: string) {
       PRAGMA busy_timeout = 3000;
       CREATE TABLE IF NOT EXISTS rooms (
         id TEXT PRIMARY KEY, name TEXT NOT NULL, goal TEXT NOT NULL,
+        product_requirement TEXT NOT NULL DEFAULT '', expected_output TEXT NOT NULL DEFAULT '',
+        background TEXT NOT NULL DEFAULT '', out_of_scope TEXT NOT NULL DEFAULT '',
+        done_looks_like TEXT NOT NULL DEFAULT '',
         context TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'active'
       );
       CREATE TABLE IF NOT EXISTS members (
@@ -55,6 +58,11 @@ export function openStore(path: string) {
   if (!taskColumns.includes("parent_id")) db.exec("ALTER TABLE tasks ADD COLUMN parent_id TEXT REFERENCES tasks(id)");
   if (!taskColumns.includes("is_container")) db.exec("ALTER TABLE tasks ADD COLUMN is_container INTEGER NOT NULL DEFAULT 0");
   db.exec("CREATE INDEX IF NOT EXISTS tasks_room_parent ON tasks(room, parent_id)");
+  for (const column of ["product_requirement", "expected_output", "background", "out_of_scope", "done_looks_like"]) {
+    if (!db.query("PRAGMA table_info(rooms)").all().some(item => item.name === column)) {
+      db.exec(`ALTER TABLE rooms ADD COLUMN ${column} TEXT NOT NULL DEFAULT ''`);
+    }
+  }
 
   const run = (sql: string, ...args: Value[]) => db.query(sql).run(...args);
   const get = <T>(sql: string, ...args: Value[]) => db.query<T, Value[]>(sql).get(...args);
@@ -89,7 +97,8 @@ export function openStore(path: string) {
     const currentRoom = get<Room>("SELECT * FROM rooms WHERE id = ?", room);
     if (method === "room_create") {
       if (currentRoom) throw new LoungeError("conflict", `Room ${room} already exists`);
-      run("INSERT INTO rooms (id, name, goal, context) VALUES (?, ?, ?, ?)", room, name, goal, context ?? "");
+      run("INSERT INTO rooms (id, name, goal, product_requirement, expected_output, background, out_of_scope, done_looks_like, context) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        room, name, goal, a["product-requirement"], a["expected-output"], a["background"], a["out-of-scope"], a["done-looks-like"], context ?? "");
       return get("SELECT * FROM rooms WHERE id = ?", room);
     }
     if (!currentRoom) throw new LoungeError("not_found", `Room ${room} was not found`);
@@ -277,16 +286,26 @@ export function openStore(path: string) {
       case "task_show":
         return { ...enrichTask(currentTask as Task), room_context: { goal: currentRoom.goal, context: currentRoom.context },
           activity: all("SELECT * FROM activity WHERE task = ? ORDER BY id", task) };
-      case "room_update":
-        if ([name, goal, context, status].every(value => value === undefined)) {
+      case "room_update": {
+        const brief = { productRequirement: a["product-requirement"], expectedOutput: a["expected-output"],
+          background: a["background"], outOfScope: a["out-of-scope"], doneLooksLike: a["done-looks-like"] };
+        if ([name, goal, context, status, brief.productRequirement, brief.expectedOutput,
+            brief.background, brief.outOfScope, brief.doneLooksLike].every(value => value === undefined)) {
           throw new LoungeError("invalid_request", "Supply a room field to update");
         }
         if (status === "closed" && get("SELECT id FROM tasks WHERE room = ? AND owner IS NOT NULL", room)) {
           throw new LoungeError("conflict", "Release or complete all claimed tasks before closing the room");
         }
-        run("UPDATE rooms SET name = coalesce(?, name), goal = coalesce(?, goal), context = coalesce(?, context), status = coalesce(?, status) WHERE id = ?",
-          name ?? null, goal ?? null, context ?? null, status ?? null, room);
+        run(`UPDATE rooms SET name = coalesce(?, name), goal = coalesce(?, goal),
+          product_requirement = coalesce(?, product_requirement), expected_output = coalesce(?, expected_output),
+          background = coalesce(?, background), out_of_scope = coalesce(?, out_of_scope),
+          done_looks_like = coalesce(?, done_looks_like),
+          context = coalesce(?, context), status = coalesce(?, status) WHERE id = ?`,
+          name ?? null, goal ?? null, brief.productRequirement ?? null, brief.expectedOutput ?? null,
+          brief.background ?? null, brief.outOfScope ?? null, brief.doneLooksLike ?? null,
+          context ?? null, status ?? null, room);
         return get("SELECT * FROM rooms WHERE id = ?", room);
+      }
     }
 
     const member = get("SELECT actor FROM members WHERE room = ? AND actor = ?", room, actor);
