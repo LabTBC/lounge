@@ -795,7 +795,7 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
               <button class="sign-out" type="submit">Move task</button>
             </form></details>`);
     }
-    return `<li class="board-card" draggable="true" data-task="${esc(task.id)}" data-status="${task.status}" data-form-url="${esc(formUrl)}">
+    return `<li class="board-card" draggable="true" data-task="${esc(task.id)}" data-status="${esc(task.status)}" data-form-url="${esc(formUrl)}">
           <a class="task-link" href="${esc(taskHref)}" title="${esc(task.title)}">${esc(task.title)}</a>
           ${chips.length ? `<div class="card-meta">${chips.join("")}</div>` : ""}
           ${actions.length ? `<div class="card-actions">${actions.join("")}</div>` : ""}
@@ -866,6 +866,7 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
         if (!lane || !dragged || lane.contains(dragged) || !target(dragged, lane)) return;
         event.preventDefault();
         event.dataTransfer.dropEffect = "move";
+        clearCue();
         lane.classList.add("drag-over");
       });
       board.addEventListener("dragleave", (event) => {
