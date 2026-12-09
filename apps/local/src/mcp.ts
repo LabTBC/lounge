@@ -5,11 +5,12 @@ import { call } from "./transport";
 const versions = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 export async function runMcp(actor?: string) {
-  const tools = Object.entries(operations).map(([name, { summary, schema }]) => {
+  const tools = Object.entries(operations).map(([name, { summary, schema, outputSchema }]) => {
     const { actor: _actor, ...properties } = schema.properties as Record<string, object>;
     return {
       name, description: summary,
       inputSchema: actor ? { ...schema, properties, required: schema.required.filter(key => key !== "actor") } : schema,
+      ...(outputSchema ? { outputSchema } : {}),
     };
   });
 

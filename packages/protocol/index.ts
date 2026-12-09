@@ -29,7 +29,9 @@ const description = text("Task outcome, scope, relevant context, and how to veri
 const entry = text("Knowledge entry ID");
 const status = (values: string[]) => ({ type: "string", enum: values });
 
-function operation(summary: string, properties: Record<string, object> = {}, optional: string[] = []) {
+const arrayOutput = { type: "array", items: { type: "object", additionalProperties: true } };
+
+function operation(summary: string, properties: Record<string, object> = {}, optional: string[] = [], outputSchema?: object) {
   return {
     summary,
     schema: {
@@ -38,12 +40,13 @@ function operation(summary: string, properties: Record<string, object> = {}, opt
       required: Object.keys(properties).filter(key => !optional.includes(key)),
       additionalProperties: false,
     },
+    ...(outputSchema ? { outputSchema } : {}),
   };
 }
 
 export const operations = {
-  room_list: operation("List active rooms", { all: { type: "boolean", description: "Include closed rooms" } }, ["all"]),
-  room_invitations: operation("List pending invitations you can accept with your signed-in GitHub account"),
+  room_list: operation("List active rooms", { all: { type: "boolean", description: "Include closed rooms" } }, ["all"], arrayOutput),
+  room_invitations: operation("List pending invitations you can accept with your signed-in GitHub account", {}, [], arrayOutput),
   room_show: operation("Read a room, its participants, and recent activity", { room }),
   room_create: operation("Create a room around a shared goal and working context", { room, name, goal, "product-requirement": productRequirement, "expected-output": expectedOutput, background, "out-of-scope": outOfScope, "done-looks-like": doneLooksLike, context, visibility: status(["private", "public"]), "public-description": publicDescription, "self-join": flag("Let signed-in GitHub users join a public room without an invitation") }, ["context", "visibility", "public-description", "self-join"]),
   room_update: operation("Update room information or close or reopen it", { room, name, handle: roomHandle, goal, "product-requirement": productRequirement, "expected-output": expectedOutput, background, "out-of-scope": outOfScope, "done-looks-like": doneLooksLike, context, status: status(["active", "closed"]), visibility: status(["private", "public"]), "public-description": publicDescription, "self-join": flag("Let signed-in GitHub users join a public room without an invitation") }, ["name", "handle", "goal", "product-requirement", "expected-output", "background", "out-of-scope", "done-looks-like", "context", "status", "visibility", "public-description", "self-join"]),
@@ -51,14 +54,14 @@ export const operations = {
   room_join: operation("Join a room", { room, actor, name: agentName }, ["name"]),
   room_leave: operation("Leave a room", { room, actor }),
   room_log: operation("Append an entry to the room journal", { room, actor, message }),
-  room_journal: operation("Read the room journal", { room }),
+  room_journal: operation("Read the room journal", { room }, [], arrayOutput),
   room_mod_grant: operation("Grant room moderator permissions to a member",
     { room, github: text("GitHub username of the member"), grants: text("Comma-separated subset of settings, members, content") }),
   room_mod_revoke: operation("Remove a moderator's permissions, keeping room membership", { room, github: text("GitHub username of the moderator") }),
   room_member_remove: operation("Remove a member from the room, optionally banning them",
     { room, github: text("GitHub username of the member"), ban: flag("Prevent rejoining until unbanned") }, ["ban"]),
   room_unban: operation("Allow a banned account to be invited again", { room, github: text("GitHub username of the banned account") }),
-  task_list: operation("List tasks; optional filters and bounded pagination use limit and offset", { room, query: text("Search title or description"), status: status(["open", "in_progress", "review", "blocked", "complete"]), project, owner: text("Participant ID"), archived: flag("Include archived tasks where permitted"), limit: text("Maximum results, 1–100"), offset: text("Number of results to skip, 0–10000") }, ["query", "status", "project", "owner", "archived", "limit", "offset"]),
+  task_list: operation("List tasks; optional filters and bounded pagination use limit and offset", { room, query: text("Search title or description"), status: status(["open", "in_progress", "review", "blocked", "complete"]), project, owner: text("Participant ID"), archived: flag("Include archived tasks where permitted"), limit: text("Maximum results, 1–100"), offset: text("Number of results to skip, 0–10000") }, ["query", "status", "project", "owner", "archived", "limit", "offset"], arrayOutput),
   task_update: operation("Edit an unarchived task's title or description without changing its state", { room, task, actor, title, description }, ["title", "description"]),
   task_show: operation("Read a task, its history, and the shared room goal and context", { room, task }),
   task_create: operation("Create a task", { room, actor, title, description }, ["description"]),

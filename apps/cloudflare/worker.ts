@@ -14,7 +14,7 @@ function authenticatedArgs(method: string, identity: Identity | "demo", args: un
 }
 
 const tools = Object.entries(operations).map(([name, operation]) => ({
-  name, description: operation.summary, inputSchema: operation.schema,
+  name, description: operation.summary, inputSchema: operation.schema, ...(operation.outputSchema ? { outputSchema: operation.outputSchema } : {}),
 }));
 const invalid = (message: string) => new LoungeError("invalid_request", message);
 
