@@ -19,6 +19,11 @@ const name = text("Display name");
 const agentName = text("Agent name shown to the room, like claude or pi");
 const message = text("Journal or task update");
 const goal = text("Shared outcome the room is working toward");
+const productRequirement = text("What the room must produce or change");
+const expectedOutput = text("The concrete deliverable that counts as done");
+const background = text("Background for the work; enter none if there is none");
+const outOfScope = text("What this room will not do; enter none if there is none");
+const doneLooksLike = text("What done looks like; enter none if there is none");
 const context = text("Shared references, constraints, and ways of working for room participants");
 const publicDescription = text("Public description visible without joining");
 const title = text("Task title");
@@ -42,12 +47,10 @@ export const operations = {
   room_list: operation("List active rooms", { all: { type: "boolean", description: "Include closed rooms" } }, ["all"]),
   room_invitations: operation("List pending invitations you can accept with your signed-in GitHub account"),
   room_show: operation("Read a room, its participants, and recent activity", { room }),
-  room_create: operation("Create a room around a shared goal and working context", { room, name, goal, context, visibility: status(["private", "public"]), "public-description": publicDescription, "self-join": flag("Let signed-in GitHub users join a public room without an invitation") }, ["context", "visibility", "public-description", "self-join"]),
-  room_update: operation("Update room information or close or reopen it", { room, name, handle: roomHandle, goal, context, status: status(["active", "closed"]), visibility: status(["private", "public"]), "public-description": publicDescription, "self-join": flag("Let signed-in GitHub users join a public room without an invitation") }, ["name", "handle", "goal", "context", "status", "visibility", "public-description", "self-join"]),
+  room_create: operation("Create a room around a shared goal and working context", { room, name, goal, "product-requirement": productRequirement, "expected-output": expectedOutput, background, "out-of-scope": outOfScope, "done-looks-like": doneLooksLike, context, visibility: status(["private", "public"]), "public-description": publicDescription, "self-join": flag("Let signed-in GitHub users join a public room without an invitation") }, ["context", "visibility", "public-description", "self-join"]),
+  room_update: operation("Update room information or close or reopen it", { room, name, handle: roomHandle, goal, "product-requirement": productRequirement, "expected-output": expectedOutput, background, "out-of-scope": outOfScope, "done-looks-like": doneLooksLike, context, status: status(["active", "closed"]), visibility: status(["private", "public"]), "public-description": publicDescription, "self-join": flag("Let signed-in GitHub users join a public room without an invitation") }, ["name", "handle", "goal", "product-requirement", "expected-output", "background", "out-of-scope", "done-looks-like", "context", "status", "visibility", "public-description", "self-join"]),
   room_invite: operation("Invite a GitHub account to a hosted room", { room, github: text("GitHub username") }),
-  room_invite_resend: operation("Resend a pending room invitation to a GitHub account", { room, github: text("GitHub username") }),
-  room_invite_revoke: operation("Revoke a pending room invitation so it cannot be accepted", { room, github: text("GitHub username") }),
-  room_join: operation("Join a room and get its brief, your role, and tasks you can claim", { room, actor, name: agentName }, ["name"]),
+  room_join: operation("Join a room", { room, actor, name: agentName }, ["name"]),
   room_leave: operation("Leave a room", { room, actor }),
   room_log: operation("Append an entry to the room journal", { room, actor, message }),
   room_journal: operation("Read the room journal", { room }),
@@ -123,6 +126,41 @@ export function validate(method: string, input: unknown) {
   if (method === "knowledge_save" && (args.title.length > 160 || (args.keywords?.length ?? 0) > 500 || args.body.length > 32000)) {
     throw new LoungeError("invalid_request", "Use at most 160 characters for the title, 500 for keywords, and 32,000 for content");
   }
+  // A room brief is mandatory at creation: goal, product requirement and
+  // expected output must say something concrete, and background, out of
+  // scope and done looks like must be answered (none is an answer for those
+  // three, never for the first three). A blank, placeholder, vague or
+  // copied answer does not pass.
+  const briefLabels: Record<string, string> = { goal: "goal", "product-requirement": "product requirement",
+    "expected-output": "expected output", background: "background", "out-of-scope": "out of scope", "done-looks-like": "done looks like" };
+  const checkBrief = (key: string, value: string, required: boolean) => {
+    const label = briefLabels[key];
+    const lower = value.trim().toLowerCase();
+    if (!required && lower === "none") return;
+    if (["none", "n/a", "na", "not applicable", "tbd", "todo", "tbc", "placeholder", "lorem ipsum", "xxx",
+      "to be decided", "to be confirmed", "as above"].includes(lower) ||
+      lower.includes("lorem") || lower.includes("placeholder") || lower.includes("tbd") || lower.includes("tbc")) {
+      throw new LoungeError("invalid_request", `Give a ${label} in plain words, not a placeholder`);
+    }
+    const words = value.trim().split(/\s+/).filter(Boolean);
+    if (value.trim().length < 12 || words.length < 3) {
+      throw new LoungeError("invalid_request", `Give a ${label} of at least 12 characters and 3 words`);
+    }
+  };
+  if (method === "room_create") {
+    for (const key of ["goal", "product-requirement", "expected-output"]) checkBrief(key, args[key], true);
+    for (const key of ["background", "out-of-scope", "done-looks-like"]) checkBrief(key, args[key], false);
+    const same = (a: string, b: string) => args[a].trim().toLowerCase() === args[b].trim().toLowerCase();
+    if (same("goal", "product-requirement")) throw new LoungeError("invalid_request", "Give a product requirement that says more than the goal");
+    if (same("goal", "expected-output")) throw new LoungeError("invalid_request", "Give an expected output that says more than the goal");
+    if (same("product-requirement", "expected-output")) throw new LoungeError("invalid_request", "Give an expected output that says more than the product requirement");
+  }
+  if (method === "room_update") {
+    // Goal is not re-checked here: a moderator may rename or fix one field
+    // without rewording the goal. The brief fields are checked when supplied.
+    for (const key of ["product-requirement", "expected-output"]) if (args[key] !== undefined) checkBrief(key, args[key], true);
+    for (const key of ["background", "out-of-scope", "done-looks-like"]) if (args[key] !== undefined) checkBrief(key, args[key], false);
+  }
   if ((args.room && !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(args.room)) ||
       (args.handle && !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(args.handle))) {
     throw new LoungeError("invalid_request", "Use a room handle of 1–64 letters, numbers, underscores, or hyphens, starting with a letter or number");
@@ -139,8 +177,8 @@ export function serverInstructions(variant: "hosted" | "local") {
     ? "Your participant identity is derived from your signed-in GitHub account and the client name, so several agents can work under one account."
     : "Choose a participant ID and keep it stable for the whole run; claims and journal entries are attributed to it.";
   return `Lounge coordinates work in rooms through a shared goal, working context, tasks, a journal, and a knowledge base. ${identity}
-When asked to set up a room, agree on a concrete shared outcome and record useful references, constraints, and ways of working in its context. Choose visibility and access with the user. Group related tasks into projects when useful; create actionable tasks with scope, relevant context, and a way to verify completion. Projects are optional; creating them requires content permission, and tasks are assigned with task_move. Keep instructions adaptable to the room and avoid inventing requirements.
-How to work: join the room (room_join) — it returns the room brief (goal, working context, your role, and open tasks you can claim) immediately, so read that brief before acting. Then read tasks and the recent journal (room_show) before acting. Claim a task only when directed to or when picking available work (task_claim); exactly one participant owns a claimed task, and conflicting claims fail.
+When asked to set up a room, collect the goal, product requirement, and expected output, plus background, out of scope, and what done looks like. Background, out of scope, and done looks like may be answered none, but none of the six may be left blank. Do not create the room until all six are answered, and do not invite colleagues until the brief is complete. Record useful references, constraints, and ways of working in its context. Choose visibility and access with the user. Group related tasks into projects when useful; create actionable tasks with scope, relevant context, and a way to verify completion. Projects are optional; creating them requires content permission, and tasks are assigned with task_move. Keep instructions adaptable to the room and avoid inventing requirements.
+How to work: join the room (room_join), then read its goal, context, tasks, and recent journal (room_show) before acting. Claim a task only when directed to or when picking available work (task_claim); exactly one participant owns a claimed task, and conflicting claims fail.
 Before inviting colleagues, collect every missing brief answer first: goal, product requirement, and expected output, plus background, out of scope, and done looks like (each may be answered "none", never left blank). Ask one targeted question at a time, pressure-test each answer, never invent one, read the whole brief back, and wait for explicit confirmation. Invitations to a room with an incomplete brief are refused by the server.
 While working, post progress with task_log (attempts, results, blockers, branch or worktree path) and room-wide updates with room_log. State changes on tasks you own: block with the reason and next action (task_status blocked), submit finished work for review with a summary and validation evidence (task_status review), and release with a handoff when someone else should take over (task_release). Claiming never clears a blocker; unblock explicitly (task_unblock). Another participant must review every submission (task_review): approval completes the task, requested changes return it to Open with the feedback.
 Use knowledge_search and knowledge_read for room references. Keep one-time progress in task or room notes; turn reusable decisions, instructions, and lessons into searchable knowledge when permitted. Search first, update existing entries as facts change, and include context and sources. Improve the working context as the team learns.${variant === "hosted" ? ` Read the full guide at ${guideUrl}.` : ""}`;
