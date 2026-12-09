@@ -111,7 +111,7 @@ try {
     method: "POST", headers: { Authorization: `Bearer ${githubToken}`, "Content-Type": "application/json" },
     body: JSON.stringify({ method, args }),
   });
-  const created = await api("room_create", { room: "directory-test", name: "Directory test", goal: "Private working goal" });
+  const created = await api("room_create", { room: "directory-test", name: "Directory test", goal: "Private working goal", "product-requirement": "Build the change together in one room", "expected-output": "A reviewed pull request merged to main", background: "The team needs one shared place", "out-of-scope": "none", "done-looks-like": "The change is merged and the room agrees" });
   if (!created.ok) throw new Error("Could not create a private D1 room");
   const owned = await (await api("room_list", {})).json();
   if (!owned.result.some(room => room.id === "directory-test" && room.access === "owner")) {
@@ -140,16 +140,15 @@ try {
       ('web-closed','501','owner',NULL,0), ('web-invited','501','invited',NULL,NULL);
     INSERT INTO tasks (id, room, title, description, status)
       VALUES ('web-task', 'web-owned', 'Confirm <release>', 'Verify the release build', 'in_progress'),
-      ('web-open-task', 'web-invited', 'Pick a first task', 'A first task to claim', 'open');
+        ('web-complete', 'web-owned', 'Release the pilot', 'Ship the pilot to production', 'complete');
     INSERT INTO room_projects (id, room, name, status) VALUES
       ('web-archived-project', 'web-owned', 'Archived work', 'archived');
     INSERT INTO web_sessions (token_hash, github_id, github_login, expires_at) VALUES
       ('${new Bun.CryptoHasher("sha256").update("b".repeat(64)).digest("hex")}', '504', 'web-visitor', unixepoch() + 3600),
-      ('${new Bun.CryptoHasher("sha256").update("c".repeat(64)).digest("hex")}', '503', 'pending-invitee', unixepoch() + 3600),
-      ('${new Bun.CryptoHasher("sha256").update("d".repeat(64)).digest("hex")}', '506', 'second-invitee', unixepoch() + 3600);
+      ('${new Bun.CryptoHasher("sha256").update("c".repeat(64)).digest("hex")}', '503', 'pending-invitee', unixepoch() + 3600);
     INSERT INTO room_access (room, github_id, github_login, role) VALUES
       ('web-owned','502','teammate','member'), ('web-owned','503','pending-invitee','invited'),
-      ('web-owned','506','second-invitee','invited'), ('web-member','505','joined-room-invitee','invited');
+      ('web-member','505','joined-room-invitee','invited');
     WITH RECURSIVE old_events(n) AS (VALUES (1) UNION ALL SELECT n + 1 FROM old_events WHERE n < 31)
     INSERT INTO activity (room, actor, kind, message)
       SELECT 'web-closed', 'legacy-agent', 'room_note', 'Archived entry ' || n FROM old_events;
@@ -163,7 +162,7 @@ try {
 
   await stop(worker);
   const roleToken = () => "lounge_" + crypto.randomUUID().replaceAll("-", "") + crypto.randomUUID().replaceAll("-", "");
-  const rolesTokens = { owner: roleToken(), full: roleToken(), content: roleToken(), settings: roleToken(), members: roleToken(), member: roleToken(), joiner: roleToken() };
+  const rolesTokens = { owner: roleToken(), full: roleToken(), content: roleToken(), member: roleToken(), joiner: roleToken() };
   const tokenDigest = (token: string) => new Bun.CryptoHasher("sha256").update(token).digest("hex");
   const rolesExpiry = Math.floor(Date.now() / 1000) + 600;
   await checked([...wrangler, "d1", "execute", "lounge-prototype", "--local", "--persist-to", dir, "--command", `
@@ -173,16 +172,12 @@ try {
       ('roles-test','101','owner',NULL,0,'room-owner'),
       ('roles-test','601','member','content,members,settings',1,'mod-full'),
       ('roles-test','602','member','content',2,'mod-content'),
-      ('roles-test','606','member','settings',3,'mod-settings'),
-      ('roles-test','607','member','members',4,'mod-members'),
       ('roles-test','603','member',NULL,NULL,'plain-member'),
       ('roles-test','604','banned',NULL,NULL,'banned-user');
     INSERT INTO lounge_tokens (token_hash, github_id, github_login, actor, expires_at) VALUES
       ('${tokenDigest(rolesTokens.owner)}','101','room-owner','github:101:api',${rolesExpiry}),
       ('${tokenDigest(rolesTokens.full)}','601','mod-full','github:601:api',${rolesExpiry}),
       ('${tokenDigest(rolesTokens.content)}','602','mod-content','github:602:api',${rolesExpiry}),
-      ('${tokenDigest(rolesTokens.settings)}','606','mod-settings','github:606:api',${rolesExpiry}),
-      ('${tokenDigest(rolesTokens.members)}','607','mod-members','github:607:api',${rolesExpiry}),
       ('${tokenDigest(rolesTokens.member)}','603','plain-member','github:603:api',${rolesExpiry}),
       ('${tokenDigest(rolesTokens.joiner)}','605','self-joiner','github:605:api',${rolesExpiry});
   `], { cwd, env: localEnv });
