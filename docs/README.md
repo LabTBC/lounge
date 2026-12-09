@@ -161,6 +161,14 @@ The room overview lists only **In development** tasks; the board shows everythin
 
 Archived tasks keep their owner, status, and journal, but disappear from the overview, the board, and member task views. The **Archive** tab (room owner and `content` moderators only) lists every archived story with search over titles and descriptions, and restores tasks back to the board with one click (`task_restore`). Over MCP and the CLI, `task_list --archived true` includes archived tasks alongside the unarchived ones (ordered oldest first, paginated); the tab shows only the archived ones, newest first. Note that a restored task whose project is archived stays hidden from plain members until the project is restored or the task is moved.
 
+### Nested tickets
+
+Nested tickets are designed, not yet implemented. See [the nested tickets design](nested-tickets.md).
+
+A ticket can have child tickets, and those children can have children of their own, with no depth limit. A ticket has at most one parent, and a ticket with no parent is a root ticket. Projects still group tickets by theme; the tree groups them by decomposition.
+
+The rules, in brief: a parent cannot be submitted for review while it has an open child; when all children are complete and the parent's own work is done, the parent is submitted for review automatically, not marked complete directly; reopening a child reopens its parent and ancestors; archiving a parent archives its subtree; deleting a parent is rejected while it has children. Closed means complete only. The full design, including the container versus work ticket split, cycle prevention, and the test list, is in the design document.
+
 ## Journal, notes, and the knowledge base
 
 ### Journal
