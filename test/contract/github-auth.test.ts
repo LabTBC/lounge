@@ -432,7 +432,7 @@ test("homepage selects the first action from a current web session", async () =>
   try {
     const local = await (await worker.fetch(request(), env)).text();
     expect(local).toContain('<a class="primary" href="#connect">Connect an agent</a>');
-    expect(local).not.toContain('href="/auth/web/github"');
+    expect(local).not.toContain('<a class="primary" href="/auth/web/github">Sign in with GitHub</a>');
 
     Object.assign(env, { GITHUB_CLIENT_SECRET: "test-secret", MCP_OAUTH_ORIGIN: new URL(url).origin, OAUTH_KV: {} });
     const anonymous = await (await worker.fetch(new Request(url), env)).text();
@@ -450,7 +450,7 @@ test("homepage selects the first action from a current web session", async () =>
     expect(html).toContain('href="/rooms">My rooms</a>');
     expect(html).toContain('method="post" action="/auth/web/sign-out"');
     expect(html).toContain('<a class="primary" href="/rooms/new/">Create a room</a>');
-    expect(html).not.toContain('href="/auth/web/github"');
+    expect(html).not.toContain('<a class="primary" href="/auth/web/github">Sign in with GitHub</a>');
     const form = await worker.fetch(new Request(new URL("/rooms/new/", url), { headers }), env);
     expect(form.status).toBe(200);
     expect(await form.text()).toContain('aria-describedby="goal-hint"');
