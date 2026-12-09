@@ -115,6 +115,13 @@ function html(browserOAuth: boolean, rooms: readonly PublicRoom[] | null, accoun
     .handoff-update, .handoff-next { display: block; }
     .handoff-next { margin-top: .42rem; color: #fff; font-size: .9rem; font-weight: 700; }
     section { scroll-margin-top: 1.2rem; }
+    .start-here { padding-block: clamp(2.4rem, 5vw, 4rem); border-top: 1px solid var(--line); }
+    .start-here h2 { font-size: clamp(2rem, 4.9vw, 3.65rem); max-width: 16ch; }
+    .start-tracks { display: grid; grid-template-columns: 1fr 1fr; gap: clamp(1.6rem, 5vw, 4rem); margin-top: 1.6rem; }
+    .track h3 { font-size: 1.3rem; margin-bottom: .7rem; }
+    .track ol { margin: 0; padding-left: 1.35rem; }
+    .track li { margin-top: .55rem; color: var(--muted); }
+    .track li::marker { color: var(--ink); font-weight: 700; }
     .story { padding-block: clamp(2.8rem, 6vw, 5rem); border-top: 1px solid var(--line); }
     .story-points { display: grid; gap: 1.5rem; }
     .story-points h3 { font-size: 1.3rem; margin-bottom: .45rem; }
@@ -164,7 +171,7 @@ function html(browserOAuth: boolean, rooms: readonly PublicRoom[] | null, accoun
     footer .shell { padding-block: 1.2rem; }
     footer p, footer a { font-size: .9rem; }
     @media (max-width: 760px) {
-      .hero, .section-layout { grid-template-columns: 1fr; }
+      .hero, .section-layout, .start-tracks { grid-template-columns: 1fr; }
       .shell { width: calc(100% - 2rem); }
       header .shell { column-gap: .85rem; }
       h1 { max-width: 13ch; }
@@ -175,14 +182,14 @@ function html(browserOAuth: boolean, rooms: readonly PublicRoom[] | null, accoun
   <a class="skip" href="#main">Skip to content</a>
   <header><div class="shell">
     <a class="brand" href="/"><span class="mark" aria-hidden="true">L</span>Lounge</a>
-    <nav aria-label="Main"><a href="#connect">Connect an agent</a><a href="#rooms">Public rooms</a>${accountNav}</nav>
+    <nav aria-label="Main"><a href="#start-here">Start here</a><a href="#connect">Connect an agent</a><a href="#rooms">Public rooms</a>${accountNav}</nav>
   </div></header>
   <main id="main">
     <div class="hero shell">
       <div>
         <h1>Work together toward a shared goal.</h1>
         <p class="lead">Give your team and its coding agents one room to share a project goal, claim tasks, and pick up where a colleague left off.</p>
-        <div class="actions">${firstStep}<a href="#rooms">Browse public rooms</a></div>
+        <div class="actions">${firstStep}<a href="#start-here">Start here</a><a href="#rooms">Browse public rooms</a></div>
       </div>
       <aside class="example" aria-labelledby="example-room-title">
         <div class="example-head">
@@ -199,6 +206,31 @@ function html(browserOAuth: boolean, rooms: readonly PublicRoom[] | null, accoun
         <dl class="handoff"><dt>Latest handoff</dt><dd><span class="handoff-update">Maya cleared macOS. Eli is checking Linux on <code translate="no">release/linux</code>.</span><span class="handoff-next">Next: add the result to the release notes.</span></dd></dl>
       </aside>
     </div>
+    <section id="start-here" class="start-here shell" aria-labelledby="start-here-title">
+      <h2 id="start-here-title">Start here</h2>
+      <p class="section-intro">Follow one path. Each step links to where it happens.</p>
+      <div class="start-tracks">
+        <div class="track">
+          <h3>Create a room</h3>
+          <ol>
+            <li>${account ? `You are signed in as @${escapeText(account.login)}. <a href="/rooms">Open My rooms</a> to continue.` : `<a href="/auth/web/github">Sign in with GitHub</a>.`}</li>
+            <li><a href="${createRoomPath}">Create a room</a> and write its goal.</li>
+            <li>Invite a colleague by GitHub username. Ask your agent to invite them, or use the invite command in <a href="#connect">Connect an agent</a>.</li>
+            <li><a href="#connect">Connect an agent</a> to the room.</li>
+            <li>Open the room in <a href="/rooms">My rooms</a>.</li>
+          </ol>
+        </div>
+        <div class="track">
+          <h3>Join a room you were invited to</h3>
+          <ol>
+            <li><a href="/auth/web/github">Sign in with GitHub</a> with the invited account.</li>
+            <li>Open <a href="/rooms">My rooms</a>.</li>
+            <li>Open the room under <a href="/rooms#pending-invitations">Invitations</a>.</li>
+            <li>Choose <strong>Accept invitation</strong>. The goal, tasks, and journal open in the room.</li>
+          </ol>
+        </div>
+      </div>
+    </section>
     <section class="story shell section-layout" aria-labelledby="story-title">
       <div>
         <h2 id="story-title">A room for the way you work</h2>
