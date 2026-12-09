@@ -19,8 +19,6 @@ export async function verifyWebRooms(origin: string) {
   assert.match(docsHtml, /<h1>Lounge guide<\/h1>/);
   assert.match(docsHtml, /How everything relates/);
   assert.match(docsHtml, /<table>/);
-  assert.match(docsHtml, /Contributor/);
-  assert.match(docsHtml, /a contributor does the work in the room/);
   assert.match(docsHtml, /<pre><code>/);
   assert.match(docsHtml, /href="\/docs">Docs<\/a>/);
   assert.match(docsHtml, /href="\/#rooms">Public rooms<\/a>/);
@@ -69,8 +67,6 @@ export async function verifyWebRooms(origin: string) {
   assert.doesNotMatch(groups.map(group => group[2]).join(""), /Invited room/);
   assert.doesNotMatch(rooms, /Private goal|Unrelated room|Lounge demo/);
   assert.match(rooms, /href="\/rooms\/new\/">Create room/);
-  assert.match(rooms, /Owned room[\s\S]*Owner/);
-  assert.match(rooms, /Joined room[\s\S]*Moderator/);
 
   const createRoom = await (await callWith("/rooms/new/", cookie)).text();
   assert.match(createRoom, /aria-describedby="goal-hint"/);
@@ -82,12 +78,15 @@ export async function verifyWebRooms(origin: string) {
   assert.doesNotMatch(roomHtml, /<h2 id="projects">/);
   const taskSection = /<section class="task-section"[^>]*>([\s\S]*?)<\/section>/.exec(roomHtml)?.[1];
   assert.ok(taskSection);
-  assert.match(taskSection, /<h2 id="tasks">In development<\/h2>/);
-  assert.ok(taskSection.includes('href="/rooms/web-owned/tasks/web-task" title="Confirm &#60;release&#62;">Confirm &#60;release&#62;</a>'));
-  assert.doesNotMatch(taskSection, /Verify the release build|In progress|Assigned to|class="tag"/);
+  assert.match(taskSection, /<h2 id="tasks">Tasks<\/h2>/);
+  assert.match(taskSection, /<span class="group-count">2<\/span>/);
+  assert.match(taskSection, /<a class="overview-card-title" href="\/rooms\/web-owned\/board">Unassigned<span class="group-count">2<\/span><\/a>/);
+  assert.match(taskSection, /<span class="lane-stat open zero" role="listitem"><span class="lane-count">0<\/span>Open<\/span>/);
+  assert.match(taskSection, /<span class="lane-stat in_progress" role="listitem"><span class="lane-count">1<\/span>In progress<\/span>/);
+  assert.match(taskSection, /<span class="lane-stat complete" role="listitem"><span class="lane-count">1<\/span>Complete<\/span>/);
+  assert.doesNotMatch(taskSection, /Confirm &#60;release&#62;|Release the pilot|Verify the release build|Assigned to|task-link|<span class="tag/);
   assert.match(roomHtml, /Open, review, blocked, and completed tasks are on the <a href="\/rooms\/web-owned\/board">board<\/a>/);
   assert.match(roomHtml, /href="\/rooms\/web-owned\/board">Board/);
-  assert.match(roomHtml, /Your role in this room[\s\S]*Owner[\s\S]*You own this room/);
   assert.match(await (await call("/rooms/web-owned/tasks/web-task")).text(), /Sign in with GitHub/);
   const taskResponse = await callWith("/rooms/web-owned/tasks/web-task", cookie);
   assert.equal(taskResponse.status, 200);
@@ -112,14 +111,10 @@ export async function verifyWebRooms(origin: string) {
   assert.ok(roomActivity);
   assert.doesNotMatch(roomActivity, /<details class="activity-more">/);
   assert.equal([...roomActivity.matchAll(/<li>/g)].length, 4);
-  assert.match(roomActivity, /<details class="note-card"><summary><span class="event-note note-preview">Pilot rollout decision/);
-  assert.match(roomActivity, /<span class="note-toggle"><\/span><\/summary>\s*<p class="event-note">Pilot rollout decision/);
+  assert.match(roomActivity, /<details class="note-card"><summary><span class="note-toggle">Read full note<\/span><\/summary><div class="markdown-body event-note"><p>Pilot rollout decision/);
   assert.match(roomActivity, /Expand a card to read the full note exactly as it was posted[\s\S]*?<\/details>/);
   assert.equal([...roomActivity.matchAll(/<details class="note-card">/g)].length, 1);
-  const memberRoom = await (await callWith("/rooms/web-member", cookie)).text();
-  assert.match(memberRoom, /No tasks in development right now/);
-  assert.match(memberRoom, /Your role in this room[\s\S]*Moderator[\s\S]*manage tasks and projects/);
-  assert.doesNotMatch(memberRoom, /Your role in this room[\s\S]*You can read the room, create tasks, claim tasks, and add notes\. You cannot change/);
+  assert.match(await (await callWith("/rooms/web-member", cookie)).text(), /No active tasks right now/);
   const rosterPath = "/rooms/web-owned/members";
   assert.match(await (await call(rosterPath)).text(), /next=%2Frooms%2Fweb-owned%2Fmembers/);
   assert.match(roomHtml, /href="\/rooms\/web-owned\/members">Members/);
@@ -127,12 +122,9 @@ export async function verifyWebRooms(origin: string) {
   assert.equal(roster.status, 200);
   const rosterHtml = await roster.text();
   assert.match(rosterHtml, /Joined members[\s\S]*2 joined[\s\S]*@oauth-test[\s\S]*Owner[\s\S]*@teammate[\s\S]*Join date unavailable/);
-  assert.match(rosterHtml, /Roles and permissions[\s\S]*Change the room handle[\s\S]*Invite a member, remove or ban a member[\s\S]*Grant or revoke moderator grants/);
   assert.match(rosterHtml, /Open invitations[\s\S]*2 pending[\s\S]*@pending-invitee[\s\S]*>Pending[\s\S]*@second-invitee[\s\S]*>Pending/);
   assert.match(rosterHtml, /GitHub username[\s\S]*Invite/);
   assert.match(rosterHtml, /Resend[\s\S]*Revoke/);
-  assert.match(rosterHtml, /@teammate[\s\S]*Contributor/);
-  assert.doesNotMatch(rosterHtml, /@teammate[\s\S]*>Member</);
   assert.doesNotMatch(rosterHtml, /Verification agent|joined-room-invitee/);
   const modRoster = await callWith("/rooms/web-member/members", cookie);
   assert.equal(modRoster.status, 200);
@@ -206,7 +198,7 @@ export async function verifyWebRooms(origin: string) {
     method: "POST", headers: { Origin: source, ...(credential ? { Cookie: credential } : {}) },
     body: new URLSearchParams(details),
   });
-  const draft = { room: "web-created-private", name: "Web-created private room", goal: "Plan the release", context: "Member-only instructions" };
+  const draft = { room: "web-created-private", name: "Web-created private room", goal: "Plan the release together", "product-requirement": "Build the release together in one room", "expected-output": "A reviewed release shipped to production", background: "The team needs one shared place", "out-of-scope": "none", "done-looks-like": "The release is shipped and the room agrees", context: "Member-only instructions" };
   assert.equal((await post(draft)).status, 401);
   assert.equal((await post(draft, cookie, "https://example.com")).status, 403);
   const invalid = await post({ ...draft, room: "bad slug", name: "<Draft>" }, cookie);
@@ -220,19 +212,23 @@ export async function verifyWebRooms(origin: string) {
   const createdHtml = await createdRoom.text();
   assert.match(await (await callWith("/rooms/web-created-private/members", cookie)).text(),
     /@oauth-test[\s\S]*Joined <time datetime="\d{4}-\d{2}-\d{2}T[\s\S]*Owner/);
-  assert.match(createdHtml, /Web-created private room[\s\S]*Owner[\s\S]*Private[\s\S]*No tasks/);
+  assert.match(createdHtml, /Web-created private room[\s\S]*Owner[\s\S]*Private[\s\S]*No active tasks right now/);
   assert.match(createdHtml, /Room created[\s\S]*@oauth-test[\s\S]*source-web/);
   assert.equal((await post(draft, cookie)).status, 409);
-  const publicRoom = await post({ ...draft, room: "web-created-public", name: "Web-created public room", visibility: "public", "public-description": "Public summary", "self-join": "on" }, cookie);
+  const publicDescription = "## Public summary\n[Read the guide](https://example.com/public-guide)\n\n![Public diagram](https://images.example.com/public.png)";
+  const publicRoom = await post({ ...draft, room: "web-created-public", name: "Web-created public room", visibility: "public", "public-description": publicDescription, "self-join": "on" }, cookie);
   assert.equal(publicRoom.status, 303);
   assert.equal(publicRoom.headers.get("Location"), "/rooms/web-created-public");
   const visitor = "__Host-lounge-session=" + "b".repeat(64);
-  assert.match(await (await callWith("/rooms/web-created-public", visitor)).text(), /Join Web-created public room/);
+  const publicJoinPage = await (await callWith("/rooms/web-created-public", visitor)).text();
+  assert.match(publicJoinPage, /Join Web-created public room/);
+  assert.match(publicJoinPage, /<h3>Public summary<\/h3><p><a href="https:\/\/example.com\/public-guide" target="_blank" rel="noopener noreferrer">Read the guide<\/a><\/p>/);
+  assert.match(publicJoinPage, /href="https:\/\/images.example.com\/public.png"[^>]*><img class="markdown-image" src="https:\/\/images.example.com\/public.png"/);
   const kbPath = "/rooms/web-created-public/knowledge";
   const knowledgePost = (details: Record<string, string>, credential = cookie) => call(kbPath, {
     method: "POST", headers: { Origin: origin, Cookie: credential }, body: new URLSearchParams(details),
   });
-  const entry = { title: "Release checklist", keywords: "architecture, rollback", body: "A private checklist <script>alert(1)</script>" };
+  const entry = { title: "Release checklist", keywords: "architecture, rollback", body: "## Checklist\n[Open runbook](https://example.com/runbook)\n\n![Checklist](https://images.example.com/checklist.png)\n\n<script>alert(1)</script>" };
   assert.equal((await callWith(kbPath, visitor)).status, 404);
   const createdEntry = await knowledgePost(entry);
   assert.equal(createdEntry.status, 303);
@@ -243,7 +239,7 @@ export async function verifyWebRooms(origin: string) {
     method: "POST", headers: { Origin: origin, Cookie: visitor }, body: new URLSearchParams({ action: "join" }),
   });
   assert.equal(joinedOnWeb.status, 303);
-  assert.match(await (await callWith("/rooms/web-created-public", visitor)).text(), /@web-visitor[\s\S]*No tasks/);
+  assert.match(await (await callWith("/rooms/web-created-public", visitor)).text(), /@web-visitor[\s\S]*No active tasks right now/);
   assert.match(await (await callWith("/rooms/web-created-public/members", cookie)).text(),
     /@web-visitor[\s\S]*Joined <time datetime="\d{4}-\d{2}-\d{2}T/);
   assert.equal((await callWith("/rooms/web-created-public/members", visitor)).status, 404);
@@ -253,7 +249,9 @@ export async function verifyWebRooms(origin: string) {
   assert.match(results, /Search results[\s\S]*Release checklist/);
   assert.match(await (await callWith(kbPath + "?q=unrelated", visitor)).text(), /No entries match/);
   const document = await (await callWith(entryPath, visitor)).text();
-  assert.match(document, /A private checklist &#60;script&#62;/);
+  assert.match(document, /<h3>Checklist<\/h3><p><a href="https:\/\/example.com\/runbook" target="_blank" rel="noopener noreferrer">Open runbook<\/a><\/p>/);
+  assert.match(document, /href="https:\/\/images.example.com\/checklist.png"[^>]*><img class="markdown-image" src="https:\/\/images.example.com\/checklist.png"/);
+  assert.match(document, /&#60;script&#62;alert\(1\)&#60;\/script&#62;/);
   assert.doesNotMatch(document, /Edit entry|<script>alert/);
   assert.equal((await knowledgePost(entry, visitor)).status, 403);
   const id = new URL(entryPath, origin).searchParams.get("entry")!;
@@ -266,7 +264,10 @@ export async function verifyWebRooms(origin: string) {
   assert.equal(inviteOnly.status, 303);
   assert.equal((await callWith("/rooms/web-invite-only", visitor)).status, 404);
   const directory = (await (await call("/v1/public/rooms")).json()).rooms;
-  assert.ok(directory.some((room: { id: string; description: string }) => room.id === "web-created-public" && room.description === "Public summary"));
+  assert.ok(directory.some((room: { id: string; description: string }) => room.id === "web-created-public" && room.description === publicDescription));
+  const publicHomepage = await (await call("/")).text();
+  assert.match(publicHomepage, /<h3>Public summary<\/h3><p><a href="https:\/\/example.com\/public-guide" target="_blank" rel="noopener noreferrer">Read the guide<\/a><\/p>/);
+  assert.match(publicHomepage, /href="https:\/\/images.example.com\/public.png"[^>]*><img class="markdown-image" src="https:\/\/images.example.com\/public.png"/);
   assert.doesNotMatch(JSON.stringify(directory), /web-created-private|Member-only instructions|Plan the release/);
 
   const boardPost = (details: Record<string, string>, path = boardPath, source = origin) => call(path, {
@@ -297,19 +298,14 @@ export async function verifyWebRooms(origin: string) {
   assert.equal((await accept(visitor)).status, 404);
   const invitationHtml = await (await callWith(invitation, cookie)).text();
   assert.match(invitationHtml, /Accept invitation/);
-  assert.match(invitationHtml, /After you join, you will see the room brief, your role, and tasks you can claim/);
   assert.doesNotMatch(invitationHtml, /Private goal/);
   assert.equal((await accept(cookie, "https://example.com")).status, 403);
   const accepted = await accept(cookie);
   assert.equal(accepted.status, 303);
-  assert.equal(accepted.headers.get("Location"), invitation + "?joined=1");
-  const joinedRoom = await (await callWith(invitation + "?joined=1", cookie)).text();
-  assert.match(joinedRoom, /Your brief for this room[\s\S]*Private goal[\s\S]*Product requirement[\s\S]*Draft the first version of the guide[\s\S]*Expected output[\s\S]*A draft guide, posted in the room journal[\s\S]*Background[\s\S]*Out of scope[\s\S]*Done looks like[\s\S]*Your role in this room[\s\S]*Contributor[\s\S]*Pick a first task/);
-  assert.match(joinedRoom, /href="\/rooms\/web-invited\/tasks\/web-open-task"/);
+  assert.equal(accepted.headers.get("Location"), invitation);
+  const joinedRoom = await (await callWith(invitation, cookie)).text();
   assert.match(joinedRoom, /Private goal/);
   assert.match(joinedRoom, /Joined the room[\s\S]*source-web/);
-  // Without the first-join flag the brief section is not shown again.
-  assert.doesNotMatch(await (await callWith(invitation, cookie)).text(), /Your brief for this room/);
   const updatedDashboard = await (await callWith("/rooms", cookie)).text();
   assert.match(updatedDashboard, /No pending invitations for this GitHub account/);
   assert.match(updatedDashboard, /Open private rooms[\s\S]*href="\/rooms\/web-invited"/);
@@ -342,6 +338,12 @@ export async function verifyWebRooms(origin: string) {
   assert.ok(openColumn.includes('href="/rooms/web-owned/tasks/'));
   assert.doesNotMatch(openColumn, /class="tag"|Assigned to/);
   assert.match(openColumn, /<button class="action" type="submit">Start task<\/button>/);
+  assert.match(allBoard, /<div class="board-columns">/);
+  assert.match(allBoard, /<section class="board-column open" data-lane="open"/);
+  assert.match(allBoard, /<li class="board-card" draggable="true" data-task="[^"]+" data-status="open" data-task-url="/);
+  assert.match(allBoard, /board\.addEventListener\("drop"/);
+  assert.match(allBoard, /board\.addEventListener\("dragenter"/);
+  assert.doesNotMatch(allBoard, /Change project|data-action="|Block…|Submit for review…|Unblock…/);
   const releaseBoard = await loadBoard(release.location);
   assert.match(releaseBoard, /Prepare release/);
   assert.doesNotMatch(releaseBoard, /Write docs|Confirm &\#60;release&\#62;/);
@@ -350,21 +352,28 @@ export async function verifyWebRooms(origin: string) {
   assert.match(movedBoard, /id="column-in_progress"[\s\S]*Confirm &\#60;release&\#62;/);
   assert.match(movedBoard, /href="\/rooms\/web-owned\/tasks\/web-task\?from=board&#38;project=/);
   const story = await boardPost({ action: "create_task", title: "Story with markdown", project: release.id,
-    description: "## Goal\n\n- Ship the **detail** view\n- See [the docs](https://example.com/guide) or `bun test`\n\n<script>alert(1)</script>" });
+    description: "## Goal\n\n- Ship the **detail** view\n- See [the docs](https://example.com/guide) or `bun test`\n\n![Release diagram](https://images.example.com/release-diagram.png)\n\n<script>alert(1)</script>" });
   assert.equal(story.status, 303);
   const storyBoard = await loadBoard(release.location);
   const storyHref = /href="(\/rooms\/web-owned\/tasks\/[^"?]+)\?from=board[^>]*>Story with markdown<\/a>/.exec(storyBoard)?.[1];
   assert.ok(storyHref);
-  const storyHtml = await (await callWith(storyHref + "?from=board", cookie)).text();
+  const storyResponse = await callWith(storyHref + "?from=board", cookie);
+  assert.match(storyResponse.headers.get("Content-Security-Policy") ?? "", /img-src 'self' https: http:/);
+  const storyHtml = await storyResponse.text();
   assert.match(storyHtml, /<h1 id="task-title">Story with markdown<\/h1>/);
-  assert.match(storyHtml, /<div class="task-md"><h3>Goal<\/h3><ul><li>Ship the <strong>detail<\/strong> view<\/li>/);
+  assert.match(storyHtml, /<div class="markdown-body task-md"><h3>Goal<\/h3><ul><li>Ship the <strong>detail<\/strong> view<\/li>/);
   assert.match(storyHtml, /<a href="https:\/\/example.com\/guide" target="_blank" rel="noopener noreferrer">the docs<\/a> or <code>bun test<\/code><\/li><\/ul>/);
+  assert.match(storyHtml, /<a class="markdown-image-link" href="https:\/\/images.example.com\/release-diagram.png" target="_blank" rel="noopener noreferrer" aria-label="Open image: Release diagram"><img class="markdown-image" src="https:\/\/images.example.com\/release-diagram.png" alt="Release diagram" loading="lazy" decoding="async"><\/a>/);
   assert.match(storyHtml, /&#60;script&#62;alert\(1\)&#60;\/script&#62;/);
   assert.doesNotMatch(storyHtml, /<script>/);
-  const note = await call(storyHref, { method: "POST", headers: { Origin: origin, Cookie: cookie }, body: new URLSearchParams({ action: "note", message: "Browser handoff note" }) });
+  const note = await call(storyHref, { method: "POST", headers: { Origin: origin, Cookie: cookie }, body: new URLSearchParams({
+    action: "note", message: "## Browser handoff\n[Open handoff](https://example.com/handoff)\n\n![Handoff diagram](https://images.example.com/handoff.png)",
+  }) });
   assert.equal(note.status, 303);
-  assert.match(await (await callWith(storyHref, cookie)).text(), /Browser handoff note/);
-  assert.match(await (await callWith("/rooms/web-owned", cookie)).text(), /Browser handoff note/);
+  const notedStory = await (await callWith(storyHref, cookie)).text();
+  assert.match(notedStory, /<h3>Browser handoff<\/h3><p><a href="https:\/\/example.com\/handoff" target="_blank" rel="noopener noreferrer">Open handoff<\/a><\/p>/);
+  assert.match(notedStory, /href="https:\/\/images.example.com\/handoff.png"[^>]*><img class="markdown-image" src="https:\/\/images.example.com\/handoff.png"/);
+  assert.match(await (await callWith("/rooms/web-owned", cookie)).text(), /Browser handoff/);
 
   const prepareId = /Prepare release<\/a>[\s\S]*?name="task" value="([^"]+)"/.exec(allBoard)?.[1];
   assert.ok(prepareId);
@@ -372,14 +381,21 @@ export async function verifyWebRooms(origin: string) {
   const claimedBoard = await loadBoard(release.location);
   assert.match(claimedBoard, /id="column-in_progress"[\s\S]*Prepare release/);
   assert.match(claimedBoard, /chip owner/);
-  assert.match(claimedBoard, /Block…[\s\S]*Submit for review…/);
+  assert.doesNotMatch(claimedBoard, /Block…|Submit for review…/);
+  const claimedTaskPage = await (await callWith(`/rooms/web-owned/tasks/${prepareId}`, cookie)).text();
+  assert.match(claimedTaskPage, /name="action" value="task_submit"/);
+  assert.match(claimedTaskPage, /name="action" value="task_block"/);
+  assert.match(claimedTaskPage, /name="action" value="move_task"/);
+  assert.match(claimedTaskPage, /Change project/);
   const blockedAttempt = await boardPost({ action: "task_block", task: prepareId });
   assert.equal(blockedAttempt.status, 400);
   assert.match(await blockedAttempt.text(), /Describe what is blocking/);
   assert.equal((await boardPost({ action: "task_block", task: prepareId, description: "Waiting on credentials" })).status, 303);
+  const blockedTaskPage = await (await callWith(`/rooms/web-owned/tasks/${prepareId}`, cookie)).text();
+  assert.match(blockedTaskPage, /name="action" value="task_unblock"/);
   const blockedBoard = await loadBoard(release.location);
   assert.match(blockedBoard, /id="column-blocked"[\s\S]*Prepare release/);
-  assert.match(blockedBoard, /Unblock/);
+  assert.doesNotMatch(blockedBoard, /Unblock/);
   assert.equal((await boardPost({ action: "task_unblock", task: prepareId })).status, 400);
   assert.equal((await boardPost({ action: "task_unblock", task: prepareId, description: "Credentials received" })).status, 303);
   assert.match(await loadBoard(release.location), /id="column-open"[\s\S]*Prepare release/);
@@ -393,15 +409,61 @@ export async function verifyWebRooms(origin: string) {
   assert.match(updatedOverview, /Project created[\s\S]*source-web/);
   assert.match(updatedOverview, /Task project changed[\s\S]*Moved to Release planning/);
 
+  // Archive flow: archived tasks leave the board and stay searchable in the archive view.
+  assert.equal((await callWith("/rooms/web-created-public/archive", visitor)).status, 404);
+  assert.doesNotMatch(await (await callWith("/rooms/web-created-public", visitor)).text(), /archive">Archive</);
+  assert.equal((await call("/rooms/web-created-public/board", {
+    method: "POST", headers: { Origin: origin, Cookie: visitor },
+    body: new URLSearchParams({ action: "archive_task", task: "web-complete" }),
+  })).status, 409);
+  assert.equal((await call("/rooms/web-created-public/archive", {
+    method: "POST", headers: { Origin: origin, Cookie: visitor },
+    body: new URLSearchParams({ action: "restore_task", task: "web-complete" }),
+  })).status, 404);
+  assert.match(await (await callWith("/rooms/web-member", cookie)).text(), /archive">Archive</);
+  assert.equal((await callWith("/rooms/web-member/archive", cookie)).status, 200);
+  const archivePath = "/rooms/web-owned/archive";
+  const emptyArchive = await (await callWith(archivePath, cookie)).text();
+  assert.match(emptyArchive, /\/archive" aria-current="page">Archive</);
+  assert.match(emptyArchive, /No archived stories yet/);
+  assert.equal((await boardPost({ action: "archive_task", task: "web-complete" })).status, 303);
+  const emptiedBoard = await loadBoard(boardPath);
+  assert.doesNotMatch(emptiedBoard, /Release the pilot/);
+  const archiveHtml = await (await callWith(archivePath, cookie)).text();
+  assert.match(archiveHtml, /Release the pilot/);
+  assert.match(archiveHtml, /class="tag complete">Complete</);
+  assert.match(archiveHtml, /name="action" value="restore_task"/);
+  assert.match(await (await callWith(archivePath + "?q=pilot", cookie)).text(), /Release the pilot/);
+  assert.match(await (await callWith(archivePath + "?q=nowhere", cookie)).text(), /No archived stories match/);
+  assert.equal((await callWith(archivePath + "?q=" + "x".repeat(201), cookie)).status, 400);
+  const archivedTask = await (await callWith("/rooms/web-owned/tasks/web-complete", cookie)).text();
+  assert.match(archivedTask, /<span class="tag">Archived<\/span>/);
+  assert.doesNotMatch(archivedTask, /name="action" value="note"/);
+  const restored = await call(archivePath, {
+    method: "POST", headers: { Origin: origin, Cookie: cookie },
+    body: new URLSearchParams({ action: "restore_task", task: "web-complete" }),
+  });
+  assert.equal(restored.status, 303);
+  assert.match(await loadBoard(boardPath), /Release the pilot/);
+  assert.doesNotMatch(await (await callWith(archivePath, cookie)).text(), /Release the pilot/);
+  const secondArchive = await boardPost({ action: "archive_task", task: "web-complete" });
+  assert.equal(secondArchive.status, 303);
+  assert.match(await (await callWith(archivePath, cookie)).text(), /Release the pilot/);
+  assert.equal((await call(archivePath, {
+    method: "POST", headers: { Origin: origin, Cookie: cookie },
+    body: new URLSearchParams({ action: "restore_task", task: "missing-task" }),
+  })).status, 409);
+
   const settings = "/rooms/web-created-public/settings";
   const contextUpdate = await call(settings, {
     method: "POST", headers: { Origin: origin, Cookie: cookie },
     body: new URLSearchParams({ name: "Web-created public room", handle: "web-created-public",
-      goal: "Deliver the release safely", context: "Verify in staging first" }),
+      goal: "## Deliver the release safely\n[Release plan](https://example.com/release-plan)",
+      context: "### Verify in staging first\n![Staging diagram](https://images.example.com/staging.png)" }),
   });
   assert.equal(contextUpdate.status, 303);
   const knowledgeContext = await (await callWith(kbPath, visitor)).text();
-  assert.match(knowledgeContext, /Deliver the release safely[\s\S]*Shared room context[\s\S]*Verify in staging first/);
+  assert.match(knowledgeContext, /<h3>Deliver the release safely<\/h3><p><a href="https:\/\/example.com\/release-plan" target="_blank" rel="noopener noreferrer">Release plan<\/a><\/p>[\s\S]*Shared room context[\s\S]*<h4>Verify in staging first<\/h4><p><a class="markdown-image-link" href="https:\/\/images.example.com\/staging.png"/);
   const update = (path: string, name: string, handle: string, credential = cookie) => call(path, {
     method: "POST", headers: { Origin: origin, Cookie: credential }, body: new URLSearchParams({ name, handle }),
   });
