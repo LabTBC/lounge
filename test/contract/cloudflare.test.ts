@@ -67,7 +67,7 @@ test.skipIf(!url || !token)("Cloudflare CLI and MCP share one D1 task claim and 
     expect((await rpc("tools/list", {}, 2)).tools.map(x => x.name)).toContain("task_claim");
 
     const room = `smoke-${crypto.randomUUID().slice(0, 8)}`;
-    await ok("room", "create", "--room", room, "--name", "Integration smoke test", "--goal", "Validate CLI and MCP");
+    await ok("room", "create", "--room", room, "--name", "Integration smoke test", "--goal", "Validate CLI and MCP together", "--product-requirement", "Build the change together in one room", "--expected-output", "A reviewed pull request merged to main", "--background", "The team needs one shared place", "--out-of-scope", "none", "--done-looks-like", "The change is merged and the room agrees");
     const cliActor = "cli-test";
     const mcpActor = "mcp-test";
     await ok("room", "join", "--room", room, "--actor", cliActor);
