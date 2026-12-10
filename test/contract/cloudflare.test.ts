@@ -1,3 +1,4 @@
+import { verifyNestedTickets } from "./nested-tickets";
 import { verifyWorkflow } from "./workflow";
 import { mkdtempSync, rmSync } from "node:fs";
 import { expect, test } from "bun:test";
@@ -101,6 +102,7 @@ test.skipIf(!url || !token)("Cloudflare CLI and MCP share one D1 task claim and 
     await ok("task", "status", "--room", room, "--task", task, "--actor", owner, "--status", "review", "--message", "Summary: shared workflow verified; validation: contract run");
     await ok("room", "update", "--room", room, "--status", "closed");
     const { args } = await verifyWorkflow((...args) => cli("--profile", "test", ...args));
+    await verifyNestedTickets((...args) => cli("--profile", "test", ...args));
     await ok("room", "update", "--room", args[1], "--status", "closed");
     await ok("remote", "remove", "test");
     expect((await cli("--profile", "test", "status")).data.code).toBe("not_found");

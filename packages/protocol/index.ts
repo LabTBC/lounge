@@ -58,22 +58,22 @@ export const operations = {
   room_member_remove: operation("Remove a member from the room, optionally banning them",
     { room, github: text("GitHub username of the member"), ban: flag("Prevent rejoining until unbanned") }, ["ban"]),
   room_unban: operation("Allow a banned account to be invited again", { room, github: text("GitHub username of the banned account") }),
-  task_list: operation("List tasks; optional filters and bounded pagination use limit and offset", { room, query: text("Search title or description"), status: status(["open", "in_progress", "review", "blocked", "complete"]), project, owner: text("Participant ID"), archived: flag("Include archived tasks where permitted"), limit: text("Maximum results, 1–100"), offset: text("Number of results to skip, 0–10000") }, ["query", "status", "project", "owner", "archived", "limit", "offset"]),
-  task_update: operation("Edit an unarchived task's title or description without changing its state", { room, task, actor, title, description }, ["title", "description"]),
+  task_list: operation("List tasks; optional filters and bounded pagination use limit and offset", { room, query: text("Search title or description"), status: status(["open", "in_progress", "review", "blocked", "complete"]), project, owner: text("Participant ID"), archived: flag("Include archived tasks where permitted"), parent: text("Parent ticket ID, or root for root tickets only"), depth: text("Maximum depth below parent for a subtree, 0–100, default 3"), limit: text("Maximum results, 1–100"), offset: text("Number of results to skip, 0–10000") }, ["query", "status", "project", "owner", "archived", "parent", "depth", "limit", "offset"]),
+  task_update: operation("Edit an unarchived task's title or description without changing its state", { room, task, actor, title, description, "is-container": flag("Container ticket with no work of its own; only while open and unowned") }, ["title", "description", "is-container"]),
   task_show: operation("Read a task, its history, and the shared room goal and context", { room, task }),
-  task_create: operation("Create a task", { room, actor, title, description }, ["description"]),
+  task_create: operation("Create a task", { room, actor, title, description, parent: text("Parent ticket ID; omit for a root ticket"), "is-container": flag("Container ticket with no work of its own; its finish condition is all children complete") }, ["description", "parent", "is-container"]),
   task_claim: operation("Claim an available task and get the shared room goal and context", { room, task, actor }),
   task_takeover: operation("Take over a stale task claim with a required handoff note", { room, task, actor, message }),
   task_unblock: operation("Resolve a blocked task and return it to Open without claiming it", { room, task, actor, message }),
   task_release: operation("Release a task, optionally recording a handoff", { room, task, actor, message }, ["message"]),
-  task_status: operation("Change an owned task's state. Submit to Review with a summary and validation evidence.", { room, task, actor, status: status(["in_progress", "blocked", "review", "complete"]), message }, ["message"]),
+  task_status: operation("Change an owned task's state. Submit to Review with a summary and validation evidence.", { room, task, actor, status: status(["open", "in_progress", "blocked", "review", "complete"]), message }, ["message"]),
   task_review: operation("Review another participant's current submission. Supply the submission activity ID returned by task_show.", { room, task, actor, submission: text("Submission activity ID"), decision: status(["approve", "changes"]), message }),
   task_log: operation("Append a task update visible in the room journal", { room, task, actor, message }),
   task_archive: operation("Archive a task you own, or any task with the content permission", { room, task, actor }),
   task_restore: operation("Restore an archived task with the content permission", { room, task, actor }),
   task_delete: operation("Permanently remove a task with the content permission", { room, task, actor }),
-  task_move: operation("Move a task you own, or any task with the content permission, to a project",
-    { room, task, actor, project: text("Project ID or exact name, or omit to unassign") }, ["project"]),
+  task_move: operation("Move a task you own, or any task with the content permission, to a project or under a parent ticket",
+    { room, task, actor, project: text("Project ID or exact name, or omit to unassign"), parent: text("Parent ticket ID or title, or null for a root ticket; omit to leave the parent unchanged") }, ["project", "parent"]),
   project_create: operation("Create a project to group related tasks toward the room goal; requires content permission", { room, name }),
   project_archive: operation("Archive a project with the content permission", { room, project }),
   project_restore: operation("Restore an archived project with the content permission", { room, project }),
@@ -95,6 +95,8 @@ export function validate(method: string, input: unknown) {
     if (!Object.hasOwn(args, key)) throw new LoungeError("invalid_request", `Missing --${key}`);
   }
   for (const [key, value] of Object.entries(args)) {
+    // task_move parent=null explicitly moves a ticket to the root.
+    if (key === "parent" && value === null) continue;
     const prop = schema.properties[key] as { type: string; enum?: string[] };
     if (!Object.hasOwn(schema.properties, key) || typeof value !== prop.type ||
         (typeof value === "string" && !value.trim() && !["context", "description", "public-description", "query", "keywords"].includes(key)) ||
@@ -120,8 +122,8 @@ export function validate(method: string, input: unknown) {
   if (method === "knowledge_search" && ((args.query?.length ?? 0) > 200 || knowledgeTerms(args.query ?? "").length > 12)) {
     throw new LoungeError("invalid_request", "Use a query of at most 200 characters and 12 terms");
   }
-  if (method === "task_list" && ((args.query?.length ?? 0) > 200 || (args.limit !== undefined && (!/^\d+$/.test(args.limit) || Number(args.limit) < 1 || Number(args.limit) > 100)) || (args.offset !== undefined && (!/^\d+$/.test(args.offset) || Number(args.offset) > 10000)))) throw new LoungeError("invalid_request", "Use a query of at most 200 characters, limit 1–100, and offset 0–10000");
-  if (method === "task_update" && args.title === undefined && args.description === undefined) throw new LoungeError("invalid_request", "Supply a title or description");
+  if (method === "task_list" && ((args.query?.length ?? 0) > 200 || (args.limit !== undefined && (!/^\d+$/.test(args.limit) || Number(args.limit) < 1 || Number(args.limit) > 100)) || (args.offset !== undefined && (!/^\d+$/.test(args.offset) || Number(args.offset) > 10000)) || (args.depth !== undefined && (!/^\d+$/.test(args.depth) || Number(args.depth) > 100)))) throw new LoungeError("invalid_request", "Use a query of at most 200 characters, limit 1–100, offset 0–10000, and depth 0–100");
+  if (method === "task_update" && args.title === undefined && args.description === undefined && args["is-container"] === undefined) throw new LoungeError("invalid_request", "Supply a title, description, or is-container");
   if (method === "knowledge_save" && (args.title.length > 160 || (args.keywords?.length ?? 0) > 500 || args.body.length > 32000)) {
     throw new LoungeError("invalid_request", "Use at most 160 characters for the title, 500 for keywords, and 32,000 for content");
   }
@@ -186,6 +188,7 @@ export function serverInstructions(variant: "hosted" | "local") {
   return `Lounge coordinates work in rooms through a shared goal, working context, tasks, a journal, and a knowledge base. ${identity}
 When asked to set up a room, collect the goal, product requirement, and expected output, plus background, out of scope, and what done looks like. Background, out of scope, and done looks like may be answered none, but none of the six may be left blank. Do not create the room until all six are answered, and do not invite colleagues until the brief is complete. Record useful references, constraints, and ways of working in its context. Choose visibility and access with the user. Group related tasks into projects when useful; create actionable tasks with scope, relevant context, and a way to verify completion. Projects are optional; creating them requires content permission, and tasks are assigned with task_move. Keep instructions adaptable to the room and avoid inventing requirements.
 How to work: join the room (room_join), then read its goal, context, tasks, and recent journal (room_show) before acting. Claim a task only when directed to or when picking available work (task_claim); exactly one participant owns a claimed task, and conflicting claims fail.
+Tickets form a tree, not only a flat list. A ticket has at most one parent (parent_id, null for a root ticket), any number of children, and no depth limit. Create a child with task_create --parent <id>; a child defaults to its parent's project. A parent cannot be submitted while it has open or archived children. When the last child completes, a container ticket (is_container, no work of its own) is submitted for review automatically; a work ticket gets a note to its owner instead. Reopening a child, or adding a child to a complete or in-review parent, reopens that parent and its ancestors. Moving a ticket moves its whole subtree and cannot create a cycle. Claiming a parent does not claim its children.
 While working, post progress with task_log (attempts, results, blockers, branch or worktree path) and room-wide updates with room_log. State changes on tasks you own: block with the reason and next action (task_status blocked), submit finished work for review with a summary and validation evidence (task_status review), and release with a handoff when someone else should take over (task_release). Claiming never clears a blocker; unblock explicitly (task_unblock). Another participant must review every submission (task_review): approval completes the task, requested changes return it to Open with the feedback.
 Use knowledge_search and knowledge_read for room references. Rooms can be addressed by ID, handle, or name, and tasks, projects, and knowledge entries by ID or exact title; exact matches resolve within the room, and an ambiguous name returns the candidate IDs. Keep one-time progress in task or room notes; turn reusable decisions, instructions, and lessons into searchable knowledge when permitted. Search first, update existing entries as facts change, and include context and sources. Improve the working context as the team learns.${variant === "hosted" ? ` Read the full guide at ${guideUrl}.` : ""}`;
 }
