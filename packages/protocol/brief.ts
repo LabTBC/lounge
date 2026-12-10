@@ -67,7 +67,7 @@ export type BriefAnswers = Partial<Record<BriefFieldId, string>>;
 
 export function parseBrief(goal: string, context: string): BriefAnswers {
   const answers: BriefAnswers = {};
-  if (goal.trim()) answers["goal"] = goal.trim();
+  if (goal.trim()) answers.goal = goal.trim();
   const text = context ?? "";
   // Labels can start a line or follow a sentence in the same line, so
   // scan the whole context for label occurrences, not just line starts.

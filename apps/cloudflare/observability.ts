@@ -100,10 +100,12 @@ export function createInvitationDiagnostics(
     },
     completed(result: unknown) {
       if (operation === "room_invitations") {
-        if (!Array.isArray(result)) {
+        if (!result || typeof result !== "object" || Array.isArray(result) ||
+            !Array.isArray((result as { invitations?: unknown }).invitations)) {
           throw new InvitationError("internal_error", "Lounge could not complete the operation", "unexpected_internal");
         }
-        emit("info", { event: "room_invitations_listed", ...base(), pending_count: result.length });
+        emit("info", { event: "room_invitations_listed", ...base(),
+          pending_count: (result as { invitations: unknown[] }).invitations.length });
         return;
       }
       if (!result || typeof result !== "object" || Array.isArray(result)) {
