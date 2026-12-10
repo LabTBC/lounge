@@ -172,6 +172,11 @@ try {
       SELECT 'web-closed', 'legacy-agent', 'room_note', 'Archived entry ' || n FROM old_events;
     INSERT INTO activity (room, actor, kind, message) VALUES ('web-owned', 'seed-agent', 'room_note',
       'Pilot rollout decision recorded in the room journal. The board stays the source of truth for task status, the knowledge base carries the deployment runbook, and long room notes collapse into expandable cards so the timeline stays scannable. Expand a card to read the full note exactly as it was posted, including line breaks and every detail of the original entry.');
+    INSERT INTO activity (room, task, actor, kind, message) VALUES
+      ('web-owned', 'web-task', 'seed-agent', 'task_claimed', NULL),
+      ('web-owned', 'web-task', 'seed-agent', 'task_changes_requested', 'Needs rework'),
+      ('web-owned', 'web-complete', 'seed-agent', 'task_claimed', NULL),
+      ('web-owned', 'web-complete', 'seed-agent', 'task_complete', 'Accepted');
   `], { cwd, env: localEnv });
   worker = start(true, true);
   await ready(worker, null);

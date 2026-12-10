@@ -120,7 +120,7 @@ export type MemberRoomKnowledge = NonNullable<Awaited<ReturnType<typeof memberRo
 
 export async function memberRoomDetail(db: D1, githubId: string, roomId: string, before: number | null) {
   const pageSize = 30;
-  const [room, tasks, projects, people, participants, events] = await db.batch([
+  const [room, tasks, projects, people, participants, events, statEvents] = await db.batch([
     db.prepare(`SELECT ${memberFields} ${joinedRooms} AND r.id = ?`).bind(githubId, roomId),
     db.prepare(`SELECT t.id, t.title, t.status, t.project_id, t.owner, m.name AS owner_name
       FROM tasks t
@@ -138,13 +138,47 @@ export async function memberRoomDetail(db: D1, githubId: string, roomId: string,
       LEFT JOIN members ON members.room = activity.room AND members.actor = activity.actor
       WHERE activity.room IN (${allowedRoom}) AND activity.id < coalesce(?, 9223372036854775807)
       ORDER BY activity.id DESC LIMIT ?`).bind(githubId, roomId, before, pageSize + 1),
+    db.prepare(`SELECT activity.actor, activity.kind, activity.task, members.name AS participant_name
+      FROM activity LEFT JOIN members ON members.room = activity.room AND members.actor = activity.actor
+      WHERE activity.room IN (${allowedRoom}) AND activity.kind IN ('task_claimed', 'task_taken_over', 'task_complete', 'task_changes_requested', 'task_blocked')
+      ORDER BY activity.id`).bind(githubId, roomId),
   ]);
   const details = room.results[0] as MemberRoom | undefined;
   if (!details) return null;
   const history = events.results.slice(0, pageSize) as RoomEvent[];
+  type Stat = { actor: string; name: string; picked_up: number; one_shot_acceptances: number; rejections_for_rework: number; completed: number; blocked: number };
+  const stats = new Map<string, Stat>();
+  const owners = new Map<string, string>();
+  const firstReview = new Set<string>();
+  for (const row of statEvents.results) {
+    const actor = String(row.actor);
+    const name = String(row.participant_name ?? actor);
+    const stat = stats.get(actor) ?? { actor, name, picked_up: 0, one_shot_acceptances: 0, rejections_for_rework: 0, completed: 0, blocked: 0 };
+    stat.name = name;
+    if (row.kind === "task_claimed" || row.kind === "task_taken_over") {
+      stat.picked_up++;
+      if (row.task) owners.set(String(row.task), actor);
+    } else if (row.kind === "task_complete" || row.kind === "task_changes_requested") {
+      const task = String(row.task ?? "");
+      const owner = owners.get(task);
+      if (owner && !firstReview.has(task)) {
+        const ownerStat = stats.get(owner) ?? { actor: owner, name: owner, picked_up: 0, one_shot_acceptances: 0, rejections_for_rework: 0, completed: 0, blocked: 0 };
+        if (row.kind === "task_complete") ownerStat.one_shot_acceptances++;
+        else ownerStat.rejections_for_rework++;
+        stats.set(owner, ownerStat);
+        firstReview.add(task);
+      }
+      if (owner && row.kind === "task_complete") stats.get(owner)!.completed++;
+    } else if (row.kind === "task_blocked") {
+      const owner = owners.get(String(row.task ?? ""));
+      if (owner) stats.get(owner)!.blocked++;
+    }
+    stats.set(actor, stat);
+  }
+  const modelStats = [...stats.values()].sort((a, b) => b.picked_up - a.picked_up || a.name.localeCompare(b.name));
   return {
     room: details, tasks: tasks.results as RoomOverviewTask[], projects: projects.results as RoomProject[], people: people.results as RoomPerson[],
-    participants: participants.results as RoomParticipant[], history,
+    participants: participants.results as RoomParticipant[], history, modelStats,
     older: events.results.length > pageSize ? history.at(-1)!.id : null,
   };
 }

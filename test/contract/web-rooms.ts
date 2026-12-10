@@ -84,6 +84,11 @@ export async function verifyWebRooms(origin: string) {
   assert.match(taskSection, /<span class="lane-stat open zero" role="listitem"><span class="lane-count">0<\/span>Open<\/span>/);
   assert.match(taskSection, /<span class="lane-stat in_progress" role="listitem"><span class="lane-count">1<\/span>In progress<\/span>/);
   assert.match(taskSection, /<span class="lane-stat complete" role="listitem"><span class="lane-count">1<\/span>Complete<\/span>/);
+  assert.match(roomHtml, /<h2 id="model-stats">Agent task stats<\/h2>/);
+  assert.match(roomHtml, /One-shot acceptance is the first review outcome/);
+  assert.match(roomHtml, /<th>One-shot accepted<\/th>/);
+  assert.match(roomHtml, /<th>Rework requested<\/th>/);
+  assert.match(roomHtml, /<td>seed-agent<\/td><td>2<\/td><td>1<\/td><td>1<\/td>/);
   assert.doesNotMatch(taskSection, /Confirm &#60;release&#62;|Release the pilot|Verify the release build|Assigned to|task-link|<span class="tag/);
   assert.match(roomHtml, /Open, review, blocked, and completed tasks are on the <a href="\/rooms\/web-owned\/board">board<\/a>/);
   assert.match(roomHtml, /href="\/rooms\/web-owned\/board">Board/);
@@ -109,8 +114,8 @@ export async function verifyWebRooms(origin: string) {
   assert.match(roomHtml, /href="\/docs">Docs<\/a>/);
   const roomActivity = /<section class="activity-section"[^>]*>([\s\S]*?)<\/section>/.exec(roomHtml)?.[1];
   assert.ok(roomActivity);
-  assert.doesNotMatch(roomActivity, /<details class="activity-more">/);
-  assert.equal([...roomActivity.matchAll(/<li>/g)].length, 4);
+  assert.match(roomActivity, /<details class="activity-more">/);
+  assert.equal([...roomActivity.matchAll(/<li>/g)].length, 8);
   assert.match(roomActivity, /<details class="note-card"><summary><span class="note-toggle">Read full note<\/span><\/summary><div class="markdown-body event-note"><p>Pilot rollout decision/);
   assert.match(roomActivity, /Expand a card to read the full note exactly as it was posted[\s\S]*?<\/details>/);
   assert.equal([...roomActivity.matchAll(/<details class="note-card">/g)].length, 1);

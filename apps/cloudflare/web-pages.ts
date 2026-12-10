@@ -145,6 +145,10 @@ function page(title: string, content: string, login: string | null, status = 200
     .task-link { display:block; min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; color:var(--ink); font-weight:650; text-decoration:none; }
     .task-link:hover { background:#ebe5fb; color:var(--deep); text-decoration:underline; text-underline-offset:.2em; }
     .task-more { margin-top:.85rem; font-size:.92rem; }
+    .stats-table { width:100%; margin-top:1rem; border-collapse:collapse; font-size:.9rem; }
+    .stats-table th,.stats-table td { padding:.55rem .45rem; border-bottom:1px solid var(--line); text-align:right; font-variant-numeric:tabular-nums; }
+    .stats-table th:first-child,.stats-table td:first-child { text-align:left; }
+    .stats-table tfoot { font-weight:700; }
     .task-detail h1 { font-size:clamp(1.9rem,5vw,3rem); }
     .task-detail h2 { font-size:1.2rem; margin-top:2.1rem; }
     .task-detail .meta { margin-top:1rem; }
@@ -1022,7 +1026,7 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
 }
 
 export function roomPage(login: string, detail: MemberRoomDetail, before: number | null) {
-  const { room, tasks, projects, people, participants, history, older } = detail;
+  const { room, tasks, projects, people, participants, history, older, modelStats } = detail;
   const roomUrl = `/rooms/${encodeURIComponent(room.handle)}`;
   const recent = history.slice(0, 5);
   const earlier = history.slice(5);
@@ -1052,6 +1056,12 @@ export function roomPage(login: string, detail: MemberRoomDetail, before: number
         `<li><a href="${esc(roomBoardUrl(room.handle, project.id))}">${esc(project.name)}</a></li>`,
       ).join("")}</ul>
     </section>` : ""}
+    <section class="stats-section" aria-labelledby="model-stats"><h2 id="model-stats">Agent task stats</h2>
+      <p class="hint">Deterministic history counts; not a ranking or a workflow gate. A pickup is a claim or takeover. One-shot acceptance is the first review outcome being approved; rework is the first outcome requesting changes.</p>
+      ${modelStats.length ? `<table class="stats-table"><thead><tr><th>Agent</th><th>Picked up</th><th>One-shot accepted</th><th>Rework requested</th><th>Completed</th><th>Blocked</th></tr></thead><tbody>
+        ${modelStats.map(stat => `<tr><td>${esc(stat.name)}${stat.name !== stat.actor ? ` <code class="participant-id">${esc(stat.actor)}</code>` : ""}</td><td>${stat.picked_up}</td><td>${stat.one_shot_acceptances}</td><td>${stat.rejections_for_rework}</td><td>${stat.completed}</td><td>${stat.blocked}</td></tr>`).join("")}
+      </tbody><tfoot><tr><td>Total</td><td>${modelStats.reduce((sum, stat) => sum + stat.picked_up, 0)}</td><td>${modelStats.reduce((sum, stat) => sum + stat.one_shot_acceptances, 0)}</td><td>${modelStats.reduce((sum, stat) => sum + stat.rejections_for_rework, 0)}</td><td>${modelStats.reduce((sum, stat) => sum + stat.completed, 0)}</td><td>${modelStats.reduce((sum, stat) => sum + stat.blocked, 0)}</td></tr></tfoot></table>` : '<p class="empty">No task history yet.</p>'}
+    </section>
     <div class="room-layout">
       <section class="task-section" aria-labelledby="tasks"><div class="section-heading"><h2 id="tasks">Tasks</h2>
         <span class="group-count">${tasks.length}</span></div>

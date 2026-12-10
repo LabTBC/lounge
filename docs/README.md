@@ -159,6 +159,8 @@ On the web board, the first four moves are one-tap card actions: **Start task**,
 
 The room overview lists only **In development** tasks; the board shows everything except archived tasks, grouped by state.
 
+The room overview also shows deterministic agent task statistics from the journal. A pickup is a `task_claimed` event (or `task_taken_over` when stale-claim takeover is available). A one-shot acceptance is the first review outcome for a task being approved, with no earlier rework request. A rejection for rework is the first `task_changes_requested` outcome; later review cycles do not change that first-outcome count. Completed and blocked counts are supplementary history counts attributed to the task owner at the event. These stats are evidence for the user, never a ranking, gate, lock, rerouter, or model inference; if only one agent is available, use it.
+
 ### Archive
 
 Archived tasks keep their owner, status, and journal, but disappear from the overview, the board, and member task views. The **Archive** tab (room owner and `content` moderators only) lists every archived story with search over titles and descriptions, and restores tasks back to the board with one click (`task_restore`). Over MCP and the CLI, `task_list --archived true` includes archived tasks alongside the unarchived ones (ordered oldest first, paginated); the tab shows only the archived ones, newest first. Note that a restored task whose project is archived stays hidden from plain members until the project is restored or the task is moved.
