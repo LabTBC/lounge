@@ -4,7 +4,7 @@ import { homepage } from "./homepage";
 import { githubAuthorizeUrl, githubCallbackPath, githubIdentity } from "./github-browser";
 import type { OAuthEnv } from "./mcp-oauth";
 import { createInvitationDiagnostics, writeInvitationLog, type InvitationLogWriter } from "./observability";
-import { archiveBoardTask, createBoardTask, createRoomProject, claimBoardTask, execute, findRoomHandle, joinableRoom, memberRooms, memberRoomArchive, memberRoomBoard, memberRoomDetail, memberRoomKnowledge, memberRoomTask, moveBoardTask, noteRoomTask, ownerRoomSettings, pendingRoomInvitations, publicRooms, restoreBoardTask, reviewRoomTask, roomMembershipRoster, statusBoardTask, unblockBoardTask, type D1 } from "./store";
+import { archiveBoardTask, createBoardTask, createRoomProject, claimBoardTask, execute, findRoomHandle, joinableRoom, memberRooms, memberRoomArchive, memberRoomBoard, memberRoomDetail, memberRoomKnowledge, memberRoomTask, moveBoardTask, noteRoomTask, ownerRoomSettings, pendingRoomInvitations, publicRooms, restoreBoardTask, reviewRoomTask, roomMembershipRoster, setBoardTaskStatus, statusBoardTask, unblockBoardTask, type BoardStatus, type D1 } from "./store";
 import { createRoomPage, createRoomPath, docsPage, roomArchivePage, roomArchiveUrl, roomJoinPage, roomMembersPage, roomBoardPage, roomBoardUrl, roomKnowledgePage, roomKnowledgeUrl, roomPage, roomSettingsPage, roomTaskPage, roomsPage, webMessage, type RoomDraft } from "./web-pages";
 
 // Loaded lazily so unit tests that import the web graph never parse markdown;
@@ -17,6 +17,8 @@ const statePrefix = "lounge-web-";
 const loginLifetime = 600;
 const sessionLifetime = 7 * 86400;
 const roomPath = /^\/rooms\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})(?:\/(?:(board|knowledge|members|settings|archive)|tasks\/([A-Za-z0-9_.!~*'()%-]+)))?$/;
+const boardStatuses: readonly BoardStatus[] = ["open", "in_progress", "review", "blocked", "complete"];
+const boardStatus = (value: string) => boardStatuses.find(lane => lane === value) ?? null;
 const random = () => (crypto.randomUUID() + crypto.randomUUID()).replaceAll("-", "");
 const now = () => Math.floor(Date.now() / 1000);
 
@@ -92,6 +94,24 @@ async function handleBoard(request: Request, url: URL, db: D1, room: string, git
     description: formText(form, "description"), project: formText(form, "project") };
   const fail = (message: string, status: number) => roomBoardPage(login, board, project, { ...draft, message, status }, actor);
   const handle = board.room.handle;
+  if (action === "task_status") {
+    const task = formText(form, "task");
+    if (!task) return fail("Choose a task to update.", 400);
+    if (!board.tasks.some(item => item.id === task)) {
+      return fail("The task changed before it could be updated. Refresh the board to see its current state.", 409);
+    }
+    const lane = boardStatus(formText(form, "status"));
+    if (!lane) return fail("Choose a lane to move the task to.", 400);
+    if ((lane === "review" || lane === "blocked") && !draft.description) {
+      return fail(lane === "review"
+        ? "Summarize the work and the validation evidence for the review."
+        : "Describe what is blocking the task so the room can help.", 400);
+    }
+    if (!await setBoardTaskStatus(db, room, githubId, login, task, lane, draft.description || null)) {
+      return fail("Only the room owner or a content moderator can set a task status directly.", 403);
+    }
+    return redirect(roomBoardUrl(handle, project));
+  }
   if (action === "task_claim" || action === "task_block" || action === "task_submit" || action === "task_unblock") {
     const task = formText(form, "task");
     if (!task) return fail("Choose a task to update.", 400);
@@ -373,6 +393,22 @@ export async function handleWeb(
           const updated = action === "task_unblock" ? await unblockBoardTask(db, room.id, githubId, login, id, description)
             : await statusBoardTask(db, room.id, githubId, login, id, action === "task_block" ? "blocked" : "review", description);
           if (!updated) return webMessage("Task update failed", "The task changed before it could be updated. Reload the task and try again.", 409, login);
+          return redirect(`/rooms/${encodeURIComponent(room.handle)}/tasks/${encodeURIComponent(id)}${url.search}`);
+        }
+        if (action === "task_status") {
+          const lane = boardStatus(formText(form ?? new FormData(), "status"));
+          const note = formText(form ?? new FormData(), "description");
+          if (!lane) return webMessage("Task status could not be saved", "Choose a status to move the task to.", 400, login);
+          if ((lane === "review" || lane === "blocked") && !note) {
+            return webMessage("Task status could not be saved", lane === "review"
+              ? "Summarize the work and the validation evidence for the review."
+              : "Describe what is blocking the task so the room can help.", 400, login);
+          }
+          const updated = await setBoardTaskStatus(db, room.id, githubId, login, id, lane, note || null);
+          if (!updated) {
+            return webMessage("Task status could not be saved",
+              "Only the room owner or a content moderator can change a task status directly, and the task must still be active.", 403, login);
+          }
           return redirect(`/rooms/${encodeURIComponent(room.handle)}/tasks/${encodeURIComponent(id)}${url.search}`);
         }
         if (action === "move_task") {

@@ -190,7 +190,7 @@ export async function memberRoomTask(db: D1, githubId: string, roomId: string, t
   const history = await db.prepare(`SELECT id, actor, actor_login, kind, message, created_at, source FROM activity
     WHERE room = ? AND task = ? ORDER BY id`).bind(roomId, taskId).all();
   const projects = await db.prepare(`SELECT id, name FROM room_projects WHERE room = ? AND status = 'active' ORDER BY name`).bind(roomId).all();
-  return { ...task, canReview: Boolean(access && ["owner", "member"].includes(access.role)), viewer_actor: `github:${githubId}:web`,
+  return { ...task, canReview: Boolean(access && ["owner", "member"].includes(access.role)), canStatus: contentModerator(access), viewer_actor: `github:${githubId}:web`,
     projects: projects.results as { id: string; name: string }[], history: history.results as RoomEvent[] };
 }
 
@@ -331,6 +331,52 @@ export async function statusBoardTask(db: D1, room: string, githubId: string, lo
     eventStatement(db, room, author, status === "blocked" ? "task_blocked" : "task_review", task, message),
   ]);
   return updated.results[0] ?? null;
+}
+
+export type BoardStatus = "open" | "in_progress" | "review" | "blocked" | "complete";
+const boardStatusLabels: Record<BoardStatus, string> = {
+  open: "Open", in_progress: "In progress", review: "Review", blocked: "Blocked", complete: "Complete",
+};
+
+// Direct status control for the board and task page. Only the room owner or a
+// content moderator may set any status; the note is required for review and
+// blocked so the room always sees why a submission or blocker exists. The
+// in-progress lane claims the task for the actor, mirroring task_claim.
+export async function setBoardTaskStatus(db: D1, room: string, githubId: string, login: string, task: string,
+  status: BoardStatus, message: string | null) {
+  const author = webAuthor(githubId, login);
+  const current = await db.prepare(`SELECT status, owner FROM tasks WHERE room = ? AND id = ? AND archived = 0
+      AND ${activeRoom} AND ${roomContentMod}`)
+    .bind(room, task, room, room, githubId).first<{ status: string; owner: string | null }>();
+  if (!current) return null;
+  const statements = [
+    // Materialize the member row so tasks.owner keeps referencing members.
+    db.prepare(`INSERT INTO members (room, actor, name) SELECT ?, ?, ? WHERE ${accountMember}
+      AND NOT EXISTS (SELECT 1 FROM members WHERE room = ? AND actor = ?)`)
+      .bind(room, author.actor, login, room, githubId, room, author.actor),
+    db.prepare(`UPDATE tasks SET status = ?, owner = ? WHERE room = ? AND id = ? AND archived = 0
+      AND ${activeRoom} AND ${roomContentMod} RETURNING *`)
+      .bind(status, status === "in_progress" ? author.actor : null, room, task, room, room, githubId),
+  ];
+  // The task_claimed trigger records unclaimed -> in_progress moves; tag its row
+  // web instead of writing a second event. Other transitions write their own kind.
+  if (status === "in_progress" && current.owner === null) {
+    statements.push(db.prepare(`UPDATE activity SET source = ?, actor_login = ? WHERE changes() > 0 AND id = (
+      SELECT id FROM activity WHERE room = ? AND task = ? AND kind = 'task_claimed' ORDER BY id DESC LIMIT 1
+    )`).bind("web", login, room, task));
+  } else {
+    const kind = status === "review" ? "task_review"
+      : status === "blocked" ? "task_blocked"
+      : status === "open" && current.status === "blocked" ? "task_unblocked"
+      : status === "open" && current.status === "in_progress" ? "task_released"
+      : "task_status_changed";
+    const note = kind === "task_status_changed"
+      ? `Moved to ${boardStatusLabels[status]}${message ? ` — ${message}` : ""}`
+      : message;
+    statements.push(eventStatement(db, room, author, kind, task, note));
+  }
+  const results = await db.batch(statements);
+  return results[1].results[0] ?? null;
 }
 
 export async function unblockBoardTask(db: D1, room: string, githubId: string, login: string, task: string, message: string) {
