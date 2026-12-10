@@ -16,6 +16,9 @@ function fixtures(includeJoinDates = true, invitationLog?: InvitationLogWriter) 
     "0009_public_self_join.sql", "0010_room_handles.sql", "0011_room_knowledge.sql", "0013_room_brief.sql", "0014_task_parent.sql", "0015_task_claim_timestamps.sql", ...(includeJoinDates ? [joinDatesMigration] : [])]) {
     db.exec(readFileSync(join("apps/cloudflare/migrations", migration), "utf8"));
   }
+  // The demo room needs a complete brief: room_invite now refuses
+  // invitations to a room with missing brief answers.
+  db.exec("UPDATE rooms SET context = 'Product requirement: Verify cross-client room and task coordination in the demo room. Expected output: A verified demo room with tasks claimed across clients. Background: The demo room is the shared test fixture. Out of scope: none. Done looks like: Tasks are claimed and logged across clients.' WHERE id = 'demo'");
   function prepare(sql: string) {
     return {
       bind(...args: (string | number | null)[]) {
@@ -154,7 +157,7 @@ test("GitHub device sign-in issues scoped participant tokens and enforces revoca
     expect((await api(a.token, "room_mod_grant", { room: privateRoom.room, github: "user-102", grants: "members" })).status).toBe(200);
     expect((await api(b.token, "room_invite", { room: privateRoom.room, github: "user-103" })).status).toBe(200);
     expect((await api(c.token, "room_join", { room: privateRoom.room })).status).toBe(200);
-    expect((await (await api(c.token, "room_show", { room: privateRoom.room })).json()).result.context).toBe("Private context");
+    expect((await (await api(c.token, "room_show", { room: privateRoom.room })).json()).result.context).toBe(privateRoom.context);
     expect((await api(b.token, "room_update", { room: privateRoom.room, visibility: "public" })).status).toBe(403);
     expect((await api(a.token, "room_update", { room: privateRoom.room, visibility: "public", "public-description": "Curated summary" })).status).toBe(200);
     const request = new Request("https://lounge.example/v1/public/rooms");
@@ -205,6 +208,29 @@ test("hosted invitations authenticate GitHub lookups and report rate limits with
     expect(success.status).toBe(200);
     expect(await success.json()).toMatchObject({ result: { github: "Test-invitee", access: "invited" } });
     expect(pending()).toEqual([["202"]]);
+    const operate = (method: string, github: string) =>
+      f.request("/v1/operations", { method, args: { room: "demo", github } }, token);
+    const resent = await operate("room_invite_resend", "test-invitee");
+    expect(resent.status).toBe(200);
+    expect(await resent.json()).toMatchObject({ result: { github: "Test-invitee", access: "invited", resent: true } });
+    expect(pending()).toEqual([["202"]]);
+    const revoked = await operate("room_invite_revoke", "test-invitee");
+    expect(revoked.status).toBe(200);
+    expect(await revoked.json()).toMatchObject({ result: { github: "Test-invitee", access: "revoked" } });
+    expect(pending()).toEqual([]);
+    expect((await operate("room_invite_resend", "test-invitee")).status).toBe(404);
+    expect((await operate("room_invite_revoke", "test-invitee")).status).toBe(404);
+    const invitedAgain = await invite("test-invitee");
+    expect(invitedAgain.status).toBe(200);
+    expect(await invitedAgain.json()).toMatchObject({ result: { github: "Test-invitee", access: "invited" } });
+    expect(pending()).toEqual([["202"]]);
+    const history = f.db.query("SELECT kind, message FROM activity WHERE room = 'demo' AND kind LIKE 'room_invite%' ORDER BY rowid").all();
+    expect(history).toEqual([
+      { kind: "room_invited", message: "Invited @Test-invitee" },
+      { kind: "room_invited", message: "Invited @Test-invitee" },
+      { kind: "room_invite_revoked", message: "Revoked invitation for @Test-invitee" },
+      { kind: "room_invited", message: "Invited @Test-invitee" },
+    ]);
   } finally {
     f.db.close();
   }

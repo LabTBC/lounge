@@ -1,4 +1,5 @@
 import { LoungeError, validate } from "../../packages/protocol";
+import { missingBriefAnswers } from "../../packages/protocol/brief";
 import { parseBrief } from "../../packages/protocol/brief";
 import { InvitationError, type InvitationFailureReason } from "./observability";
 import { knowledgeFields, knowledgePageSize, knowledgeSearch, knowledgeTerms, normalizeKnowledgeText,
@@ -739,6 +740,25 @@ export async function execute(
     if (currentRoom.status !== "active") {
       throw inviteError("conflict", `Room ${room} is closed`, "room_closed");
     }
+    // The brief lives in the room's brief columns on current main (PR 32);
+    // older rooms carry it as `Label: value` sections in the context.
+    // Read both, columns last so they win when both are present.
+    const briefSections = [
+      ["Product requirement", currentRoom.product_requirement],
+      ["Expected output", currentRoom.expected_output],
+      ["Background", currentRoom.background],
+      ["Out of scope", currentRoom.out_of_scope],
+      ["Done looks like", currentRoom.done_looks_like],
+    ].filter(([, value]) => typeof value === "string" && (value as string).trim())
+      .map(([label, value]) => `${label}: ${value}`);
+    const briefContext = [((currentRoom.context as string | null) ?? ""), ...briefSections].join("\n");
+    const missing = missingBriefAnswers(currentRoom.goal as string, briefContext);
+    if (missing.length) {
+      throw inviteError("invalid_request",
+        `Complete the room brief before inviting colleagues. Missing: ${missing.join(", ")}. ` +
+        `Ask one targeted question at a time for each missing answer, read the whole brief back, ` +
+        `and wait for explicit confirmation before inviting anyone.`, "invalid_request");
+    }
     const known = await localUser(a.github);
     const invitee = known
       ? { id: known.github_id as string, login: (known.github_login as string | null) ?? a.github, role: known.role as string | undefined }
@@ -760,6 +780,44 @@ export async function execute(
       throw inviteError("internal_error", "Lounge could not confirm the invitation", "unexpected_internal");
     }
     return { room, github: invitee.login, access: invited.role as string };
+  }
+  if (method === "room_invite_resend" || method === "room_invite_revoke") {
+    if (!account) {
+      throw inviteError("invalid_request", "Invitations require hosted GitHub sign-in", "invalid_request");
+    }
+    if (!can("members")) {
+      throw inviteError("forbidden", "Inviting requires the members permission", "permission_denied");
+    }
+    if (currentRoom.status !== "active") {
+      throw inviteError("conflict", `Room ${room} is closed`, "room_closed");
+    }
+    const target = await localUser(a.github)
+      ?? (findGitHubUser ? await userById((await findGitHubUser(a.github)).id) : null);
+    const login = (target?.github_login as string | null) ?? a.github;
+    if (target?.role === "banned") {
+      throw inviteError("conflict", `@${login} is banned from ${room}. Unban the account first`, "account_banned");
+    }
+    if (target?.role === "owner" || target?.role === "member") {
+      if (method === "room_invite_resend") return { room, github: login, access: target.role };
+      throw conflict(`@${login} is already a member of ${room}`);
+    }
+    if (!target || target.role !== "invited") throw missing(`@${a.github} is not invited to ${room}`);
+    if (method === "room_invite_resend") {
+      const [resent] = await db.batch([
+        sql(`UPDATE room_access SET github_login = ? WHERE room = ? AND github_id = ? AND role = 'invited' AND ${active}
+          RETURNING github_id`, login, room, target.github_id, room),
+        eventSql("room_invited", null, `Invited @${login}`),
+      ]);
+      if (!resent.results[0]) throw conflict("Room access changed. Refresh and try again.");
+      return { room, github: login, access: "invited", resent: true };
+    }
+    const [revoked] = await db.batch([
+      sql(`DELETE FROM room_access WHERE room = ? AND github_id = ? AND role = 'invited' AND ${active}
+        RETURNING github_id`, room, target.github_id, room),
+      eventSql("room_invite_revoked", null, `Revoked invitation for @${login}`),
+    ]);
+    if (!revoked.results[0]) throw conflict("Room access changed. Refresh and try again.");
+    return { room, github: login, access: "revoked" };
   }
   if (["room_mod_grant", "room_mod_revoke", "room_member_remove", "room_unban"].includes(method)) {
     if (currentRoom.status !== "active") throw conflict(`Room ${room} is closed`);

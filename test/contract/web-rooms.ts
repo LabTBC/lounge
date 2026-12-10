@@ -132,11 +132,34 @@ export async function verifyWebRooms(origin: string) {
   assert.match(rosterHtml, /@teammate[\s\S]*Contributor/);
   assert.doesNotMatch(rosterHtml, />Member</);
   assert.match(rosterHtml, /Roles and permissions[\s\S]*Change the room handle[\s\S]*Invite a member, remove or ban a member[\s\S]*Grant or revoke moderator grants/);
-  assert.match(rosterHtml, /Open invitations[\s\S]*1 pending[\s\S]*@pending-invitee[\s\S]*>Pending</);
+  assert.match(rosterHtml, /Open invitations[\s\S]*2 pending[\s\S]*@pending-invitee[\s\S]*>Pending[\s\S]*@second-invitee[\s\S]*>Pending/);
+  assert.match(rosterHtml, /GitHub username[\s\S]*Invite/);
+  assert.match(rosterHtml, /Resend[\s\S]*Revoke/);
   assert.doesNotMatch(rosterHtml, /Verification agent|joined-room-invitee/);
   const modRoster = await callWith("/rooms/web-member/members", cookie);
   assert.equal(modRoster.status, 200);
   assert.match(await modRoster.text(), /Moderator[\s\S]*@joined-room-invitee/);
+  const postRoster = (body: URLSearchParams) => call(rosterPath, {
+    method: "POST", headers: { Origin: origin, Cookie: cookie }, body,
+  });
+  const resend = await postRoster(new URLSearchParams({ action: "resend", github: "second-invitee" }));
+  assert.equal(resend.status, 303);
+  assert.equal(resend.headers.get("Location"), rosterPath);
+  assert.match(await (await callWith(rosterPath, cookie)).text(), /2 pending[\s\S]*@second-invitee[\s\S]*>Pending</);
+  const inviteMember = await postRoster(new URLSearchParams({ action: "invite", github: "teammate" }));
+  assert.equal(inviteMember.status, 303);
+  const revokeMember = await postRoster(new URLSearchParams({ action: "revoke", github: "teammate" }));
+  assert.equal(revokeMember.status, 409);
+  assert.match(await revokeMember.text(), /already a member/);
+  const revoke = await postRoster(new URLSearchParams({ action: "revoke", github: "second-invitee" }));
+  assert.equal(revoke.status, 303);
+  const revokedRoster = await (await callWith(rosterPath, cookie)).text();
+  assert.match(revokedRoster, /1 pending[\s\S]*@pending-invitee[\s\S]*>Pending/);
+  assert.doesNotMatch(revokedRoster, /@second-invitee/);
+  const secondInvitee = "__Host-lounge-session=" + "d".repeat(64);
+  assert.equal((await call("/rooms/web-owned", {
+    method: "POST", headers: { Origin: origin, Cookie: secondInvitee }, body: new URLSearchParams({ action: "join" }),
+  })).status, 404);
   const invitee = "__Host-lounge-session=" + "c".repeat(64);
   assert.equal((await callWith(rosterPath, invitee)).status, 404);
   assert.equal((await call("/rooms/web-owned", {
@@ -147,7 +170,7 @@ export async function verifyWebRooms(origin: string) {
   assert.match(joinedRoster, /0 pending[\s\S]*No pending invitations/);
   assert.equal((await callWith(rosterPath, invitee)).status, 404);
   assert.doesNotMatch(await (await callWith("/rooms/web-owned", invitee)).text(), /href="\/rooms\/web-owned\/members"/);
-  assert.equal((await call(rosterPath, { method: "POST", headers: { Origin: origin, Cookie: cookie } })).status, 405);
+  assert.equal((await call(rosterPath, { method: "POST", headers: { Origin: origin, Cookie: cookie } })).status, 400);
   const closed = await callWith("/rooms/web-closed", cookie);
   assert.equal(closed.status, 200);
   const closedHtml = await closed.text();
