@@ -21,7 +21,9 @@ export async function verifyNestedTickets(cli: Client) {
   const A = "agent-a";
   const B = "agent-b";
   const R = ["--room", room];
-  await ok("room", "create", ...R, "--name", "Nested tickets", "--goal", "Check parent and child links");
+  await ok("room", "create", ...R, "--name", "Nested tickets", "--goal", "Check parent and child links",
+    "--product-requirement", "Exercise parent and child ticket links end to end", "--expected-output", "Nested contract tests pass on both backends",
+    "--background", "Task 43df94c9 needs the mandatory room brief", "--out-of-scope", "none", "--done-looks-like", "All nested-ticket rules verified");
   await ok("room", "join", ...R, "--actor", A);
   await ok("room", "join", ...R, "--actor", B);
   const taskArgs = (id: string) => [...R, "--task", id];

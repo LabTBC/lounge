@@ -147,10 +147,9 @@ room, name, goal, a["product-requirement"], a["expected-output"], a.background, 
     }
     if (!currentRoom) throw new LoungeError("not_found", `Room ${a.room} was not found`);
     let task = a.task;
-
-    if (!currentRoom) throw new LoungeError("not_found", `Room ${room} was not found`);
-    const currentTask = task ? get<Task>("SELECT * FROM tasks WHERE room = ? AND id = ?", room, task) : null;
-    if (task && !currentTask) throw new LoungeError("not_found", `Task ${task} was not found in ${room}`);
+    const currentTask = task ? resolveTask(room, task) : null;
+    if (currentTask) task = currentTask.id;
+    if (task && !currentTask) throw new LoungeError("not_found", `Task ${a.task} was not found in ${room}`);
 
     // Nested tickets (design docs/nested-tickets.md). All tree walking here
     // is iterative, with an explicit stack and a visited set, never recursion.
