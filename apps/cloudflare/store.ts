@@ -345,18 +345,11 @@ const boardStatusLabels: Record<BoardStatus, string> = {
 export async function setBoardTaskStatus(db: D1, room: string, githubId: string, login: string, task: string,
   status: BoardStatus, message: string | null) {
   const author = webAuthor(githubId, login);
-  const current = await db.prepare(`SELECT status FROM tasks WHERE room = ? AND id = ? AND archived = 0
+  const current = await db.prepare(`SELECT status, owner FROM tasks WHERE room = ? AND id = ? AND archived = 0
       AND ${activeRoom} AND ${roomContentMod}`)
-    .bind(room, task, room, room, githubId).first<{ status: string }>();
+    .bind(room, task, room, room, githubId).first<{ status: string; owner: string | null }>();
   if (!current) return null;
-  const kind = status === "review" ? "task_review"
-    : status === "blocked" ? "task_blocked"
-    : status === "open" && current.status === "blocked" ? "task_unblocked"
-    : "task_status_changed";
-  const note = kind === "task_status_changed"
-    ? `Moved to ${boardStatusLabels[status]}${message ? ` — ${message}` : ""}`
-    : message;
-  const [, updated] = await db.batch([
+  const statements = [
     // Materialize the member row so tasks.owner keeps referencing members.
     db.prepare(`INSERT INTO members (room, actor, name) SELECT ?, ?, ? WHERE ${accountMember}
       AND NOT EXISTS (SELECT 1 FROM members WHERE room = ? AND actor = ?)`)
@@ -364,9 +357,26 @@ export async function setBoardTaskStatus(db: D1, room: string, githubId: string,
     db.prepare(`UPDATE tasks SET status = ?, owner = ? WHERE room = ? AND id = ? AND archived = 0
       AND ${activeRoom} AND ${roomContentMod} RETURNING *`)
       .bind(status, status === "in_progress" ? author.actor : null, room, task, room, room, githubId),
-    eventStatement(db, room, author, kind, task, note),
-  ]);
-  return updated.results[0] ?? null;
+  ];
+  // The task_claimed trigger records unclaimed -> in_progress moves; tag its row
+  // web instead of writing a second event. Other transitions write their own kind.
+  if (status === "in_progress" && current.owner === null) {
+    statements.push(db.prepare(`UPDATE activity SET source = ?, actor_login = ? WHERE changes() > 0 AND id = (
+      SELECT id FROM activity WHERE room = ? AND task = ? AND kind = 'task_claimed' ORDER BY id DESC LIMIT 1
+    )`).bind("web", login, room, task));
+  } else {
+    const kind = status === "review" ? "task_review"
+      : status === "blocked" ? "task_blocked"
+      : status === "open" && current.status === "blocked" ? "task_unblocked"
+      : status === "open" && current.status === "in_progress" ? "task_released"
+      : "task_status_changed";
+    const note = kind === "task_status_changed"
+      ? `Moved to ${boardStatusLabels[status]}${message ? ` — ${message}` : ""}`
+      : message;
+    statements.push(eventStatement(db, room, author, kind, task, note));
+  }
+  const results = await db.batch(statements);
+  return results[1].results[0] ?? null;
 }
 
 export async function unblockBoardTask(db: D1, room: string, githubId: string, login: string, task: string, message: string) {

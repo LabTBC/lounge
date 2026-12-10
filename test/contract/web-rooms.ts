@@ -408,6 +408,21 @@ export async function verifyWebRooms(origin: string) {
   assert.doesNotMatch(completedTaskPage, /name="action" value="task_submit"/);
   assert.equal((await boardPost({ action: "task_status", task: prepareId, status: "open" })).status, 303);
   assert.match(await loadBoard(release.location), /id="column-open"[\s\S]*Prepare release/);
+  const beforeClaimPage = await (await callWith(`/rooms/web-owned/tasks/${prepareId}`, cookie)).text();
+  const claimsBefore = [...beforeClaimPage.matchAll(/Task claimed/g)].length;
+  const overridesBefore = [...beforeClaimPage.matchAll(/Task status changed/g)].length;
+  assert.equal((await boardPost({ action: "task_status", task: prepareId, status: "in_progress" })).status, 303);
+  const claimedDirect = await (await callWith(`/rooms/web-owned/tasks/${prepareId}`, cookie)).text();
+  assert.equal([...claimedDirect.matchAll(/Task claimed/g)].length, claimsBefore + 1);
+  assert.equal([...claimedDirect.matchAll(/Task status changed/g)].length, overridesBefore);
+  const pageStatus = await call(`/rooms/web-owned/tasks/${prepareId}`, {
+    method: "POST", headers: { Origin: origin, Cookie: cookie },
+    body: new URLSearchParams({ action: "task_status", status: "review", description: "Direct from the task page" }),
+  });
+  assert.equal(pageStatus.status, 303);
+  const reviewTaskPage = await (await callWith(`/rooms/web-owned/tasks/${prepareId}`, cookie)).text();
+  assert.match(reviewTaskPage, /Submitted for review[\s\S]*Direct from the task page/);
+  assert.match(await loadBoard(release.location), /id="column-review"[\s\S]*Prepare release/);
   const inviteePost = (details: Record<string, string>) => call(boardPath, {
     method: "POST", headers: { Origin: origin, Cookie: invitee }, body: new URLSearchParams(details),
   });
