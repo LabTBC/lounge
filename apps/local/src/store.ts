@@ -420,6 +420,17 @@ room, name, goal, a["product-requirement"], a["expected-output"], a.background, 
         return event(room, null, actor, "room_left");
       case "room_log":
         return event(room, null, actor, "room_note", message);
+      case "room_brief_check": {
+        // A first-join check, not a test and not a blocker: the joiner writes
+        // the brief in their own words, the entry goes in the journal, and an
+        // owner or moderator compares it with the room goal and context.
+        const answers = { goal: a.goal ?? "", requirement: a.requirement ?? "", output: a.output ?? "", role: a.role ?? "" };
+        const note = ["Goal", "Requirement", "Expected output", "My role"]
+          .map((label, index) => `${label}: ${Object.values(answers)[index]}`).join("\n");
+        const entry = event(room, null, actor, "brief_check", note);
+        return { ...entry, answers, needs_review: true,
+          room_goal: currentRoom.goal, room_context: currentRoom.context, role: "member", grants: null };
+      }
       case "task_create": {
         const parentId = ((a as Record<string, unknown>).parent as string | null | undefined) ?? null;
         const isContainer = (a as Record<string, unknown>)["is-container"] === true;

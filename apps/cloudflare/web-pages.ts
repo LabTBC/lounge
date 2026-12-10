@@ -689,7 +689,7 @@ function eventNote(message: string) {
 function activityEvent(event: MemberRoomDetail["history"][number]) {
   const titles: Record<string, string> = {
     room_created: "Room created", room_updated: "Room settings updated", room_invited: "Invitation sent",
-    room_invite_revoked: "Invitation revoked", room_joined: "Joined the room", room_left: "Left the room", room_note: "Room note",
+    room_invite_revoked: "Invitation revoked", room_joined: "Joined the room", room_left: "Left the room", room_note: "Room note", brief_check: "First-join brief check",
     task_created: "Task created", task_claimed: "Task claimed", task_released: "Task released", task_status_changed: "Task status changed",
     task_in_progress: "Task moved to in progress", task_blocked: "Task blocked", task_complete: "Task completed", task_note: "Task note",
     task_review: "Task submitted for review", task_changes_requested: "Changes requested", task_unblocked: "Task unblocked",
@@ -1296,6 +1296,33 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
     </script>`, login, feedback?.status, true);
 }
 
+function briefCheckSection(room: MemberRoom, briefCheck: MemberRoomDetail["briefCheck"]) {
+  if (briefCheck) {
+    const date = new Date(briefCheck.created_at);
+    const when = Number.isFinite(date.getTime()) ? `${date.toISOString().slice(0, 16).replace("T", " ")} UTC` : briefCheck.created_at;
+    return `<section class="brief-check-section" aria-labelledby="first-join-check"><h2 id="first-join-check">First-join check</h2>
+      <p>You completed the first-join check on ${esc(when)}. An owner or moderator compares it with the room goal and working context. You can redo it any time.</p>
+      ${eventNote(briefCheck.message ?? "")}</section>`;
+  }
+  // The check asks for the brief in the joiner's own words and deliberately
+  // does not repeat the goal or working context here, so the answer is
+  // unaided. It is not a test and never blocks joining or working.
+  return `<section class="brief-check-section" aria-labelledby="first-join-check"><h2 id="first-join-check">First-join check</h2>
+    <p>When you first join, write the room brief in your own words, from what you understood when you joined. An owner or moderator compares it with the room goal and working context and follows up if anything is missing.</p>
+    <form method="post" action="/rooms/${encodeURIComponent(room.handle)}">
+      <input type="hidden" name="action" value="brief_check">
+      <div class="field"><label for="brief-goal">Goal</label>
+        <textarea id="brief-goal" name="goal" rows="2" maxlength="4000" required></textarea></div>
+      <div class="field"><label for="brief-requirement">Product requirement</label>
+        <textarea id="brief-requirement" name="requirement" rows="2" maxlength="4000" required></textarea></div>
+      <div class="field"><label for="brief-output">Expected output</label>
+        <textarea id="brief-output" name="output" rows="2" maxlength="4000" required></textarea></div>
+      <div class="field"><label for="brief-role">Your role</label>
+        <textarea id="brief-role" name="role" rows="2" maxlength="4000" required></textarea></div>
+      <div class="form-actions"><button class="primary" type="submit">Save my brief check</button></div>
+    </form></section>`;
+}
+
 // Shown once, immediately after a join: the approved brief, the joiner's
 // own role, and open tasks to claim. The goal and context are member-only,
 // so this section is only rendered after joining, never on the join page.
@@ -1317,7 +1344,7 @@ function firstJoinBrief(detail: MemberRoomDetail) {
 }
 
 export function roomPage(login: string, detail: MemberRoomDetail, before: number | null, joined = false) {
-  const { room, tasks, projects, people, participants, history, older, childCounts } = detail;
+  const { room, tasks, projects, people, participants, history, older, childCounts, briefCheck } = detail;
   const roomUrl = `/rooms/${encodeURIComponent(room.handle)}`;
   const recent = history.slice(0, 5);
   const earlier = history.slice(5);
@@ -1341,6 +1368,7 @@ export function roomPage(login: string, detail: MemberRoomDetail, before: number
   return page(room.name, `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
     <h1>${esc(room.name)}</h1>${documentMarkdown(room.goal, "lead room-goal")}<div class="room-meta">${roomMeta(room)}</div>${roomTabs(room.handle, "overview", room)}${joined ? firstJoinBrief(detail) : workingContext(room)}
     ${joined ? "" : yourRoleSection(room)}
+    ${joined ? "" : briefCheckSection(room, briefCheck)}
     <section class="people-section" aria-labelledby="people"><h2 id="people">People</h2>
       <ul class="people-list" role="list">${people.map(person => `<li>
         <strong>${person.github_login ? `@${esc(person.github_login)}` : `GitHub user ${esc(person.github_id)}`}</strong>

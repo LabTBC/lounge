@@ -600,7 +600,26 @@ export async function handleWeb(
     const cursor = Number(url.searchParams.get("before"));
     const before = Number.isSafeInteger(cursor) && cursor > 0 ? cursor : null;
     const detail = await memberRoomDetail(db, githubId, room.id, before);
-    if (detail) return roomPage(login, detail, before, url.searchParams.get("joined") === "1");
+    if (detail) {
+      if (request.method === "POST") {
+        const form = await request.formData().catch(() => null);
+        if (form?.get("action") !== "brief_check") return roomPage(login, detail, before, url.searchParams.get("joined") === "1");
+        const answers = { goal: formText(form, "goal"), requirement: formText(form, "requirement"),
+          output: formText(form, "output"), role: formText(form, "role") };
+        if (Object.values(answers).some(value => !value || value.length > 4000)) {
+          return webMessage("Brief check could not be saved", "Write each part in your own words, up to 4,000 characters.", 400, login);
+        }
+        try {
+          await execute(db, "room_brief_check", { room: room.id, actor: `github:${githubId}:web`, ...answers },
+            { githubId, login, actor: `github:${githubId}:web` }, undefined, "web");
+        } catch (error) {
+          if (!(error instanceof LoungeError)) throw error;
+          return webMessage("Brief check could not be saved", "The room may be closed or unavailable. Try again from My rooms.", 409, login);
+        }
+        return redirect(`/rooms/${encodeURIComponent(room.handle)}#first-join-check`);
+      }
+      return roomPage(login, detail, before, url.searchParams.get("joined") === "1");
+    }
     const open = await joinableRoom(db, githubId, room.id);
     if (open) {
       if (request.method === "POST") {
