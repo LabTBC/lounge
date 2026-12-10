@@ -19,6 +19,8 @@ export async function verifyWebRooms(origin: string) {
   assert.match(docsHtml, /<h1>Lounge guide<\/h1>/);
   assert.match(docsHtml, /How everything relates/);
   assert.match(docsHtml, /<table>/);
+  assert.match(docsHtml, /Contributor/);
+  assert.match(docsHtml, /a contributor does the work in the room/);
   assert.match(docsHtml, /<pre><code>/);
   assert.match(docsHtml, /href="\/docs">Docs<\/a>/);
   assert.match(docsHtml, /href="\/#rooms">Public rooms<\/a>/);
@@ -67,6 +69,8 @@ export async function verifyWebRooms(origin: string) {
   assert.doesNotMatch(groups.map(group => group[2]).join(""), /Invited room/);
   assert.doesNotMatch(rooms, /Private goal|Unrelated room|Lounge demo/);
   assert.match(rooms, /href="\/rooms\/new\/">Create room/);
+  assert.match(rooms, /Owned room[\s\S]*Owner/);
+  assert.match(rooms, /Joined room[\s\S]*Moderator/);
 
   const createRoom = await (await callWith("/rooms/new/", cookie)).text();
   assert.match(createRoom, /aria-describedby="goal-hint"/);
@@ -87,6 +91,9 @@ export async function verifyWebRooms(origin: string) {
   assert.doesNotMatch(taskSection, /Confirm &#60;release&#62;|Release the pilot|Verify the release build|Assigned to|task-link|<span class="tag/);
   assert.match(roomHtml, /Open, review, blocked, and completed tasks are on the <a href="\/rooms\/web-owned\/board">board<\/a>/);
   assert.match(roomHtml, /href="\/rooms\/web-owned\/board">Board/);
+  assert.match(roomHtml, /Your role in this room[\s\S]*Owner[\s\S]*You own this room/);
+  assert.match(roomHtml, /@teammate[\s\S]*Contributor/);
+  assert.match(await (await callWith("/rooms/web-member", cookie)).text(), /Your role in this room[\s\S]*Moderator[\s\S]*manage tasks and projects/);
   assert.match(await (await call("/rooms/web-owned/tasks/web-task")).text(), /Sign in with GitHub/);
   const taskResponse = await callWith("/rooms/web-owned/tasks/web-task", cookie);
   assert.equal(taskResponse.status, 200);
@@ -122,6 +129,9 @@ export async function verifyWebRooms(origin: string) {
   assert.equal(roster.status, 200);
   const rosterHtml = await roster.text();
   assert.match(rosterHtml, /Joined members[\s\S]*2 joined[\s\S]*@oauth-test[\s\S]*Owner[\s\S]*@teammate[\s\S]*Join date unavailable/);
+  assert.match(rosterHtml, /@teammate[\s\S]*Contributor/);
+  assert.doesNotMatch(rosterHtml, />Member</);
+  assert.match(rosterHtml, /Roles and permissions[\s\S]*Change the room handle[\s\S]*Invite a member, remove or ban a member[\s\S]*Grant or revoke moderator grants/);
   assert.match(rosterHtml, /Open invitations[\s\S]*2 pending[\s\S]*@pending-invitee[\s\S]*>Pending[\s\S]*@second-invitee[\s\S]*>Pending/);
   assert.match(rosterHtml, /GitHub username[\s\S]*Invite/);
   assert.match(rosterHtml, /Resend[\s\S]*Revoke/);
@@ -338,12 +348,19 @@ export async function verifyWebRooms(origin: string) {
   assert.ok(openColumn.includes('href="/rooms/web-owned/tasks/'));
   assert.doesNotMatch(openColumn, /class="tag"|Assigned to/);
   assert.match(openColumn, /<button class="action" type="submit">Start task<\/button>/);
-  assert.match(allBoard, /<div class="board-columns">/);
+  assert.match(allBoard, /<div class="board-columns"( data-can-status="1")?>/);
   assert.match(allBoard, /<section class="board-column open" data-lane="open"/);
   assert.match(allBoard, /<li class="board-card" draggable="true" data-task="[^"]+" data-status="open" data-task-url="/);
   assert.match(allBoard, /board\.addEventListener\("drop"/);
   assert.match(allBoard, /board\.addEventListener\("dragenter"/);
-  assert.doesNotMatch(allBoard, /Change project|data-action="|Block…|Submit for review…|Unblock…/);
+  assert.match(allBoard, /data-can-status="1"/);
+  assert.match(allBoard, /<dialog class="board-dialog" id="board-move-dialog"/);
+  assert.match(allBoard, /name="action" value="task_status"/);
+  assert.doesNotMatch(allBoard, /Change project|data-action="|name="action" value="task_submit"|name="action" value="task_block"|name="action" value="task_unblock"/);
+  assert.match(allBoard, /details class="card-move"/);
+  assert.match(allBoard, /Move…<\/summary><div class="card-move-actions">/);
+  const boardCsp = await callWith(boardPath, cookie);
+  assert.match(boardCsp.headers.get("Content-Security-Policy") ?? "", /script-src 'unsafe-inline'/);
   const releaseBoard = await loadBoard(release.location);
   assert.match(releaseBoard, /Prepare release/);
   assert.doesNotMatch(releaseBoard, /Write docs|Confirm &\#60;release&\#62;/);
@@ -395,7 +412,7 @@ export async function verifyWebRooms(origin: string) {
   assert.match(blockedTaskPage, /name="action" value="task_unblock"/);
   const blockedBoard = await loadBoard(release.location);
   assert.match(blockedBoard, /id="column-blocked"[\s\S]*Prepare release/);
-  assert.doesNotMatch(blockedBoard, /Unblock/);
+  assert.doesNotMatch(blockedBoard, /name="action" value="task_unblock"/);
   assert.equal((await boardPost({ action: "task_unblock", task: prepareId })).status, 400);
   assert.equal((await boardPost({ action: "task_unblock", task: prepareId, description: "Credentials received" })).status, 303);
   assert.match(await loadBoard(release.location), /id="column-open"[\s\S]*Prepare release/);
@@ -408,6 +425,114 @@ export async function verifyWebRooms(origin: string) {
   const updatedOverview = await (await callWith("/rooms/web-owned", cookie)).text();
   assert.match(updatedOverview, /Project created[\s\S]*source-web/);
   assert.match(updatedOverview, /Task project changed[\s\S]*Moved to Release planning/);
+
+  // Nested ticket tree: children collapse by default, expand on request,
+  // the rollup stays visible while collapsed, filters match the whole
+  // subtree, and a child can be created and moved from the board and the
+  // task page. "Prepare release" is in review here, so adding a child
+  // returns it to in progress, as the nested-tickets design requires.
+  const childPost = await boardPost({ action: "create_child", task: prepareId, title: "Verify the release build",
+    description: "Run the release checks" });
+  assert.equal(childPost.status, 303);
+  const childLocation = childPost.headers.get("Location");
+  assert.ok(childLocation?.includes("expand=" + prepareId));
+  const collapsedBoard = await loadBoard(boardPath);
+  assert.doesNotMatch(collapsedBoard, /<a class="task-link"[^>]*>Verify the release build<\/a>/);
+  assert.match(collapsedBoard, /Prepare release[\s\S]*?1 child: 0 complete, 0 in progress, 1 open, 0 in review, 0 blocked/);
+  assert.match(collapsedBoard, /Expand \(1 child\)/);
+  const expandedBoard = await loadBoard(boardPath + "?expand=" + prepareId);
+  assert.match(expandedBoard, /<a class="task-link"[^>]*>Verify the release build<\/a>/);
+  assert.match(expandedBoard, /Collapse \(1 child\)/);
+  assert.match(expandedBoard, /↳ under Prepare release/);
+  assert.match(expandedBoard, /Depth 1/);
+  const childHref = /href="(\/rooms\/web-owned\/tasks\/[^"?]+)\?from=board[^>]*>Verify the release build<\/a>/.exec(expandedBoard)?.[1];
+  assert.ok(childHref);
+  const childId = childHref.split("/").pop()!;
+  const childPage = await (await callWith(childHref, cookie)).text();
+  assert.match(childPage, /Path: Prepare release &gt; Verify the release build/);
+  assert.match(childPage, /<dt>Parent<\/dt><dd><a href="\/rooms\/web-owned\/tasks\/[^"]+">Prepare release<\/a><\/dd>/);
+  assert.match(childPage, /<dt>Depth<\/dt><dd>1<\/dd>/);
+  const parentHref = /href="(\/rooms\/web-owned\/tasks\/[^"?]+)\?from=board[^>]*>Prepare release<\/a>/.exec(expandedBoard)?.[1];
+  assert.ok(parentHref);
+  const parentPage = await (await callWith(parentHref, cookie)).text();
+  assert.match(parentPage, /<h2 id="task-children">Children \(1\)<\/h2>/);
+  assert.match(parentPage, /1 child: 0 complete, 0 in progress, 1 open, 0 in review, 0 blocked/);
+  assert.match(parentPage, /Verify the release build/);
+  assert.match(parentPage, /Add a child task/);
+  assert.match(parentPage, /Move in tree/);
+  const filteredBoard = await loadBoard(boardPath + "?q=Verify%20the%20release%20build");
+  assert.match(filteredBoard, /<a class="task-link"[^>]*>Verify the release build<\/a>/);
+  assert.match(filteredBoard, /<a class="task-link"[^>]*>Prepare release<\/a>/);
+  const completeBoard = await loadBoard(boardPath + "?status=complete");
+  assert.doesNotMatch(completeBoard, /<a class="task-link"[^>]*>Prepare release<\/a>/);
+  assert.doesNotMatch(completeBoard, /<a class="task-link"[^>]*>Verify the release build<\/a>/);
+  const overviewWithChild = await (await callWith("/rooms/web-owned", cookie)).text();
+  const overviewTasks = /<section class="task-section"[^>]*>([\s\S]*?)<\/section>/.exec(overviewWithChild)?.[1];
+  assert.ok(overviewTasks);
+  assert.match(overviewTasks, /Prepare release[\s\S]*?1 child: 0 complete, 0 in progress, 1 open, 0 in review, 0 blocked/);
+  assert.equal((await boardPost({ action: "move_parent", task: childId, parent: "" })).status, 303);
+  const movedToRoot = await loadBoard(boardPath);
+  assert.match(movedToRoot, /<a class="task-link"[^>]*>Verify the release build<\/a>/);
+  assert.doesNotMatch(movedToRoot, /Expand \(1 child\)/);
+  assert.doesNotMatch(movedToRoot, /↳ under Prepare release/);
+  assert.equal((await boardPost({ action: "move_parent", task: childId, parent: prepareId })).status, 303);
+  const containerChild = await boardPost({ action: "create_child", task: prepareId, title: "Release checklist",
+    is_container: "1" });
+  assert.equal(containerChild.status, 303);
+  const expandedAgain = await loadBoard(boardPath + "?expand=" + prepareId);
+  assert.match(expandedAgain, /Release checklist/);
+  assert.match(expandedAgain, /<span class="chip">Container<\/span>/);
+  assert.match(expandedAgain, /2 children: 0 complete, 0 in progress, 2 open, 0 in review, 0 blocked/);
+
+  // Direct status control: the room owner sets any status from the board and the
+  // task page; notes stay required for review and blocked, and plain members
+  // keep the guarded workflow transitions only.
+  assert.equal((await boardPost({ action: "task_status", task: prepareId, status: "review" })).status, 400);
+  assert.equal((await boardPost({ action: "task_status", task: prepareId, status: "sideways" })).status, 400);
+  assert.equal((await boardPost({ action: "task_status", task: "missing-task", status: "open" })).status, 409);
+  assert.equal((await boardPost({ action: "task_status", task: prepareId, status: "complete" })).status, 303);
+  const directComplete = await loadBoard(release.location);
+  assert.match(directComplete, /id="column-complete"[\s\S]*Prepare release/);
+  const completedTaskPage = await (await callWith(`/rooms/web-owned/tasks/${prepareId}`, cookie)).text();
+  assert.match(completedTaskPage, /Change status/);
+  assert.match(completedTaskPage, /name="action" value="task_status"/);
+  assert.doesNotMatch(completedTaskPage, /name="action" value="task_submit"/);
+  assert.equal((await boardPost({ action: "task_status", task: prepareId, status: "open" })).status, 303);
+  assert.match(await loadBoard(release.location), /id="column-open"[\s\S]*Prepare release/);
+  const beforeClaimPage = await (await callWith(`/rooms/web-owned/tasks/${prepareId}`, cookie)).text();
+  const claimsBefore = [...beforeClaimPage.matchAll(/Task claimed/g)].length;
+  const overridesBefore = [...beforeClaimPage.matchAll(/Task status changed/g)].length;
+  assert.equal((await boardPost({ action: "task_status", task: prepareId, status: "in_progress" })).status, 303);
+  const claimedDirect = await (await callWith(`/rooms/web-owned/tasks/${prepareId}`, cookie)).text();
+  assert.equal([...claimedDirect.matchAll(/Task claimed/g)].length, claimsBefore + 1);
+  assert.equal([...claimedDirect.matchAll(/Task status changed/g)].length, overridesBefore);
+  const pageStatus = await call(`/rooms/web-owned/tasks/${prepareId}`, {
+    method: "POST", headers: { Origin: origin, Cookie: cookie },
+    body: new URLSearchParams({ action: "task_status", status: "review", description: "Direct from the task page" }),
+  });
+  assert.equal(pageStatus.status, 303);
+  const reviewTaskPage = await (await callWith(`/rooms/web-owned/tasks/${prepareId}`, cookie)).text();
+  assert.match(reviewTaskPage, /Submitted for review[\s\S]*Direct from the task page/);
+  assert.match(await loadBoard(release.location), /id="column-review"[\s\S]*Prepare release/);
+  const inviteePost = (details: Record<string, string>) => call(boardPath, {
+    method: "POST", headers: { Origin: origin, Cookie: invitee }, body: new URLSearchParams(details),
+  });
+  const inviteeTask = await inviteePost({ action: "create_task", title: "Invitee cleanup" });
+  assert.equal(inviteeTask.status, 303);
+  const inviteeView = await (await callWith(boardPath, invitee)).text();
+  assert.doesNotMatch(inviteeView, /data-can-status="1"/);
+  assert.doesNotMatch(inviteeView, /name="action" value="task_status"/);
+  assert.match(inviteeView, /<dialog class="board-dialog" id="board-move-dialog"/);
+  const inviteeId = /href="\/rooms\/web-owned\/tasks\/([^"?]+)\?from=board[^>]*>Invitee cleanup<\/a>/.exec(inviteeView)?.[1];
+  assert.ok(inviteeId);
+  assert.equal((await inviteePost({ action: "task_status", task: inviteeId, status: "complete" })).status, 403);
+  assert.equal((await inviteePost({ action: "task_claim", task: inviteeId })).status, 303);
+  assert.equal((await inviteePost({ action: "task_submit", task: inviteeId, description: "Cleanup verified locally" })).status, 303);
+  const inviteeTaskPage = await (await callWith(`/rooms/web-owned/tasks/${inviteeId}`, invitee)).text();
+  assert.doesNotMatch(inviteeTaskPage, /Change status/);
+  assert.doesNotMatch(inviteeTaskPage, /name="action" value="task_status"/);
+  assert.equal((await boardPost({ action: "task_status", task: inviteeId, status: "complete" })).status, 303);
+  assert.match(await loadBoard(boardPath), /id="column-complete"[\s\S]*Invitee cleanup/);
 
   // Archive flow: archived tasks leave the board and stay searchable in the archive view.
   assert.equal((await callWith("/rooms/web-created-public/archive", visitor)).status, 404);
@@ -501,5 +626,5 @@ export async function verifyWebRooms(origin: string) {
   const signedOut = await call("/auth/web/sign-out", { method: "POST", headers: { Cookie: cookie, Origin: origin } });
   assert.equal(signedOut.status, 303);
   assert.match(await (await callWith("/rooms", cookie)).text(), /Sign in with GitHub/);
-  console.log("Web rooms passed: sign-in, invitations, membership roster, room creation and renaming, board projects and tasks, and sign-out.");
+  console.log("Web rooms passed: sign-in, invitations, membership roster, room creation and renaming, board projects and tasks, nested ticket tree, and sign-out.");
 }

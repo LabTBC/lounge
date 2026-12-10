@@ -75,7 +75,7 @@ export async function authRoute(
     return result({ ok: true, result: { revoked: true } });
   }
 
-  let input;
+  let input: Record<string, unknown>;
   try {
     input = await request.json();
   } catch {

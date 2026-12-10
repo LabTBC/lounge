@@ -2,14 +2,15 @@
 // headings (# to ######), bullet lists (-, *, +), ordered lists (1. or 1)),
 // fenced code blocks (```), GFM pipe tables, and paragraphs (blank-line
 // separated, single newlines become <br>). Inline
-// support: [text](url) links, **bold**, and `code`. Raw HTML never passes
+// support: [text](url) links, ![alt](url) images, **bold**, and `code`. Raw HTML never passes
 // through: every fragment is escaped before tags are added, and link targets
 // must be http(s), mailto, or site-relative — everything else renders as
-// plain text. No images: the worker CSP (default-src 'none') could not load
-// them anyway.
+// plain text. Images use only http(s) or site-relative URLs and become
+// clickable previews; callers opt into image loading with a narrow CSP.
 const esc = (value: string) => value.replace(/[&<>"']/g, char => `&#${char.charCodeAt(0)};`);
 
-const safeUrl = (url: string) => /^(https?:\/\/|mailto:|\/)/i.test(url) ? url : null;
+const safeUrl = (url: string) => /^(https?:\/\/|mailto:|\/(?![\\/]))/i.test(url) ? url : null;
+const safeImageUrl = (url: string) => /^(https?:\/\/|\/(?![\\/]))/i.test(url) ? url : null;
 
 function inline(text: string) {
   // Lift code spans out first so link and bold patterns never touch their contents.
@@ -18,7 +19,14 @@ function inline(text: string) {
     codes.push(code);
     return `\u0000${codes.length - 1}\u0000`;
   });
-  work = work.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (match: string, label: string, url: string) => {
+  work = work.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_match: string, alt: string, url: string) => {
+    const src = safeImageUrl(url);
+    if (!src) return alt;
+    const label = alt ? `Open image: ${alt}` : "Open image";
+    return `<a class="markdown-image-link" href="${src}" target="_blank" rel="noopener noreferrer" aria-label="${label}">`
+      + `<img class="markdown-image" src="${src}" alt="${alt}" loading="lazy" decoding="async"></a>`;
+  });
+  work = work.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_match: string, label: string, url: string) => {
     const href = safeUrl(url);
     if (!href) return label;
     return /^https?:\/\//i.test(href)
@@ -26,6 +34,7 @@ function inline(text: string) {
       : `<a href="${href}">${label}</a>`;
   });
   work = work.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: internal code-span sentinel, never present in user input
   return work.replace(/\u0000(\d+)\u0000/g, (_, index: string) => `<code>${codes[Number(index)]}</code>`);
 }
 

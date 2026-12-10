@@ -128,9 +128,9 @@ export async function verifyBrowserOAuth(origin: string) {
   assert.equal((await (await rpc(access_token, "prompts/get", { name: "nope" })).json()).error.code, -32602);
   const invitations = await (await rpc(access_token, "tools/call", { name: "room_invitations", arguments: {} })).json();
   assert.deepEqual(JSON.parse(invitations.result.content[0].text),
-    [{ id: "web-invited", name: "Invited room", visibility: "private" }]);
+    { invitations: [{ id: "web-invited", name: "Invited room", visibility: "private" }] });
   const callResult = await (await rpc(access_token, "tools/call", { name: "room_list", arguments: {} })).json();
-  assert.ok(JSON.parse(callResult.result.content[0].text).some((room: { id: string }) => room.id === "demo"));
+  assert.ok(JSON.parse(callResult.result.content[0].text).rooms.some((room: { id: string }) => room.id === "demo"));
   const cli = await call("/v1/operations", {
     method: "POST", headers: { Authorization: `Bearer ${access_token}`, "Content-Type": "application/json" },
     body: JSON.stringify({ method: "room_list", args: {} }),

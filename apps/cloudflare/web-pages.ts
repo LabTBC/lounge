@@ -207,12 +207,24 @@ function page(title: string, content: string, login: string | null, status = 200
     .task-facts dt { color:var(--muted); font-size:.88rem; }
     .task-facts dd { margin:0; min-width:0; font-weight:650; text-align:right; overflow-wrap:anywhere; }
     .side-card .sign-out { margin-top:1rem; }
+    .side-card form { margin-top:1rem; }
+    .side-card form + form { border-top:1px solid var(--line); padding-top:1.05rem; }
+    .side-card form label { display:block; font-weight:700; }
+    .side-card select,.side-card textarea { display:block; width:100%; margin-top:.35rem; padding:.55rem .65rem; border:1px solid #9a90ac; border-radius:.4rem; background:white; color:var(--ink); font:inherit; }
+    .side-card textarea { resize:vertical; }
+    .side-card form button { margin-top:.7rem; }
     .review-actions { display:grid; gap:.65rem; margin-top:1rem; max-width:32rem; }
     .review-actions label { font-weight:700; }
     .review-actions textarea { display:block; width:100%; margin-top:.3rem; padding:.6rem .7rem; border:1px solid #9a90ac; border-radius:.4rem; background:white; color:var(--ink); font:inherit; resize:vertical; }
     .review-actions div { display:flex; flex-wrap:wrap; gap:.6rem; margin-top:.2rem; }
     .review-actions button { min-height:2.75rem; padding:0 .8rem; border:1px solid var(--line); border-radius:.45rem; background:white; color:var(--deep); font:inherit; font-weight:690; cursor:pointer; }
     .review-actions button:hover { border-color:var(--accent); }
+    .composer { margin-top:1.2rem; max-width:46rem; padding:1rem 1.1rem 1.1rem; border:1px solid var(--line); border-radius:.55rem; background:white; }
+    .composer label { display:block; font-weight:700; }
+    .composer textarea { display:block; width:100%; min-height:7rem; margin-top:.4rem; padding:.6rem .7rem; border:1px solid #9a90ac; border-radius:.45rem; background:white; color:var(--ink); font:inherit; resize:vertical; }
+    .composer-foot { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.8rem 1rem; margin-top:.8rem; }
+    .composer-foot .primary { margin-top:0; }
+    .composer-hint { color:var(--muted); font-size:.88rem; }
     .room-layout { display:grid; grid-template-columns:minmax(0,1.1fr) minmax(0,1fr); gap:clamp(1.5rem,4vw,3.5rem); align-items:start; }
     .people-section,.projects-section { margin-top:2.45rem; }
     .people-list { display:flex; flex-wrap:wrap; gap:.6rem; list-style:none; padding:0; margin-top:.9rem; }
@@ -276,11 +288,34 @@ function page(title: string, content: string, login: string | null, status = 200
     .board-card[draggable="true"] { cursor:grab; }
     .board-card.dragging { opacity:.45; }
     .board-column.drag-over { outline:2px dashed var(--violet); outline-offset:-3px; }
+    .board-column.drop-ok { outline:2px dashed #b1a4d6; outline-offset:-3px; }
+    .board-dialog { width:min(24rem,calc(100vw - 2.5rem)); padding:1.15rem 1.25rem 1.25rem; border:1px solid var(--line); border-radius:.6rem; background:white; color:var(--ink); }
+    .board-dialog::backdrop { background:rgba(33,26,53,.45); }
+    .board-dialog h2 { font-size:1.2rem; }
+    .board-dialog textarea { display:block; width:100%; margin-top:.4rem; padding:.6rem .7rem; border:1px solid #9a90ac; border-radius:.45rem; background:white; color:var(--ink); font:inherit; resize:vertical; }
+    .board-dialog .form-actions { margin-top:1.05rem; }
+    .board-dialog .form-actions button { margin-top:0; }
     .board-card .task-link { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; white-space:normal; overflow:hidden; }
+    .board-card.child-card { border-left:.22rem solid var(--accent); }
+    .tree-rollup { margin-top:.5rem; color:var(--muted); font-size:.82rem; }
+    .tree-rollup strong { color:var(--ink); }
+    .tree-toggle { margin-top:.5rem; font-size:.86rem; }
+    .tree-toggle a { font-weight:650; }
+    .tree-parent { margin-top:.4rem; color:var(--muted); font-size:.82rem; }
+    .task-path { margin-top:.7rem; color:var(--muted); font-size:.9rem; }
+    .child-list { margin-top:.8rem; padding-left:1.2rem; }
+    .child-list li { margin:.3rem 0; }
     .card-meta { display:flex; flex-wrap:wrap; gap:.3rem .4rem; margin-top:.5rem; }
     .chip { display:inline-block; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:.08rem .5rem; border:1px solid var(--line); border-radius:1rem; background:var(--paper); color:var(--muted); font-size:.78rem; font-weight:600; }
     .chip.owner { background:#f3effc; color:var(--deep); }
     .card-actions { display:flex; flex-wrap:wrap; align-items:center; gap:.4rem; margin-top:.55rem; padding-top:.55rem; border-top:1px solid var(--line); }
+    .card-move { display:none; }
+    .card-move-actions { display:flex; flex-wrap:wrap; align-items:center; gap:.4rem; margin-top:.55rem; padding-top:.55rem; border-top:1px solid var(--line); }
+    .card-move-actions form { display:grid; gap:.4rem; flex:1 1 100%; margin-top:.2rem; }
+    .card-move-actions form label { font-weight:700; }
+    .card-move-actions textarea { display:block; width:100%; padding:.45rem .55rem; border:1px solid #9a90ac; border-radius:.4rem; background:white; color:var(--ink); font:inherit; resize:vertical; }
+    .card-move-actions form .action { justify-self:start; }
+    @media (hover: none) and (pointer: coarse) { .card-move { display:block; } .card-move > summary { min-height:2.4rem; color:var(--deep); font-weight:700; cursor:pointer; } }
     .board-empty { margin-top:.1rem; border:1px dashed #b3a8c4; border-radius:.45rem; padding:1rem .6rem; text-align:center; color:var(--muted); font-size:.88rem; }
     .board-move { margin-top:.5rem; font-size:.86rem; }
     .board-move summary { color:var(--deep); cursor:pointer; font-weight:650; }
@@ -344,18 +379,55 @@ function page(title: string, content: string, login: string | null, status = 200
     headers: {
       "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store",
       "Referrer-Policy": "same-origin", "X-Content-Type-Options": "nosniff", "X-Robots-Tag": "noindex",
-      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' https: http:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' https: http:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
     },
   });
 }
 
-function roleTag(role: string) {
-  const label = role === "owner" ? "Owner" : role === "moderator" ? "Moderator" : "Member";
-  return `<span class="tag">${label}</span>`;
+export function displayRole(role: string, grants?: string | null) {
+  if (role === "owner") return "owner";
+  if (role === "moderator" || grants) return "moderator";
+  return "contributor";
+}
+
+function roleLabel(role: string, grants?: string | null) {
+  const display = displayRole(role, grants);
+  return display === "owner" ? "Owner" : display === "moderator" ? "Moderator" : "Contributor";
+}
+
+function roleTag(role: string, grants?: string | null) {
+  return `<span class="tag">${roleLabel(role, grants)}</span>`;
+}
+
+const grantWords: Record<string, string> = {
+  settings: "change room settings",
+  members: "invite and remove people",
+  content: "manage tasks and projects",
+};
+
+function plainGrants(grants?: string | null) {
+  return (grants ?? "").split(",").map(grant => grantWords[grant.trim()] ?? grant.trim()).filter(Boolean);
+}
+
+function roleDescription(role: string, grants?: string | null) {
+  const display = displayRole(role, grants);
+  if (display === "owner") {
+    return "You own this room. You can do everything: change the settings, invite and remove people, appoint moderators, and work on tasks.";
+  }
+  if (display === "moderator") {
+    const extra = plainGrants(grants).join(", ");
+    return `You are a moderator. You can read the room, create and claim tasks, and add notes. You can also ${extra}. You cannot do anything outside the permissions listed here.`;
+  }
+  return "You are a contributor. You can read the room, create tasks, claim tasks, and add notes. You cannot change the settings, invite people, or moderate tasks and projects.";
+}
+
+function yourRoleSection(room: MemberRoom) {
+  return `<section class="role-section" aria-labelledby="your-role"><h2 id="your-role">Your role in this room</h2>
+    <p>${roleTag(room.role, room.grants)} ${esc(roleDescription(room.role, room.grants))}</p></section>`;
 }
 
 function roomMeta(room: MemberRoom) {
-  return `<span class="meta">${roleTag(room.role)}
+  return `<span class="meta">${roleTag(room.role, room.grants)}
     <span class="tag">${room.visibility === "public" ? "Public" : "Private"}</span>
     ${room.status === "closed" ? '<span class="tag">Closed</span>' : ""}</span>`;
 }
@@ -467,7 +539,17 @@ export function roomTaskUrl(room: string, task: string) {
   return `/rooms/${encodeURIComponent(room)}/tasks/${encodeURIComponent(task)}`;
 }
 
-export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, fromBoard: boolean, project: string | null) {
+export type TaskTree = {
+  parent: { id: string; title: string } | null;
+  children: { id: string; title: string; status: string }[];
+  candidates: { id: string; title: string }[];
+  path: string[];
+  depth: number;
+  isContainer: boolean;
+  childCounts: { total: number; complete: number; in_progress: number; open: number; review: number; blocked: number; archived: number };
+};
+
+export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, fromBoard: boolean, project: string | null, tree?: TaskTree) {
   const statuses: Record<string, string> = { open: "Open", in_progress: "In progress", review: "Review", blocked: "Blocked", complete: "Complete" };
   const label = Object.hasOwn(statuses, task.status) ? statuses[task.status] : task.status;
   const tone = task.status === "blocked" || task.status === "complete" || task.status === "review" ? ` ${task.status}` : "";
@@ -475,6 +557,10 @@ export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, 
   const backLabel = fromBoard ? "Back to board" : "Back to room";
   const description = documentMarkdown(task.description, "task-md");
   const assignee = task.owner_name ?? task.owner;
+  const treeRollup = tree && tree.childCounts.total
+    ? `${tree.childCounts.total} ${tree.childCounts.total === 1 ? "child" : "children"}: ${tree.childCounts.complete} complete, ${tree.childCounts.in_progress} in progress, ${tree.childCounts.open} open, ${tree.childCounts.review} in review, ${tree.childCounts.blocked} blocked${tree.childCounts.archived ? `, ${tree.childCounts.archived} archived` : ""}`
+    : null;
+
   const taskPostUrl = `/rooms/${encodeURIComponent(room)}/tasks/${encodeURIComponent(task.id)}`;
   const taskActions: string[] = [];
   if (!task.archived) {
@@ -507,8 +593,18 @@ export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, 
         <h1 id="task-title">${esc(task.title)}</h1>
         <div class="meta"><span class="tag${tone}">${esc(label)}</span>
           <span class="tag">${esc(task.project ?? "Unassigned")}</span>
+          ${tree?.isContainer ? '<span class="tag">Container</span>' : ""}
+          ${tree && tree.depth > 0 ? `<span class="tag">Depth ${tree.depth}</span>` : ""}
           ${task.archived ? '<span class="tag">Archived</span>' : ""}</div>
+        ${tree && tree.path.length > 1 ? `<p class="task-path">Path: ${tree.path.map(item => esc(item)).join(" &gt; ")}</p>` : ""}
         ${description || '<p class="empty">No description.</p>'}
+
+        ${description ? `<div class="task-md">${description}</div>` : '<p class="empty">No description.</p>'}
+        ${tree ? `<section aria-labelledby="task-children"><h2 id="task-children">Children (${tree.childCounts.total})</h2>
+          ${treeRollup ? `<p>${esc(treeRollup)}</p>
+          <ul class="child-list" role="list">${tree.children.map(child => `<li><a class="task-link" href="${esc(roomTaskUrl(room, child.id))}">${esc(child.title)}</a> <span class="tag">${esc(statuses[child.status] ?? child.status)}</span></li>`).join("")}</ul>`
+          : `<p class="empty">No children yet.${tree.isContainer ? " This container is finished when all its children are complete." : ""}</p>`}
+        </section>` : ""}
         ${task.submission ? `<section aria-labelledby="review-evidence"><h2 id="review-evidence">Submitted for review</h2>
           ${documentMarkdown(task.submission ?? "", "task-md")}
           ${task.status === "review" && task.canReview ? `<form method="post" class="review-actions">
@@ -520,9 +616,11 @@ export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, 
         </section>` : ""}
         <section aria-labelledby="task-history"><h2 id="task-history">Progress and conversation</h2>
           ${task.history.length ? `<ol class="timeline" role="list">${task.history.map(activityEvent).join("")}</ol>` : '<p class="empty">No activity has been recorded for this task yet.</p>'}
-          ${!task.archived ? `<form method="post"><input type="hidden" name="action" value="note">
-            <label for="task-note">Add a note <span class="optional">Markdown supported</span></label><textarea id="task-note" name="message" maxlength="4000" required></textarea>
-            <button class="primary" type="submit">Post note</button></form>` : ""}
+          ${!task.archived ? `<form method="post" class="composer"><input type="hidden" name="action" value="note">
+            <label for="task-note">Add a note</label>
+            <textarea id="task-note" name="message" maxlength="4000" required placeholder="Share progress, decisions, or handoff context…"></textarea>
+            <div class="composer-foot"><span class="composer-hint">Markdown supported</span>
+            <button class="primary" type="submit">Post note</button></div></form>` : ""}
         </section>
       </article>
       <aside class="task-side" aria-label="Task details">
@@ -531,11 +629,44 @@ export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, 
           <dl class="task-facts">
             <div><dt>Status</dt><dd><span class="tag${tone}">${esc(label)}</span></dd></div>
             <div><dt>Project</dt><dd>${esc(task.project ?? "Unassigned")}</dd></div>
+            ${tree ? `<div><dt>Parent</dt><dd>${tree.parent ? `<a href="${esc(roomTaskUrl(room, tree.parent.id))}">${esc(tree.parent.title)}</a>` : "Root task"}</dd></div>
+            <div><dt>Depth</dt><dd>${tree.depth}</dd></div>
+            ${tree.isContainer ? "<div><dt>Type</dt><dd>Container</dd></div>" : ""}` : ""}
             ${assignee ? `<div><dt>Assignee</dt><dd>${esc(assignee)}</dd></div>` : '<div><dt>Assignee</dt><dd>Unclaimed</dd></div>'}
             ${task.archived ? '<div><dt>Archived</dt><dd>Yes</dd></div>' : ""}
           </dl>
           <a class="sign-out" href="${esc(roomBoardUrl(room, project))}">Open on board</a>
         </section>
+        ${!task.archived && tree ? `<section class="side-card">
+          <h2>Nested tickets</h2>
+          <details class="board-move"><summary>Add a child task</summary>
+            <form method="post"><input type="hidden" name="action" value="create_child">
+              <label>Child title <input name="title" required maxlength="200"></label>
+              <label>Description <textarea name="description" rows="2" maxlength="4000"></textarea></label>
+              <label><input type="checkbox" name="is_container" value="1"> Container: no work of its own, finished when all children are complete</label>
+              <button class="primary" type="submit">Add child</button>
+            </form></details>
+          <details class="board-move"><summary>Move in tree</summary>
+            <form method="post"><input type="hidden" name="action" value="move_parent">
+              <label>Move under <select name="parent">
+                <option value="">Root (no parent)</option>
+                ${tree.candidates.map(item => `<option value="${esc(item.id)}"${tree.parent && item.id === tree.parent.id ? " selected" : ""}>${esc(item.title)}</option>`).join("")}
+              </select></label>
+              <button class="primary" type="submit">Move in tree</button>
+            </form></details>
+        </section>` : ""}
+
+        ${task.canStatus && !task.archived ? `<section class="side-card" aria-label="Change status"><h2>Change status</h2>
+          <form method="post" action="${esc(taskPostUrl)}">
+            <input type="hidden" name="action" value="task_status">
+            <label for="task-status-lane">Move to <span class="optional">Review and Blocked need a note</span></label>
+            <select id="task-status-lane" name="status">${Object.entries(statuses).filter(([value]) => value !== task.status)
+              .map(([value, text]) => `<option value="${value}">${text}</option>`).join("")}</select>
+            <label for="task-status-note">Note <span class="optional">Markdown supported</span></label>
+            <textarea id="task-status-note" name="description" rows="3" maxlength="4000"></textarea>
+            <button class="primary" type="submit">Update status</button>
+          </form>
+        </section>` : ""}
         ${taskActions.length ? `<section class="side-card" aria-label="Task actions"><h2>Actions</h2>${taskActions.join("")}</section>` : ""}
       </aside>
     </div>`, login, 200, true);
@@ -557,10 +688,12 @@ function activityEvent(event: MemberRoomDetail["history"][number]) {
   const titles: Record<string, string> = {
     room_created: "Room created", room_updated: "Room settings updated", room_invited: "Invitation sent",
     room_invite_revoked: "Invitation revoked", room_joined: "Joined the room", room_left: "Left the room", room_note: "Room note",
-    task_created: "Task created", task_claimed: "Task claimed", task_released: "Task released",
+    task_created: "Task created", task_claimed: "Task claimed", task_released: "Task released", task_status_changed: "Task status changed",
     task_in_progress: "Task moved to in progress", task_blocked: "Task blocked", task_complete: "Task completed", task_note: "Task note",
     task_review: "Task submitted for review", task_changes_requested: "Changes requested", task_unblocked: "Task unblocked",
-    project_created: "Project created", task_project_changed: "Task project changed", knowledge_saved: "Knowledge entry saved",
+    project_created: "Project created", task_project_changed: "Task project changed", task_parent_changed: "Task parent changed",
+    task_auto_review: "Parent auto-submitted for review", task_reopened_by_child: "Parent reopened by child", task_reopened: "Task reopened",
+    task_updated: "Task updated", knowledge_saved: "Knowledge entry saved",
     knowledge_deleted: "Knowledge entry removed",
     room_mod_granted: "Moderator granted", room_mod_revoked: "Moderator removed",
     room_member_removed: "Member removed", room_member_banned: "Member banned", room_member_unbanned: "Member unbanned",
@@ -619,6 +752,25 @@ export function roomMembersPage(login: string, { room, members, invitations }: R
   return page(`${room.name} members`, `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
     <h1>${esc(room.name)}</h1>${roomTabs(room.handle, "members", room)}
     <div class="roster">
+      <section class="room-group private" aria-labelledby="roles-permissions">
+        <div class="group-heading"><h2 class="group-title" id="roles-permissions">Roles and permissions</h2></div>
+        <p>Each person below shows their role. A moderator holds one or more grants; each grant adds only its own column. The owner holds all three grants and ranks above every moderator. A moderator can grant only a permission they hold, and only to a moderator below them. A Lounge role grants nothing outside Lounge.</p>
+        <table>
+          <thead><tr><th>Action</th><th>Owner</th><th>Settings</th><th>Members</th><th>Content</th><th>Contributor</th></tr></thead>
+          <tbody>
+            <tr><td>Read the room, create and claim tasks, add a note</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+            <tr><td>Update any task</td><td>Yes</td><td>No</td><td>No</td><td>Yes</td><td>No</td></tr>
+            <tr><td>Archive or move any task, restore or delete a task, list archived tasks</td><td>Yes</td><td>No</td><td>No</td><td>Yes</td><td>No</td></tr>
+            <tr><td>Create, archive, restore or delete a project</td><td>Yes</td><td>No</td><td>No</td><td>Yes</td><td>No</td></tr>
+            <tr><td>Edit room name, goal, context, status, visibility, public description, self-join</td><td>Yes</td><td>Yes</td><td>No</td><td>No</td><td>No</td></tr>
+            <tr><td>Change the room handle</td><td>Yes</td><td>No</td><td>No</td><td>No</td><td>No</td></tr>
+            <tr><td>Save or delete a knowledge entry</td><td>Yes</td><td>Yes</td><td>No</td><td>No</td><td>No</td></tr>
+            <tr><td>Invite a member, remove or ban a member, unban a member</td><td>Yes</td><td>No</td><td>Yes</td><td>No</td><td>No</td></tr>
+            <tr><td>Grant or revoke moderator grants</td><td>Yes</td><td>No</td><td>Yes</td><td>No</td><td>No</td></tr>
+          </tbody>
+        </table>
+        <p>Anyone can archive or move a task they own, and update a task they own or created while it is open and unowned. The web Settings page is owner-only; a settings moderator edits room fields through MCP or the API instead.</p>
+      </section>
       <section class="room-group private" aria-labelledby="joined-members">
         <div class="group-heading"><h2 class="group-title" id="joined-members">Joined members</h2>
           <span class="group-count">${members.length} joined</span></div>
@@ -627,7 +779,7 @@ export function roomMembersPage(login: string, { room, members, invitations }: R
             <p>${person.joined_at
               ? `Joined <time datetime="${esc(person.joined_at)}">${esc(person.joined_at.slice(0, 10))}</time>`
               : "Join date unavailable"}</p></div>
-          ${roleTag(person.role)}</li>`).join("")}</ul>
+          ${roleTag(person.role, person.grants)}${person.grants ? ` <span class="tag">${esc(plainGrants(person.grants).join(", "))}</span>` : ""}</li>`).join("")}</ul>
       </section>
       <section class="room-group invitations" aria-labelledby="room-invitations">
         <div class="group-heading"><h2 class="group-title" id="room-invitations">Open invitations</h2>
@@ -807,7 +959,69 @@ export function roomArchivePage(login: string, data: MemberRoomArchive, query: s
         : closed ? "No archived stories." : "No archived stories yet. Completed tasks can be archived from the board."}</p>`}`, login, feedback?.status);
 }
 
-export function roomBoardPage(login: string, data: MemberRoomBoard, project: string | null, feedback?: BoardFeedback, viewerActor?: string) {
+// Nested ticket tree (docs/nested-tickets.md). The board lists root tasks
+// and renders children indented under their parent in the same lane; a
+// collapsed parent still shows its child rollup, so it never looks finished
+// while a child underneath is open, blocked, or in review.
+export type BoardFilters = { q: string; status: string; owner: string; expanded: string[] };
+type BoardCard = MemberRoomBoard["tasks"][number];
+const treeOpenStatuses = ["open", "in_progress", "review", "blocked"] as const;
+function childRollupText(tasks: BoardCard[], parentId: string) {
+  const children = tasks.filter(task => task.parent_id === parentId);
+  if (!children.length) return null;
+  const count = (status: string) => children.filter(child => child.status === status).length;
+  return `${children.length} ${children.length === 1 ? "child" : "children"}: ${count("complete")} complete, ${count("in_progress")} in progress, ${count("open")} open, ${count("review")} in review, ${count("blocked")} blocked`;
+}
+function taskDepth(tasks: BoardCard[], task: BoardCard) {
+  let depth = 0;
+  const seen = new Set([task.id]);
+  let current = task;
+  while (current.parent_id) {
+    const parent = tasks.find(item => item.id === current.parent_id);
+    if (!parent || seen.has(parent.id)) break;
+    seen.add(parent.id);
+    depth += 1;
+    current = parent;
+    if (depth > 100) break;
+  }
+  return depth;
+}
+function subtreeMatches(tasks: BoardCard[], task: BoardCard, matches: (item: BoardCard) => boolean): boolean {
+  if (matches(task)) return true;
+  return tasks.some(child => child.parent_id === task.id && subtreeMatches(tasks, child, matches));
+}
+function treeOrder(tasks: BoardCard[], roots: BoardCard[]) {
+  // Pre-order walk with an explicit stack, never recursion, so deep trees
+  // cannot overflow. Children follow their parent in rowid order.
+  const byParent = new Map<string, BoardCard[]>();
+  for (const task of tasks) {
+    if (!task.parent_id) continue;
+    const list = byParent.get(task.parent_id) ?? [];
+    list.push(task);
+    byParent.set(task.parent_id, list);
+  }
+  const ordered: BoardCard[] = [];
+  const stack = [...roots].reverse();
+  const seen = new Set<string>();
+  while (stack.length) {
+    const task = stack.pop()!;
+    if (seen.has(task.id)) continue;
+    seen.add(task.id);
+    ordered.push(task);
+    const children = byParent.get(task.id) ?? [];
+    for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
+  }
+  return ordered;
+}
+export function childRollupForOverview(childCounts: { parent_id: string; status: string; n: number }[], parentId: string) {
+  const rows = childCounts.filter(row => row.parent_id === parentId);
+  if (!rows.length) return null;
+  const total = rows.reduce((sum, row) => sum + row.n, 0);
+  const count = (status: string) => rows.filter(row => row.status === status).reduce((sum, row) => sum + row.n, 0);
+  return `${total} ${total === 1 ? "child" : "children"}: ${count("complete")} complete, ${count("in_progress")} in progress, ${count("open")} open, ${count("review")} in review, ${count("blocked")} blocked`;
+}
+
+export function roomBoardPage(login: string, data: MemberRoomBoard, project: string | null, feedback?: BoardFeedback, _viewerActor?: string, filters: BoardFilters = { q: "", status: "", owner: "", expanded: [] }) {
   const { room, projects, tasks } = data;
   const closed = room.status === "closed";
   const canContent = room.role === "owner" || (room.grants ?? "").split(",").includes("content");
@@ -815,24 +1029,111 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
   const options = projectOptions(projects, project ?? "all");
   const names = new Map(projects.map(item => [item.id, item.name]));
   const states = [["open", "Open"], ["in_progress", "In progress"], ["review", "Review"], ["blocked", "Blocked"], ["complete", "Complete"]] as const;
+  const filtering = Boolean(filters.q || filters.status || filters.owner);
+  const matches = (task: BoardCard) => {
+    if (filters.q && !`${task.title} ${task.description}`.toLowerCase().includes(filters.q.toLowerCase())) return false;
+    if (filters.status && task.status !== filters.status) return false;
+    if (filters.owner && task.owner !== filters.owner) return false;
+    return true;
+  };
+  const expanded = new Set(filters.expanded);
+  const isVisible = (task: BoardCard) => {
+    if (!subtreeMatches(tasks, task, matches)) return false;
+    if (filtering) return true;
+    let current = task;
+    const seen = new Set([task.id]);
+    while (current.parent_id) {
+      if (!expanded.has(current.parent_id)) return false;
+      const parent = tasks.find(item => item.id === current.parent_id);
+      if (!parent || seen.has(parent.id)) return false;
+      seen.add(parent.id);
+      current = parent;
+    }
+    return true;
+  };
+  const visibleRoots = tasks.filter(task => !task.parent_id && isVisible(task));
+  const visibleTasks = treeOrder(tasks, visibleRoots).filter(isVisible);
+  const boardLink = (expand: string[]) => {
+    const params = new URLSearchParams();
+    if (project !== null) params.set("project", project);
+    if (filters.q) params.set("q", filters.q);
+    if (filters.status) params.set("status", filters.status);
+    if (filters.owner) params.set("owner", filters.owner);
+    for (const id of expand) params.append("expand", id);
+    const query = params.toString();
+    return `${roomBoardUrl(room.handle)}${query ? `?${query}` : ""}`;
+  };
+  const owners = [...new Map(tasks.filter(task => task.owner).map(task => [task.owner!, task.owner_name ?? task.owner!] as const))];
   const cardHtml = (task: MemberRoomBoard["tasks"][number]) => {
     const taskHref = `${roomTaskUrl(room.handle, task.id)}?from=board${project === null ? "" : `&project=${encodeURIComponent(project)}`}`;
     const hiddenTask = `<input type="hidden" name="task" value="${esc(task.id)}">`;
+    const depth = taskDepth(tasks, task);
+    const rollup = childRollupText(tasks, task.id);
+    const parent = task.parent_id ? tasks.find(item => item.id === task.parent_id) : null;
+    const children = tasks.filter(item => item.parent_id === task.id);
+    const isExpanded = expanded.has(task.id) || filtering;
     const chips: string[] = [];
     if (project === null) chips.push(`<span class="chip">${esc(names.get(task.project_id ?? "") ?? "Unassigned")}</span>`);
     if (task.owner_name || task.owner) chips.push(`<span class="chip owner" title="${esc(task.owner ?? "")}">${esc(task.owner_name ?? task.owner ?? "")}</span>`);
+    if (task.is_container) chips.push(`<span class="chip">Container</span>`);
+    if (depth > 0) chips.push(`<span class="chip">Depth ${depth}</span>`);
     const actions: string[] = [];
+    const moves: string[] = [];
     if (!closed) {
-      if (task.status === "open") actions.push(`<form action="${formUrl}" method="post">${hiddenTask}
+      if (task.status === "open") actions.push(`<form class="card-claim" action="${formUrl}" method="post">${hiddenTask}
             <input type="hidden" name="action" value="task_claim"><button class="action" type="submit">Start task</button></form>`);
+      if (canContent) {
+        for (const [state, sLabel] of states) {
+          if (state === task.status) continue;
+          const needsNote = state === "review" || state === "blocked";
+          moves.push(`<form action="${formUrl}" method="post">${hiddenTask}
+            <input type="hidden" name="action" value="task_status">
+            <input type="hidden" name="status" value="${state}">
+            ${needsNote ? `<label for="move-${esc(task.id)}-${state}">Note <span class="optional">Required</span></label>
+            <textarea id="move-${esc(task.id)}-${state}" name="description" rows="2" required maxlength="4000"></textarea>` : ""}
+            <button class="action" type="submit">Move to ${sLabel}</button></form>`);
+        }
+      } else {
+        if (task.status === "in_progress") {
+          moves.push(`<a class="action" href="${esc(taskHref)}">Submit for review</a>`);
+          moves.push(`<a class="action" href="${esc(taskHref)}">Block</a>`);
+        }
+        if (task.status === "blocked") moves.push(`<a class="action" href="${esc(taskHref)}">Unblock</a>`);
+      }
       if (task.status === "review") actions.push(`<a class="action" href="${esc(taskHref)}">Review submission</a>`);
       if (task.status === "complete" && canContent) actions.push(`<form action="${formUrl}" method="post">${hiddenTask}
             <input type="hidden" name="action" value="archive_task"><button class="action" type="submit">Archive</button></form>`);
+      actions.push(`<details class="board-move"><summary>Add a child task</summary>
+            <form action="${formUrl}" method="post"><input type="hidden" name="action" value="create_child">
+              ${hiddenTask}
+              <label>Child title <input name="title" required maxlength="200"></label>
+              <label>Description <textarea name="description" rows="2" maxlength="4000"></textarea></label>
+              <label><input type="checkbox" name="is_container" value="1"> Container: no work of its own, finished when all children are complete</label>
+              <button class="sign-out" type="submit">Add child</button>
+            </form></details>`);
+      actions.push(`<details class="board-move"><summary>Move in tree</summary>
+            <form action="${formUrl}" method="post"><input type="hidden" name="action" value="move_parent">
+              ${hiddenTask}
+              <label>Move ${esc(task.title)} under <select name="parent">
+                <option value="">Root (no parent)</option>
+                ${tasks.filter(item => item.id !== task.id && !subtreeMatches(tasks, task, candidate => candidate.id === item.id)).map(item => `<option value="${esc(item.id)}"${item.id === task.parent_id ? " selected" : ""}>${esc(item.title)}</option>`).join("")}
+              </select></label>
+              <button class="sign-out" type="submit">Move in tree</button>
+            </form></details>`);
     }
-    return `<li class="board-card" draggable="true" data-task="${esc(task.id)}" data-status="${esc(task.status)}" data-task-url="${esc(taskHref)}">
+    const toggle = children.length && !filtering
+      ? `<p class="tree-toggle">${isExpanded
+        ? `<a href="${esc(boardLink(filters.expanded.filter(id => id !== task.id)))}">Collapse (${children.length} ${children.length === 1 ? "child" : "children"})</a>`
+        : `<a href="${esc(boardLink([...filters.expanded, task.id]))}">Expand (${children.length} ${children.length === 1 ? "child" : "children"})</a>`}</p>`
+      : "";
+    return `<li class="board-card${depth > 0 ? " child-card" : ""}" draggable="${closed ? "false" : "true"}" data-task="${esc(task.id)}" data-status="${esc(task.status)}" data-task-url="${esc(taskHref)}"${depth > 0 ? ` style="margin-left:${Math.min(depth, 5) * 1.25}rem"` : ""}>
+          ${depth > 0 ? `<p class="tree-parent">↳ under ${parent ? esc(parent.title) : "parent"}</p>` : ""}
           <a class="task-link" href="${esc(taskHref)}" title="${esc(task.title)}">${esc(task.title)}</a>
+          ${rollup ? `<p class="tree-rollup"><strong>${esc(rollup)}</strong></p>` : ""}
+          ${toggle}
           ${chips.length ? `<div class="card-meta">${chips.join("")}</div>` : ""}
           ${actions.length ? `<div class="card-actions">${actions.join("")}</div>` : ""}
+          ${moves.length ? `<details class="card-move"><summary>Move…</summary><div class="card-move-actions">${moves.join("")}</div></details>` : ""}
         </li>`;
   };
   return page(`${room.name} board`, `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
@@ -841,6 +1142,12 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
       <form class="board-filter" method="get" action="${roomBoardUrl(room.handle)}">
         <label for="project-filter">Project</label><select id="project-filter" name="project">
           <option value="all"${project === null ? " selected" : ""}>All projects</option>${options}</select>
+        <label for="board-q">Search</label><input id="board-q" name="q" type="search" value="${esc(filters.q)}" maxlength="200" placeholder="Title or description">
+        <label for="board-status">Status</label><select id="board-status" name="status">
+          <option value=""${filters.status === "" ? " selected" : ""}>Any status</option>${states.map(([value, label]) => `<option value="${value}"${filters.status === value ? " selected" : ""}>${label}</option>`).join("")}</select>
+        <label for="board-owner">Owner</label><select id="board-owner" name="owner">
+          <option value=""${filters.owner === "" ? " selected" : ""}>Anyone</option>${owners.map(([actor, name]) => `<option value="${esc(actor)}"${filters.owner === actor ? " selected" : ""}>${esc(name)}</option>`).join("")}</select>
+        ${filters.expanded.map(id => `<input type="hidden" name="expand" value="${esc(id)}">`).join("")}
         <button class="sign-out" type="submit">Filter</button>
       </form>
       ${closed ? '<p>This room is closed. You can browse its board.</p>' : `<div class="board-actions">
@@ -862,29 +1169,51 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
       </div>`}
     </div>
     ${feedback ? `<p class="form-error" role="alert">${esc(feedback.message)}</p>` : ""}
-    <div class="board-columns">${states.map(([state, label]) => {
-      const cards = tasks.filter(task => task.status === state);
+    <div class="board-columns"${canContent && !closed ? ' data-can-status="1"' : ""}>${states.map(([state, label]) => {
+      const cards = visibleTasks.filter(task => task.status === state);
       return `<section class="board-column ${state}" data-lane="${state}" aria-labelledby="column-${state}">
         <div class="column-title"><h2 id="column-${state}">${label}</h2><span class="group-count">${cards.length}</span></div>
         ${cards.length ? `<ul class="board-cards" role="list">${cards.map(cardHtml).join("")}</ul>` : '<p class="board-empty">No tasks here yet</p>'}
       </section>`;
     }).join("")}</div>
+    ${!closed ? `<dialog class="board-dialog" id="board-move-dialog" aria-labelledby="board-move-title">
+      <form method="post" action="${formUrl}">
+        <h2 id="board-move-title">Move task</h2>
+        <p class="hint" id="board-move-hint"></p>
+        <input type="hidden" name="task" value="">
+        <input type="hidden" name="action" value="">
+        <input type="hidden" name="status" value="">
+        <label for="board-move-note">Note <span class="optional">Markdown supported</span></label>
+        <textarea id="board-move-note" name="description" rows="4" maxlength="4000" required></textarea>
+        <div class="form-actions"><button class="primary" type="submit" id="board-move-submit">Move task</button>
+        <button class="sign-out" type="button" id="board-move-cancel">Cancel</button></div>
+      </form>
+    </dialog>` : ""}
     <script>
     (() => {
       const board = document.querySelector(".board-columns");
+      const dialog = document.getElementById("board-move-dialog");
       if (!board) return;
+      const owner = board.dataset.canStatus === "1";
+      const lanes = { open: "Open", in_progress: "In progress", review: "Review", blocked: "Blocked", complete: "Complete" };
+      const prompts = { review: "Summarize the work and the validation evidence for the review.", blocked: "Describe what is blocking the task so the room can help." };
       let dragged = null;
-      const clearCue = () => board.querySelectorAll(".drag-over").forEach(el => el.classList.remove("drag-over"));
+      const clearCue = () => board.querySelectorAll(".drag-over, .drop-ok").forEach(el => { el.classList.remove("drag-over"); el.classList.remove("drop-ok"); });
       const laneFor = (event) => event.target.closest(".board-column");
-      const accepted = (card, lane) => {
-        const key = card.dataset.status + ">" + lane.dataset.lane;
-        if (key === "open>in_progress") return "claim";
-        if (key === "in_progress>review" || key === "in_progress>blocked" || key === "blocked>open") return "open-form";
+      const plan = (card, lane) => {
+        const from = card.dataset.status;
+        const to = lane.dataset.lane;
+        if (!from || !to || from === to) return null;
+        if (from === "open" && to === "in_progress") return { claim: true };
+        if (owner) return { action: "task_status", status: to, note: to === "review" || to === "blocked" };
+        if (from === "in_progress" && to === "review") return { action: "task_submit", note: true };
+        if (from === "in_progress" && to === "blocked") return { action: "task_block", note: true };
+        if (from === "blocked" && to === "open") return { action: "task_unblock", note: true };
         return null;
       };
       const validLane = (event) => {
         const lane = laneFor(event);
-        if (!lane || !dragged || lane.contains(dragged) || !accepted(dragged, lane)) return null;
+        if (!lane || !dragged || lane.contains(dragged) || !plan(dragged, lane)) return null;
         return lane;
       };
       board.addEventListener("dragstart", (event) => {
@@ -894,6 +1223,7 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
         card.classList.add("dragging");
         event.dataTransfer.effectAllowed = "move";
         event.dataTransfer.setData("text/plain", card.dataset.task);
+        board.querySelectorAll(".board-column").forEach((lane) => { if (plan(card, lane)) lane.classList.add("drop-ok"); });
       });
       board.addEventListener("dragend", () => {
         if (dragged) dragged.classList.remove("dragging");
@@ -920,8 +1250,11 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
         clearCue();
         if (!lane) return;
         event.preventDefault();
-        if (accepted(dragged, lane) === "claim") {
-          const form = dragged.querySelector("form");
+        const step = plan(dragged, lane);
+        const card = dragged;
+        if (!step) return;
+        if (step.claim) {
+          const form = card.querySelector("form.card-claim");
           if (!form) return;
           if (form.requestSubmit) form.requestSubmit();
           else {
@@ -930,14 +1263,39 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
           }
           return;
         }
-        if (dragged.dataset.taskUrl) location.href = dragged.dataset.taskUrl;
+        const dialogForm = dialog && dialog.querySelector("form");
+        if (!dialogForm) {
+          if (step.action !== "task_status" && card.dataset.taskUrl) location.href = card.dataset.taskUrl;
+          return;
+        }
+        dialogForm.querySelector('[name="task"]').value = card.dataset.task || "";
+        dialogForm.querySelector('[name="action"]').value = step.action;
+        dialogForm.querySelector('[name="status"]').value = step.status || "";
+        const noteField = dialogForm.querySelector('[name="description"]');
+        noteField.required = !!step.note;
+        noteField.value = "";
+        const label = "Move to " + (lanes[lane.dataset.lane] || lane.dataset.lane);
+        document.getElementById("board-move-title").textContent = label;
+        document.getElementById("board-move-hint").textContent = step.note
+          ? (prompts[lane.dataset.lane] || "")
+          : "Optional: add a note for the room (Markdown supported).";
+        const submit = dialogForm.querySelector(".primary");
+        if (submit) submit.textContent = label;
+        if (dialog.showModal) dialog.showModal();
+        else dialog.setAttribute("open", "");
+        noteField.focus();
+      });
+      const cancelButton = document.getElementById("board-move-cancel");
+      if (cancelButton) cancelButton.addEventListener("click", () => {
+        if (dialog.close) dialog.close();
+        else dialog.removeAttribute("open");
       });
     })();
     </script>`, login, feedback?.status, true);
 }
 
 export function roomPage(login: string, detail: MemberRoomDetail, before: number | null) {
-  const { room, tasks, projects, people, participants, history, older } = detail;
+  const { room, tasks, projects, people, participants, history, older, childCounts } = detail;
   const roomUrl = `/rooms/${encodeURIComponent(room.handle)}`;
   const recent = history.slice(0, 5);
   const earlier = history.slice(5);
@@ -952,12 +1310,19 @@ export function roomPage(login: string, detail: MemberRoomDetail, before: number
           <div class="lane-stats" role="list">${laneStats(group.rows).map(({ lane, label, count }) =>
             `<span class="lane-stat ${lane}${count ? "" : " zero"}" role="listitem"><span class="lane-count">${count}</span>${label}</span>`).join("")}</div>
         </div>`).join("");
+  // Only parents with children are listed: the rollup is the point, and the
+  // overview stays free of plain task titles.
+  const inDevelopment = tasks.filter(task => task.status === "in_progress" && !task.parent_id && childRollupForOverview(childCounts, task.id)).map(task => {
+    const rollup = childRollupForOverview(childCounts, task.id);
+    return `<li><span class="tree-item">${esc(task.title)}</span>${rollup ? `<p class="tree-rollup"><strong>${esc(rollup)}</strong></p>` : ""}</li>`;
+  }).join("");
   return page(room.name, `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
     <h1>${esc(room.name)}</h1>${documentMarkdown(room.goal, "lead room-goal")}<div class="room-meta">${roomMeta(room)}</div>${roomTabs(room.handle, "overview", room)}${workingContext(room)}
+    ${yourRoleSection(room)}
     <section class="people-section" aria-labelledby="people"><h2 id="people">People</h2>
       <ul class="people-list" role="list">${people.map(person => `<li>
         <strong>${person.github_login ? `@${esc(person.github_login)}` : `GitHub user ${esc(person.github_id)}`}</strong>
-        ${roleTag(person.role)}${person.grants ? ` <span class="tag">${esc(person.grants.split(",").join(", "))}</span>` : ""}</li>`).join("")}</ul>
+        ${roleTag(person.role, person.grants)}${person.grants ? ` <span class="tag">${esc(plainGrants(person.grants).join(", "))}</span>` : ""}</li>`).join("")}</ul>
       ${participants.length ? `<details class="participants"><summary>Agent and CLI participants (${participants.length})</summary>
         <ul class="people-list" role="list">${participants.map(participant => `<li><strong>${esc(participant.name)}</strong>
           ${participant.name !== participant.actor ? `<code class="participant-id">${esc(participant.actor)}</code>` : ""}</li>`).join("")}</ul></details>` : ""}
@@ -971,6 +1336,8 @@ export function roomPage(login: string, detail: MemberRoomDetail, before: number
       <section class="task-section" aria-labelledby="tasks"><div class="section-heading"><h2 id="tasks">Tasks</h2>
         <span class="group-count">${tasks.length}</span></div>
       ${overview ? `${overview}
+        ${inDevelopment ? `<h2 class="context-label">In development</h2>
+        <ul class="list" role="list">${inDevelopment}</ul>` : ""}
         <p class="task-more">Open, review, blocked, and completed tasks are on the <a href="${esc(roomBoardUrl(room.handle))}">board</a>.</p>`
       : `<p class="empty">No active tasks right now. Every task and lane is on the <a href="${esc(roomBoardUrl(room.handle))}">board</a>.</p>`}</section>
       <section class="activity-section" aria-labelledby="activity"><h2 id="activity">Activity</h2>
