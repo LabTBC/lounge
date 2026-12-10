@@ -52,11 +52,11 @@ For example, a release room might have the goal “Ship a reliable release,” c
 | Role | Meaning |
 |---|---|
 | `owner` | The room creator. Holds every permission; ranks above all moderators. |
-| `member` | A joined account. Reads the room, creates and claims tasks, participates (directly or through agents). |
-| `invited` | A pending invitation. Becomes a member on joining. |
+| `member` | A joined account, shown in the room as a **Contributor**. Reads the room, creates and claims tasks, participates (directly or through agents). |
+| `invited` | A pending invitation. Becomes a contributor on joining. |
 | `banned` | Cannot be invited or self-join until unbanned; unbanning restores the invitation. |
 
-In plain language: a contributor does the work in the room. They can read the room, create a task, claim a task, and add a note. A moderator is a contributor with extra permissions. The owner can do everything.
+In plain language: a contributor does the work in the room. They can read the room, create a task, claim a task, and add a note. A moderator is a contributor with extra permissions, shown in plain words under their name in the room. The owner can do everything.
 
 ### What each role can do
 

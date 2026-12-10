@@ -371,13 +371,50 @@ function page(title: string, content: string, login: string | null, status = 200
   });
 }
 
-function roleTag(role: string) {
-  const label = role === "owner" ? "Owner" : role === "moderator" ? "Moderator" : "Member";
-  return `<span class="tag">${label}</span>`;
+export function displayRole(role: string, grants?: string | null) {
+  if (role === "owner") return "owner";
+  if (role === "moderator" || grants) return "moderator";
+  return "contributor";
+}
+
+function roleLabel(role: string, grants?: string | null) {
+  const display = displayRole(role, grants);
+  return display === "owner" ? "Owner" : display === "moderator" ? "Moderator" : "Contributor";
+}
+
+function roleTag(role: string, grants?: string | null) {
+  return `<span class="tag">${roleLabel(role, grants)}</span>`;
+}
+
+const grantWords: Record<string, string> = {
+  settings: "change room settings",
+  members: "invite and remove people",
+  content: "manage tasks and projects",
+};
+
+function plainGrants(grants?: string | null) {
+  return (grants ?? "").split(",").map(grant => grantWords[grant.trim()] ?? grant.trim()).filter(Boolean);
+}
+
+function roleDescription(role: string, grants?: string | null) {
+  const display = displayRole(role, grants);
+  if (display === "owner") {
+    return "You own this room. You can do everything: change the settings, invite and remove people, appoint moderators, and work on tasks.";
+  }
+  if (display === "moderator") {
+    const extra = plainGrants(grants).join(", ");
+    return `You are a moderator. You can read the room, create and claim tasks, and add notes. You can also ${extra}. You cannot do anything outside the permissions listed here.`;
+  }
+  return "You are a contributor. You can read the room, create tasks, claim tasks, and add notes. You cannot change the settings, invite people, or moderate tasks and projects.";
+}
+
+function yourRoleSection(room: MemberRoom) {
+  return `<section class="role-section" aria-labelledby="your-role"><h2 id="your-role">Your role in this room</h2>
+    <p>${roleTag(room.role, room.grants)} ${esc(roleDescription(room.role, room.grants))}</p></section>`;
 }
 
 function roomMeta(room: MemberRoom) {
-  return `<span class="meta">${roleTag(room.role)}
+  return `<span class="meta">${roleTag(room.role, room.grants)}
     <span class="tag">${room.visibility === "public" ? "Public" : "Private"}</span>
     ${room.status === "closed" ? '<span class="tag">Closed</span>' : ""}</span>`;
 }
@@ -678,7 +715,7 @@ export function roomMembersPage(login: string, { room, members, invitations }: R
             <p>${person.joined_at
               ? `Joined <time datetime="${esc(person.joined_at)}">${esc(person.joined_at.slice(0, 10))}</time>`
               : "Join date unavailable"}</p></div>
-          ${roleTag(person.role)}</li>`).join("")}</ul>
+          ${roleTag(person.role, person.grants)}${person.grants ? ` <span class="tag">${esc(plainGrants(person.grants).join(", "))}</span>` : ""}</li>`).join("")}</ul>
       </section>
       <section class="room-group invitations" aria-labelledby="room-invitations">
         <div class="group-heading"><h2 class="group-title" id="room-invitations">Open invitations</h2>
@@ -1060,10 +1097,11 @@ export function roomPage(login: string, detail: MemberRoomDetail, before: number
         </div>`).join("");
   return page(room.name, `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
     <h1>${esc(room.name)}</h1>${documentMarkdown(room.goal, "lead room-goal")}<div class="room-meta">${roomMeta(room)}</div>${roomTabs(room.handle, "overview", room)}${workingContext(room)}
+    ${yourRoleSection(room)}
     <section class="people-section" aria-labelledby="people"><h2 id="people">People</h2>
       <ul class="people-list" role="list">${people.map(person => `<li>
         <strong>${person.github_login ? `@${esc(person.github_login)}` : `GitHub user ${esc(person.github_id)}`}</strong>
-        ${roleTag(person.role)}${person.grants ? ` <span class="tag">${esc(person.grants.split(",").join(", "))}</span>` : ""}</li>`).join("")}</ul>
+        ${roleTag(person.role, person.grants)}${person.grants ? ` <span class="tag">${esc(plainGrants(person.grants).join(", "))}</span>` : ""}</li>`).join("")}</ul>
       ${participants.length ? `<details class="participants"><summary>Agent and CLI participants (${participants.length})</summary>
         <ul class="people-list" role="list">${participants.map(participant => `<li><strong>${esc(participant.name)}</strong>
           ${participant.name !== participant.actor ? `<code class="participant-id">${esc(participant.actor)}</code>` : ""}</li>`).join("")}</ul></details>` : ""}

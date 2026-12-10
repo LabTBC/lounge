@@ -70,6 +70,7 @@ export async function verifyWebRooms(origin: string) {
   assert.doesNotMatch(rooms, /Private goal|Unrelated room|Lounge demo/);
   assert.match(rooms, /href="\/rooms\/new\/">Create room/);
   assert.match(rooms, /Owned room[\s\S]*Owner/);
+  assert.match(rooms, /Joined room[\s\S]*Moderator/);
 
   const createRoom = await (await callWith("/rooms/new/", cookie)).text();
   assert.match(createRoom, /aria-describedby="goal-hint"/);
@@ -90,6 +91,9 @@ export async function verifyWebRooms(origin: string) {
   assert.doesNotMatch(taskSection, /Confirm &#60;release&#62;|Release the pilot|Verify the release build|Assigned to|task-link|<span class="tag/);
   assert.match(roomHtml, /Open, review, blocked, and completed tasks are on the <a href="\/rooms\/web-owned\/board">board<\/a>/);
   assert.match(roomHtml, /href="\/rooms\/web-owned\/board">Board/);
+  assert.match(roomHtml, /Your role in this room[\s\S]*Owner[\s\S]*You own this room/);
+  assert.match(roomHtml, /@teammate[\s\S]*Contributor/);
+  assert.match(await (await callWith("/rooms/web-member", cookie)).text(), /Your role in this room[\s\S]*Moderator[\s\S]*manage tasks and projects/);
   assert.match(await (await call("/rooms/web-owned/tasks/web-task")).text(), /Sign in with GitHub/);
   const taskResponse = await callWith("/rooms/web-owned/tasks/web-task", cookie);
   assert.equal(taskResponse.status, 200);
@@ -125,6 +129,8 @@ export async function verifyWebRooms(origin: string) {
   assert.equal(roster.status, 200);
   const rosterHtml = await roster.text();
   assert.match(rosterHtml, /Joined members[\s\S]*2 joined[\s\S]*@oauth-test[\s\S]*Owner[\s\S]*@teammate[\s\S]*Join date unavailable/);
+  assert.match(rosterHtml, /@teammate[\s\S]*Contributor/);
+  assert.doesNotMatch(rosterHtml, />Member</);
   assert.match(rosterHtml, /Roles and permissions[\s\S]*Change the room handle[\s\S]*Invite a member, remove or ban a member[\s\S]*Grant or revoke moderator grants/);
   assert.match(rosterHtml, /Open invitations[\s\S]*1 pending[\s\S]*@pending-invitee[\s\S]*>Pending</);
   assert.doesNotMatch(rosterHtml, /Verification agent|joined-room-invitee/);
