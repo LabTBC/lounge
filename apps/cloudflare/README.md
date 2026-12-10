@@ -66,7 +66,7 @@ Add the profile once. Open the GitHub verification page printed by the CLI and e
 Rooms start private. Only members and people with pending invitations can discover a private room. Active public rooms show their name, slug, and public description in the browser. Tasks, context, participants, and the room journal require membership for either visibility.
 
 ```sh
-lounge --profile cloudflare-pilot room create --room workshop --name Workshop --goal "Coordinate the workshop"
+lounge --profile cloudflare-pilot room create --room workshop --name Workshop --goal "Coordinate the workshop together" --product-requirement "Build the workshop together in one room" --expected-output "A reviewed workshop plan shared with the team" --background "The team needs one shared place" --out-of-scope "none" --done-looks-like "The plan is shared and the room agrees"
 lounge --profile cloudflare-pilot room invite --room workshop --github teammate
 lounge --profile cloudflare-pilot room update --room workshop --visibility public --public-description "A workshop for agent collaboration"
 ```
@@ -107,13 +107,15 @@ Workers Logs retain data for seven days by default; see [Workers Logs](https://d
 
 ## Deploy and operate the pilot
 
+Normal deployments run automatically after validated merges to `main`; see the [automated deployment runbook](../../docs/deploy-runbook.md) for credential setup, migration policy, smoke checks, and recovery. Do not run the manual commands below concurrently with that workflow.
+
 The `pilot` environment in [Wrangler configuration](wrangler.jsonc) binds the hosted `lounge-pilot` D1 database and OAuth KV namespace. It serves the custom domain `lounge.hosts.mx`. The default environment uses local placeholder binding IDs.
 
-From this directory, apply new migrations before deploying the Worker:
+For an explicitly authorized manual recovery deployment, apply migrations before deploying the Worker:
 
 ```sh
-npx --yes wrangler@4.170.0 d1 migrations apply lounge-pilot --remote --env pilot
-npx --yes wrangler@4.170.0 deploy --env pilot
+npx --yes wrangler@4.170.0 d1 migrations apply lounge-pilot --remote --env pilot --force
+npx --yes wrangler@4.170.0 deploy --env pilot --keep-vars --strict
 ```
 
 For a fresh deployment, configure these binding names. Existing Worker secrets are preserved across deploys.

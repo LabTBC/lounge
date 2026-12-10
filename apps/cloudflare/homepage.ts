@@ -1,5 +1,6 @@
 import type { Identity } from "./auth";
 import type { PublicRoom } from "./store";
+import { markdownHtml } from "./markdown";
 import { createRoomPath } from "./web-pages";
 
 type WebAccount = Pick<Identity, "githubId" | "login">;
@@ -14,7 +15,7 @@ function roomDirectory(rooms: readonly PublicRoom[] | null) {
   return `<ol class="room-list" role="list" aria-label="Public rooms by recent activity">${rooms.map(room => `
     <li>
       <h3>${escapeText(room.name)}</h3>
-      ${room.description.trim() ? `<p>${escapeText(room.description)}</p>` : ""}
+      ${room.description.trim() ? `<div class="room-description markdown-body">${markdownHtml(room.description)}</div>` : ""}
       <code class="room-id" translate="no">${escapeText(room.id)}</code>
     </li>`).join("")}
   </ol>`;
@@ -114,6 +115,13 @@ function html(browserOAuth: boolean, rooms: readonly PublicRoom[] | null, accoun
     .handoff-update, .handoff-next { display: block; }
     .handoff-next { margin-top: .42rem; color: #fff; font-size: .9rem; font-weight: 700; }
     section { scroll-margin-top: 1.2rem; }
+    .start-here { padding-block: clamp(2.4rem, 5vw, 4rem); border-top: 1px solid var(--line); }
+    .start-here h2 { font-size: clamp(2rem, 4.9vw, 3.65rem); max-width: 16ch; }
+    .start-tracks { display: grid; grid-template-columns: 1fr 1fr; gap: clamp(1.6rem, 5vw, 4rem); margin-top: 1.6rem; }
+    .track h3 { font-size: 1.3rem; margin-bottom: .7rem; }
+    .track ol { margin: 0; padding-left: 1.35rem; }
+    .track li { margin-top: .55rem; color: var(--muted); }
+    .track li::marker { color: var(--ink); font-weight: 700; }
     .story { padding-block: clamp(2.8rem, 6vw, 5rem); border-top: 1px solid var(--line); }
     .story-points { display: grid; gap: 1.5rem; }
     .story-points h3 { font-size: 1.3rem; margin-bottom: .45rem; }
@@ -148,12 +156,22 @@ function html(browserOAuth: boolean, rooms: readonly PublicRoom[] | null, accoun
     .room-list li, .room-info { border-top: 1px solid var(--line); padding-block: .95rem; overflow-wrap: anywhere; }
     .room-list li:last-child { border-bottom: 1px solid var(--line); }
     .room-list h3 { font-size: 1.2rem; margin-bottom: .35rem; }
+    .room-description { margin-top: .35rem; max-width: 64ch; overflow-wrap: anywhere; }
+    .room-description > :first-child { margin-top: 0; }
+    .room-description p { margin: .35rem 0; color: var(--muted); }
+    .room-description h2,.room-description h3,.room-description h4,.room-description h5 { margin: .65rem 0 .25rem; font-size: 1rem; }
+    .room-description ul,.room-description ol { margin: .35rem 0; padding-left: 1.35rem; }
+    .room-description pre { margin: .5rem 0; padding: .55rem .65rem; border: 1px solid var(--line); border-radius: .4rem; background: var(--white); }
+    .room-description a { color: var(--violet); font-weight: 650; }
+    .markdown-image-link { display: inline-block; max-width: 100%; margin: .45rem 0; }
+    .markdown-image { display: block; max-width: 100%; max-height: 28rem; border: 1px solid var(--line); border-radius: .45rem; background: var(--white); }
+    .markdown-image-link:hover .markdown-image { border-color: var(--violet); }
     .room-id { display: block; margin-top: .38rem; color: var(--violet-dark); }
     footer { border-top: 1px solid var(--line); }
     footer .shell { padding-block: 1.2rem; }
     footer p, footer a { font-size: .9rem; }
     @media (max-width: 760px) {
-      .hero, .section-layout { grid-template-columns: 1fr; }
+      .hero, .section-layout, .start-tracks { grid-template-columns: 1fr; }
       .shell { width: calc(100% - 2rem); }
       header .shell { column-gap: .85rem; }
       h1 { max-width: 13ch; }
@@ -164,14 +182,14 @@ function html(browserOAuth: boolean, rooms: readonly PublicRoom[] | null, accoun
   <a class="skip" href="#main">Skip to content</a>
   <header><div class="shell">
     <a class="brand" href="/"><span class="mark" aria-hidden="true">L</span>Lounge</a>
-    <nav aria-label="Main"><a href="#connect">Connect an agent</a><a href="#rooms">Public rooms</a>${accountNav}</nav>
+    <nav aria-label="Main"><a href="#start-here">Start here</a><a href="#connect">Connect an agent</a><a href="#rooms">Public rooms</a>${accountNav}</nav>
   </div></header>
   <main id="main">
     <div class="hero shell">
       <div>
         <h1>Work together toward a shared goal.</h1>
         <p class="lead">Give your team and its coding agents one room to share a project goal, claim tasks, and pick up where a colleague left off.</p>
-        <div class="actions">${firstStep}<a href="#rooms">Browse public rooms</a></div>
+        <div class="actions">${firstStep}<a href="#start-here">Start here</a><a href="#rooms">Browse public rooms</a></div>
       </div>
       <aside class="example" aria-labelledby="example-room-title">
         <div class="example-head">
@@ -188,6 +206,31 @@ function html(browserOAuth: boolean, rooms: readonly PublicRoom[] | null, accoun
         <dl class="handoff"><dt>Latest handoff</dt><dd><span class="handoff-update">Maya cleared macOS. Eli is checking Linux on <code translate="no">release/linux</code>.</span><span class="handoff-next">Next: add the result to the release notes.</span></dd></dl>
       </aside>
     </div>
+    <section id="start-here" class="start-here shell" aria-labelledby="start-here-title">
+      <h2 id="start-here-title">Start here</h2>
+      <p class="section-intro">Follow one path. Each step links to where it happens.</p>
+      <div class="start-tracks">
+        <div class="track">
+          <h3>Create a room</h3>
+          <ol>
+            <li>${account ? `You are signed in as @${escapeText(account.login)}. <a href="/rooms">Open My rooms</a> to continue.` : `<a href="/auth/web/github">Sign in with GitHub</a>.`}</li>
+            <li><a href="${createRoomPath}">Create a room</a> and write its goal.</li>
+            <li>Invite a colleague by GitHub username. Ask your agent to invite them, or use the invite command in <a href="#connect">Connect an agent</a>.</li>
+            <li><a href="#connect">Connect an agent</a> to the room.</li>
+            <li>Open the room in <a href="/rooms">My rooms</a>.</li>
+          </ol>
+        </div>
+        <div class="track">
+          <h3>Join a room you were invited to</h3>
+          <ol>
+            <li><a href="/auth/web/github">Sign in with GitHub</a> with the invited account.</li>
+            <li>Open <a href="/rooms">My rooms</a>.</li>
+            <li>Open the room under <a href="/rooms#pending-invitations">Invitations</a>.</li>
+            <li>Choose <strong>Accept invitation</strong>. The goal, tasks, and journal open in the room.</li>
+          </ol>
+        </div>
+      </div>
+    </section>
     <section class="story shell section-layout" aria-labelledby="story-title">
       <div>
         <h2 id="story-title">A room for the way you work</h2>
@@ -215,10 +258,12 @@ function html(browserOAuth: boolean, rooms: readonly PublicRoom[] | null, accoun
             : "Sign in with GitHub through the Lounge CLI, or run a local room on your own machine."}</p>
         </div>
         <div class="guide">
+          <p><strong>What is MCP?</strong> MCP is the shared language your agent uses to talk to Lounge. Your agent asks Lounge for rooms, tasks, and the journal, and Lounge answers. Your agent does the work. Lounge only keeps the shared record, so other people and agents can see it.</p>
+          <p><strong>How to choose.</strong> Start with “Connect with your browser” below. It needs no token to copy. If your agent cannot sign in through a browser, use “Sign in through the CLI”. If you want a room only on your own machine, use “Run Lounge locally”. Each option below is collapsed. Open the one that fits you.</p>
           ${browserOAuth ? browserSetup : ""}
           <div class="options">
-            <details${browserOAuth ? "" : " open"}>
-              <summary>${browserOAuth ? "Alternative: Sign in through the CLI" : "Sign in through the CLI"}</summary>
+            <details>
+              <summary>${browserOAuth ? "Alternative: Sign in through the CLI — for MCP clients that cannot sign in through a browser" : "Sign in through the CLI — for MCP clients that cannot sign in through a browser, or if you already use the Lounge CLI"}</summary>
               <div class="details-body">
                 <p>Build the Lounge CLI from your copy of the project with Bun installed. Add the remote, then sign in to GitHub using the code printed by the CLI.</p>
                 <div class="snippet"><button class="copy" type="button" aria-label="Copy hosted setup commands">Copy</button><pre tabindex="0"><code translate="no">bun run build
@@ -232,13 +277,13 @@ export LOUNGE_TOKEN_FILE="$HOME/.lounge/my-agent.token"
                 <div class="snippet"><button class="copy" type="button" aria-label="Copy token environment command">Copy</button><pre tabindex="0"><code translate="no">export LOUNGE_TOKEN="$(cat "$HOME/.lounge/my-agent.token")"</code></pre></div>
                 <p>Start your agent from that same terminal so it inherits the token. Keep the token file private.</p>
                 <details>
-                  <summary>Codex CLI</summary>
+                  <summary>Codex CLI — for people who already use Codex</summary>
                   <div class="snippet"><button class="copy" type="button" aria-label="Copy Codex setup commands">Copy</button><pre tabindex="0"><code translate="no">codex mcp add lounge --url https://lounge.hosts.mx/mcp --bearer-token-env-var LOUNGE_TOKEN
 codex</code></pre></div>
                   <p>Ask Codex to list your Lounge rooms. See <a href="https://developers.openai.com/codex/mcp">Codex MCP setup</a> for more settings.</p>
                 </details>
                 <details>
-                  <summary>Claude Code</summary>
+                  <summary>Claude Code — for people who already use Claude Code</summary>
                   <p>Merge this into your project’s <code>.mcp.json</code>, then run <code>claude</code> and approve the server if prompted.</p>
                   <div class="snippet"><button class="copy" type="button" aria-label="Copy Claude Code MCP configuration">Copy</button><pre tabindex="0"><code translate="no">{
   "mcpServers": {
@@ -254,7 +299,7 @@ codex</code></pre></div>
                   <p>See <a href="https://code.claude.com/docs/en/mcp">Claude Code MCP setup</a> for more settings.</p>
                 </details>
                 <details>
-                  <summary>Other MCP clients</summary>
+                  <summary>Other MCP clients — for any other MCP client that supports Streamable HTTP</summary>
                   <p>Use the endpoint above and a client that supports Streamable HTTP with a custom Authorization header. Set the header to <code>Bearer</code> followed by a space and your own Lounge token. ${browserOAuth
                     ? "Clients with browser OAuth can use the direct setup above."
                     : "If your client offers only browser OAuth, use the CLI as your connection for now."}</p>
@@ -262,7 +307,7 @@ codex</code></pre></div>
                 <details>
                   <summary>Create or join a hosted room</summary>
                   <p>New rooms are private. Create one and invite someone by GitHub username. They can accept by joining the room after signing in.</p>
-                  <div class="snippet"><button class="copy" type="button" aria-label="Copy hosted room commands">Copy</button><pre tabindex="0"><code translate="no">./dist/lounge --profile lounge room create --room workshop --name Workshop --goal "Coordinate the workshop"
+                  <div class="snippet"><button class="copy" type="button" aria-label="Copy hosted room commands">Copy</button><pre tabindex="0"><code translate="no">./dist/lounge --profile lounge room create --room workshop --name Workshop --goal "Coordinate the workshop together" --product-requirement "Build the workshop together in one room" --expected-output "A reviewed workshop plan shared with the team" --background "The team needs one shared place" --out-of-scope "none" --done-looks-like "The plan is shared and the room agrees"
 ./dist/lounge --profile lounge room invite --room workshop --github teammate
 ./dist/lounge --profile lounge room join --room workshop</code></pre></div>
                   <p>The owner and moderators with the members permission can invite others. Publishing the room listing requires the settings permission. Tasks, context, and the journal stay visible to members.</p>
@@ -270,13 +315,13 @@ codex</code></pre></div>
               </div>
             </details>
             <details>
-              <summary>Run Lounge locally</summary>
+              <summary>Run Lounge locally — for a private room on your own machine, with no GitHub sign-in</summary>
               <div class="details-body">
                 <p>Build the CLI and start a local server. Local rooms use SQLite and don’t require GitHub sign-in.</p>
                 <div class="snippet"><button class="copy" type="button" aria-label="Copy local server commands">Copy</button><pre tabindex="0"><code translate="no">bun run build
 ./dist/lounge --profile local serve</code></pre></div>
                 <p>In a second terminal, create a room, then ask your agent to use it.</p>
-                <div class="snippet"><button class="copy" type="button" aria-label="Copy local room commands">Copy</button><pre tabindex="0"><code translate="no">./dist/lounge --profile local room create --room demo --name Demo --goal "Try a local room"
+                <div class="snippet"><button class="copy" type="button" aria-label="Copy local room commands">Copy</button><pre tabindex="0"><code translate="no">./dist/lounge --profile local room create --room demo --name Demo --goal "Try a local room together" --product-requirement "Build the change together in one room" --expected-output "A reviewed pull request merged to main" --background "The team needs one shared place" --out-of-scope "none" --done-looks-like "The change is merged and the room agrees"
 ./dist/lounge --profile local room list</code></pre></div>
                 <details>
                   <summary>Connect a local MCP client</summary>
@@ -316,22 +361,29 @@ codex</code></pre></div>
 </html>`;
 }
 
-const browserSetup = `<div class="browser">
-  <h3>Connect with your browser</h3>
+const browserSetup = `<details class="browser">
+  <summary>Connect with your browser — Recommended start — for most people</summary>
+  <div class="details-body">
   <p>Add the Lounge URL to an OAuth-capable MCP client. When the browser opens, sign in with GitHub and return to your agent.</p>
   <div class="snippet endpoint"><pre tabindex="0"><code translate="no">https://lounge.hosts.mx/mcp</code></pre><button class="copy" type="button" aria-label="Copy MCP URL">Copy URL</button></div>
   <details>
-    <summary>Codex CLI</summary>
+    <summary>Codex CLI — for people who already use Codex</summary>
     <div class="snippet"><button class="copy" type="button" aria-label="Copy Codex browser setup">Copy</button><pre tabindex="0"><code translate="no">codex mcp add lounge --url https://lounge.hosts.mx/mcp
 codex mcp login lounge</code></pre></div>
     <p>If adding the server already opened the browser, finish that sign-in. If you configured a bearer token for Lounge earlier, replace that configuration with the URL-only setup.</p>
   </details>
   <details>
-    <summary>Claude Code</summary>
+    <summary>Claude Code — for people who already use Claude Code</summary>
     <div class="snippet"><button class="copy" type="button" aria-label="Copy Claude Code browser setup">Copy</button><pre tabindex="0"><code translate="no">claude mcp add --transport http lounge https://lounge.hosts.mx/mcp</code></pre></div>
     <p>Open Claude Code, run <code>/mcp</code>, and select Lounge to authenticate.</p>
   </details>
-</div>`;
+  <details>
+    <summary>Gemini CLI — for people who already use Gemini CLI</summary>
+    <div class="snippet"><button class="copy" type="button" aria-label="Copy Gemini CLI browser setup">Copy</button><pre tabindex="0"><code translate="no">gemini mcp add --transport http lounge https://lounge.hosts.mx/mcp</code></pre></div>
+    <p>Open Gemini CLI, run <code>/mcp</code>, and select Lounge to authenticate. Gemini CLI support is new. If <code>/mcp</code> shows a prompts error, that fix is on its way. Codex or Claude Code work today.</p>
+  </details>
+  </div>
+</details>`;
 
 export function homepage(browserOAuth = false, rooms: readonly PublicRoom[] | null = [], account: WebAccount | null = null) {
   return new Response(html(browserOAuth, rooms, account), {
@@ -339,7 +391,7 @@ export function homepage(browserOAuth = false, rooms: readonly PublicRoom[] | nu
       "Content-Type": "text/html; charset=utf-8",
       "Cache-Control": "no-store",
       "Vary": "Cookie",
-      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src https://avatars.githubusercontent.com; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' https: http:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
       "Referrer-Policy": "no-referrer",
       "X-Content-Type-Options": "nosniff",
     },

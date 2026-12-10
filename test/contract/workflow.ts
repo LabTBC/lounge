@@ -12,11 +12,11 @@ export async function verifyWorkflow(cli: Client) {
   const build = `build-${tag}`;
   const review = `review-${tag}`;
   for (const room of [build, review]) {
-    await ok("room", "create", "--room", room, "--name", room, "--goal", "Ship a change", "--context", "Use worktrees");
+    await ok("room", "create", "--room", room, "--name", room, "--goal", "Ship a change together", "--product-requirement", "Build the change together in one room", "--expected-output", "A reviewed pull request merged to main", "--background", "The team needs one shared place", "--out-of-scope", "none", "--done-looks-like", "The change is merged and the room agrees", "--context", "Use worktrees");
     await ok("room", "join", "--room", room, "--actor", "agent-a");
   }
-  expect((await cli("room", "create", "--room", build, "--name", "Duplicate", "--goal", "Try again")).data.code).toBe("conflict");
-  expect((await ok("room", "list")).map(x => x.id)).toContain(build);
+  expect((await cli("room", "create", "--room", build, "--name", "Duplicate", "--goal", "Try again with a duplicate", "--product-requirement", "Build the change together in one room", "--expected-output", "A reviewed pull request merged to main", "--background", "The team needs one shared place", "--out-of-scope", "none", "--done-looks-like", "The change is merged and the room agrees")).data.code).toBe("conflict");
+  expect((await ok("room", "list")).rooms.map(x => x.id)).toContain(build);
   await ok("room", "update", "--room", build, "--context", "Use a separate worktree", "--goal", "Ship safely");
   await ok("room", "join", "--room", build, "--actor", "agent-a", "--name", "Agent A");
   await ok("room", "join", "--room", build, "--actor", "agent-b");
@@ -47,7 +47,7 @@ export async function verifyWorkflow(cli: Client) {
   expect(task).toMatchObject({ status: "open", owner: null, description: "Run the suite" });
   const editable = await ok("task", "create", "--room", build, "--actor", "agent-a", "--title", "Search target");
   expect(await ok("task", "update", "--room", build, "--task", editable.id, "--actor", "agent-a", "--description", "Distinctive handoff")) .toMatchObject({ description: "Distinctive handoff", status: "open", owner: null });
-  expect((await ok("task", "list", "--room", build, "--query", "distinctive", "--limit", "5")).map(x => x.id)).toEqual([editable.id]);
+  expect((await ok("task", "list", "--room", build, "--query", "distinctive", "--limit", "5")).tasks.map(x => x.id)).toEqual([editable.id]);
   expect((await ok("task", "show", "--room", build, "--task", editable.id)).activity.at(-1).kind).toBe("task_updated");
   const args = ["--room", build, "--task", task.id];
   expect((await cli("task", "show", "--room", review, "--task", task.id)).data.code).toBe("not_found");
@@ -81,10 +81,10 @@ export async function verifyWorkflow(cli: Client) {
   await ok("task", "review", ...args, "--actor", winner, "--submission", submission, "--decision", "approve", "--message", "Reviewed and accepted");
   await ok("room", "log", "--room", build, "--actor", other, "--message", "Ready for review");
   await ok("room", "update", "--room", review, "--status", "closed");
-  expect((await ok("room", "list")).map(x => x.id)).not.toContain(review);
-  expect((await ok("room", "list", "--all")).map(x => x.id)).toContain(review);
+  expect((await ok("room", "list")).rooms.map(x => x.id)).not.toContain(review);
+  expect((await ok("room", "list", "--all")).rooms.map(x => x.id)).toContain(review);
   expect((await cli("room", "join", "--room", review, "--actor", "agent-b")).data.code).toBe("conflict");
-  expect(await ok("task", "list", "--room", review)).toEqual([]);
+  expect(await ok("task", "list", "--room", review)).toEqual({ tasks: [] });
 
   const saved = await ok("task", "show", ...args);
   expect(saved).toMatchObject({ status: "complete", owner: null, room_context: roomContext });
@@ -93,9 +93,9 @@ export async function verifyWorkflow(cli: Client) {
   ]);
   expect(saved.activity[3].message).toBe("Waiting for input; next action: check with user");
   const journal = await ok("room", "journal", "--room", build);
-  expect(journal.filter(x => x.task === task.id)).toEqual(saved.activity);
-  expect(journal.filter(x => x.kind === "room_left")).toHaveLength(0);
-  expect(journal.at(-1).message).toBe("Ready for review");
+  expect(journal.entries.filter(x => x.task === task.id)).toEqual(saved.activity);
+  expect(journal.entries.filter(x => x.kind === "room_left")).toHaveLength(0);
+  expect(journal.entries.at(-1).message).toBe("Ready for review");
   const kb = ["--room", build, "--actor", other];
   const entry = await ok("knowledge", "save", ...kb, "--title", "Release plan", "--keywords", "architecture, distribución",
     "--body", "Use a staging environment");
@@ -107,6 +107,6 @@ export async function verifyWorkflow(cli: Client) {
   const updated = await ok("knowledge", "save", ...kb, "--entry", entry.id, "--title", "Release plan", "--keywords", "deployment",
     "--body", "Use a canary environment");
   expect((await ok("knowledge", "search", ...kb, "--query", "staging")).entries).toEqual([]);
-  expect((await ok("room", "journal", "--room", build)).at(-1)).toMatchObject({ kind: "knowledge_saved", actor: other, message: "Release plan" });
+  expect((await ok("room", "journal", "--room", build)).entries.at(-1)).toMatchObject({ kind: "knowledge_saved", actor: other, message: "Release plan" });
   return { args, saved, kb, entry: updated };
 }

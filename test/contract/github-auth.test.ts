@@ -13,9 +13,12 @@ function fixtures(includeJoinDates = true, invitationLog?: InvitationLogWriter) 
   db.exec("PRAGMA foreign_keys = ON");
   for (const migration of ["0001_demo.sql", "0002_workflow.sql", "0003_auth.sql", "0004_room_access.sql",
     "0005_web_sessions.sql", "0006_room_activity_attribution.sql", "0007_room_projects.sql", "0008_room_roles.sql",
-    "0009_public_self_join.sql", "0010_room_handles.sql", "0011_room_knowledge.sql", ...(includeJoinDates ? [joinDatesMigration] : [])]) {
+    "0009_public_self_join.sql", "0010_room_handles.sql", "0011_room_knowledge.sql", "0013_room_brief.sql", "0014_task_parent.sql", "0015_task_claim_timestamps.sql", ...(includeJoinDates ? [joinDatesMigration] : [])]) {
     db.exec(readFileSync(join("apps/cloudflare/migrations", migration), "utf8"));
   }
+  // The demo room needs a complete brief: room_invite now refuses
+  // invitations to a room with missing brief answers.
+  db.exec("UPDATE rooms SET context = 'Product requirement: Verify cross-client room and task coordination in the demo room. Expected output: A verified demo room with tasks claimed across clients. Background: The demo room is the shared test fixture. Out of scope: none. Done looks like: Tasks are claimed and logged across clients.' WHERE id = 'demo'");
   function prepare(sql: string) {
     return {
       bind(...args: (string | number | null)[]) {
@@ -40,7 +43,7 @@ function fixtures(includeJoinDates = true, invitationLog?: InvitationLogWriter) 
   const switchableInvitationLog: InvitationLogWriter = (level, event) => activeInvitationLog?.(level, event);
   const worker = createWorker((async (url: string, init?: RequestInit) => {
     if (url.endsWith("/device/code")) {
-      expect((init?.body as URLSearchParams).get("client_id")).toBe("test-app");
+      expect((init?.body as URLSearchParams | undefined)?.get("client_id")).toBe("test-app");
       return Response.json({
         device_code: `device-code-123456789-${++nextId}`, user_code: "ABCD-EFGH",
         verification_uri: "https://github.com/login/device", expires_in: 900, interval: 5,
@@ -48,7 +51,7 @@ function fixtures(includeJoinDates = true, invitationLog?: InvitationLogWriter) 
     }
     if (url.endsWith("/access_token")) {
       tokenRequests++;
-      expect((init?.body as URLSearchParams).get("grant_type")).toBe("urn:ietf:params:oauth:grant-type:device_code");
+      expect((init?.body as URLSearchParams | undefined)?.get("grant_type")).toBe("urn:ietf:params:oauth:grant-type:device_code");
       if (pendingOnce) {
         pendingOnce = false;
         return Response.json({ error: "slow_down", interval: 10 });
@@ -122,7 +125,7 @@ test("GitHub device sign-in issues scoped participant tokens and enforces revoca
     expect(JSON.parse((await join.json()).result.content[0].text).actor).toBe(b.actor);
     expect((await api(b.token, "task_status", { room: "demo", task, status: "blocked", message: "Waiting for owner; next action: ask owner" })).status).toBe(409);
     expect((await api(a.token, "task_status", { room: "demo", task, status: "blocked", message: "Waiting for owner; next action: ask owner" })).status).toBe(200);
-    const history = (await (await api(b.token, "room_journal", { room: "demo" })).json()).result;
+    const history = (await (await api(b.token, "room_journal", { room: "demo" })).json()).result.entries;
     expect(history.at(-1)).toMatchObject({ kind: "task_blocked", actor: a.actor });
     expect(history).toContainEqual(expect.objectContaining({ kind: "room_invited", actor: a.actor, source: "api", message: "Invited @user-102" }));
     expect(history).toContainEqual(expect.objectContaining({ kind: "room_joined", actor: b.actor, source: "mcp" }));
@@ -132,14 +135,14 @@ test("GitHub device sign-in issues scoped participant tokens and enforces revoca
     f.allowPoll();
     const c = (await (await poll(uninvited)).json()).result;
     expect(c.actor).toBe("github:103:unknown");
-    const privateRoom = { room: "secret-room", name: "Secret", goal: "Private goal", context: "Private context" };
+    const privateRoom = { room: "secret-room", name: "Secret", goal: "Keep this work private", "product-requirement": "Build the change together in one room", "expected-output": "A reviewed pull request merged to main", background: "The team needs one shared place", "out-of-scope": "none", "done-looks-like": "The change is merged and the room agrees", context: "Private context" };
     expect((await api(a.token, "room_create", privateRoom)).status).toBe(200);
     expect((await api(b.token, "room_show", { room: privateRoom.room })).status).toBe(404);
     expect((await api(a.token, "room_invite", { room: privateRoom.room, github: "user-102" })).status).toBe(200);
     expect((await api(b.token, "room_invite", { room: privateRoom.room, github: "user-103" })).status).toBe(403);
-    const invitedRooms = (await (await api(b.token, "room_list")).json()).result;
+    const invitedRooms = (await (await api(b.token, "room_list")).json()).result.rooms;
     expect(invitedRooms.find(r => r.id === privateRoom.room)).toMatchObject({ access: "invited", goal: null });
-    const invitations = async (token: string) => (await (await api(token, "room_invitations")).json()).result;
+    const invitations = async (token: string) => (await (await api(token, "room_invitations")).json()).result.invitations;
     expect(await invitations(a.token)).toEqual([]);
     expect(await invitations(c.token)).toEqual([]);
     expect(await invitations(b.token)).toEqual([{ id: "secret-room", name: "Secret", visibility: "private" }]);
@@ -154,7 +157,7 @@ test("GitHub device sign-in issues scoped participant tokens and enforces revoca
     expect((await api(a.token, "room_mod_grant", { room: privateRoom.room, github: "user-102", grants: "members" })).status).toBe(200);
     expect((await api(b.token, "room_invite", { room: privateRoom.room, github: "user-103" })).status).toBe(200);
     expect((await api(c.token, "room_join", { room: privateRoom.room })).status).toBe(200);
-    expect((await (await api(c.token, "room_show", { room: privateRoom.room })).json()).result.context).toBe("Private context");
+    expect((await (await api(c.token, "room_show", { room: privateRoom.room })).json()).result.context).toBe(privateRoom.context);
     expect((await api(b.token, "room_update", { room: privateRoom.room, visibility: "public" })).status).toBe(403);
     expect((await api(a.token, "room_update", { room: privateRoom.room, visibility: "public", "public-description": "Curated summary" })).status).toBe(200);
     const request = new Request("https://lounge.example/v1/public/rooms");
@@ -205,6 +208,29 @@ test("hosted invitations authenticate GitHub lookups and report rate limits with
     expect(success.status).toBe(200);
     expect(await success.json()).toMatchObject({ result: { github: "Test-invitee", access: "invited" } });
     expect(pending()).toEqual([["202"]]);
+    const operate = (method: string, github: string) =>
+      f.request("/v1/operations", { method, args: { room: "demo", github } }, token);
+    const resent = await operate("room_invite_resend", "test-invitee");
+    expect(resent.status).toBe(200);
+    expect(await resent.json()).toMatchObject({ result: { github: "Test-invitee", access: "invited", resent: true } });
+    expect(pending()).toEqual([["202"]]);
+    const revoked = await operate("room_invite_revoke", "test-invitee");
+    expect(revoked.status).toBe(200);
+    expect(await revoked.json()).toMatchObject({ result: { github: "Test-invitee", access: "revoked" } });
+    expect(pending()).toEqual([]);
+    expect((await operate("room_invite_resend", "test-invitee")).status).toBe(404);
+    expect((await operate("room_invite_revoke", "test-invitee")).status).toBe(404);
+    const invitedAgain = await invite("test-invitee");
+    expect(invitedAgain.status).toBe(200);
+    expect(await invitedAgain.json()).toMatchObject({ result: { github: "Test-invitee", access: "invited" } });
+    expect(pending()).toEqual([["202"]]);
+    const history = f.db.query("SELECT kind, message FROM activity WHERE room = 'demo' AND kind LIKE 'room_invite%' ORDER BY rowid").all();
+    expect(history).toEqual([
+      { kind: "room_invited", message: "Invited @Test-invitee" },
+      { kind: "room_invited", message: "Invited @Test-invitee" },
+      { kind: "room_invite_revoked", message: "Revoked invitation for @Test-invitee" },
+      { kind: "room_invited", message: "Invited @Test-invitee" },
+    ]);
   } finally {
     f.db.close();
   }
@@ -279,7 +305,7 @@ test("invitation operations emit structured, correlated diagnostics", async () =
 
     const emptyList = await api("room_invitations", {}, b.token);
     expect(emptyList.status).toBe(200);
-    expect(await emptyList.json()).toMatchObject({ result: [] });
+    expect(await emptyList.json()).toMatchObject({ result: { invitations: [] } });
     expect(emptyList.headers.get("X-Lounge-Request-Id")).toBe(lastId());
     expect(log.at(-1)).toEqual({ event: "room_invitations_listed", request_id: lastId(), source: "api", pending_count: 0 });
 
@@ -290,7 +316,7 @@ test("invitation operations emit structured, correlated diagnostics", async () =
     const c = (await (await f.request("/v1/auth/github/poll", { device_code: deviceC })).json()).result;
     const pending = await api("room_invitations", {}, c.token);
     expect(pending.status).toBe(200);
-    expect(await pending.json()).toMatchObject({ result: [{ id: "demo" }] });
+    expect(await pending.json()).toMatchObject({ result: { invitations: [{ id: "demo" }] } });
     expect(log.at(-1)).toEqual({ event: "room_invitations_listed", request_id: lastId(), source: "api", pending_count: 1 });
 
     const mcp = await f.request("/mcp", {
@@ -344,7 +370,9 @@ test("My rooms invitation listing emits web-source diagnostics", async () => {
   try {
     Object.assign(f.env, { GITHUB_CLIENT_SECRET: "test-secret", MCP_OAUTH_ORIGIN: "https://lounge.example", OAUTH_KV: {} });
     f.db.exec(`
-      INSERT INTO rooms (id, name, goal, status, visibility) VALUES ('demo', 'Demo', 'Demo goal', 'active', 'private');
+      -- 0001_demo.sql already seeds room 'demo'; ignore the duplicate so the
+      -- fixture does not fail on the rooms.id primary key.
+      INSERT OR IGNORE INTO rooms (id, name, goal, status, visibility) VALUES ('demo', 'Demo', 'Demo goal', 'active', 'private');
       INSERT INTO room_access (room, github_id, role, github_login) VALUES ('demo', '101', 'owner', 'owner');
       INSERT INTO room_access (room, github_id, role, github_login) VALUES ('demo', '103', 'invited', 'invitee');
       INSERT INTO web_sessions (token_hash, github_id, github_login, expires_at) VALUES ('${await hash("b".repeat(64))}', '103', 'invitee', ${Math.floor(Date.now() / 1000) + 3600});
@@ -411,7 +439,7 @@ test("CLI writes a GitHub-backed token privately and can revoke it", async () =>
     f.db.exec("INSERT INTO room_access (room, github_id, role) VALUES ('cli-invite','101','invited')");
     const invitations = await cli("room", "invitations");
     expect(invitations.exit).toBe(0);
-    expect(JSON.parse(invitations.stdout)).toEqual([{ id: "cli-invite", name: "CLI invitation", visibility: "private" }]);
+    expect(JSON.parse(invitations.stdout)).toEqual({ invitations: [{ id: "cli-invite", name: "CLI invitation", visibility: "private" }] });
     expect((await cli("auth", "revoke")).exit).toBe(0);
     expect((await cli("room", "list")).exit).toBe(1);
   } finally {
@@ -430,7 +458,7 @@ test("homepage selects the first action from a current web session", async () =>
   try {
     const local = await (await worker.fetch(request(), env)).text();
     expect(local).toContain('<a class="primary" href="#connect">Connect an agent</a>');
-    expect(local).not.toContain('href="/auth/web/github"');
+    expect(local).not.toContain('<a class="primary" href="/auth/web/github">Sign in with GitHub</a>');
 
     Object.assign(env, { GITHUB_CLIENT_SECRET: "test-secret", MCP_OAUTH_ORIGIN: new URL(url).origin, OAUTH_KV: {} });
     const anonymous = await (await worker.fetch(new Request(url), env)).text();
@@ -448,7 +476,7 @@ test("homepage selects the first action from a current web session", async () =>
     expect(html).toContain('href="/rooms">My rooms</a>');
     expect(html).toContain('method="post" action="/auth/web/sign-out"');
     expect(html).toContain('<a class="primary" href="/rooms/new/">Create a room</a>');
-    expect(html).not.toContain('href="/auth/web/github"');
+    expect(html).not.toContain('<a class="primary" href="/auth/web/github">Sign in with GitHub</a>');
     const form = await worker.fetch(new Request(new URL("/rooms/new/", url), { headers }), env);
     expect(form.status).toBe(200);
     expect(await form.text()).toContain('aria-describedby="goal-hint"');

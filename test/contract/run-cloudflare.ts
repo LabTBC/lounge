@@ -3,7 +3,6 @@ import { verifyWebRooms } from "./web-rooms";
 import { verifyRoomRoles } from "./roles";
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
-import { join } from "node:path";
 
 const dir = mkdtempSync("/tmp/lounge-d1-test-");
 const socket = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
@@ -69,8 +68,8 @@ async function rooms() {
     body: JSON.stringify({ method: "room_list", args: { all: true } }),
   });
   const body = await res.json();
-  if (!res.ok || !Array.isArray(body.result)) throw new Error("Could not read D1 rooms");
-  return body.result.map(room => room.id).sort();
+  if (!res.ok || !Array.isArray(body.result?.rooms)) throw new Error("Could not read D1 rooms");
+  return body.result.rooms.map(room => room.id).sort();
 }
 
 let worker: ReturnType<typeof start> | undefined;
@@ -112,10 +111,10 @@ try {
     method: "POST", headers: { Authorization: `Bearer ${githubToken}`, "Content-Type": "application/json" },
     body: JSON.stringify({ method, args }),
   });
-  const created = await api("room_create", { room: "directory-test", name: "Directory test", goal: "Private working goal" });
+  const created = await api("room_create", { room: "directory-test", name: "Directory test", goal: "Private working goal", "product-requirement": "Build the change together in one room", "expected-output": "A reviewed pull request merged to main", background: "The team needs one shared place", "out-of-scope": "none", "done-looks-like": "The change is merged and the room agrees" });
   if (!created.ok) throw new Error("Could not create a private D1 room");
   const owned = await (await api("room_list", {})).json();
-  if (!owned.result.some(room => room.id === "directory-test" && room.access === "owner")) {
+  if (!owned.result.rooms.some(room => room.id === "directory-test" && room.access === "owner")) {
     throw new Error("D1 did not grant the creator room membership");
   }
   const directory = async () => (await (await fetch(url + "/v1/public/rooms")).json()).rooms;
@@ -125,30 +124,51 @@ try {
   const listed = (await directory()).find(room => room.id === "directory-test");
   if (listed?.description !== "Public summary" || Object.hasOwn(listed, "goal")) throw new Error("The directory exposed unexpected fields");
 
+  // A signed-in visitor resolves a public room by name; a private room's
+  // name stays unreachable without membership.
+  const visitorToken = "lounge_" + crypto.randomUUID().replaceAll("-", "") + crypto.randomUUID().replaceAll("-", "");
+  const visitorDigest = new Bun.CryptoHasher("sha256").update(visitorToken).digest("hex");
+  const visitorExpires = Math.floor(Date.now() / 1000) + 600;
+  await checked([...wrangler, "d1", "execute", "lounge-prototype", "--local", "--persist-to", dir, "--command",
+    `INSERT INTO lounge_tokens VALUES ('${visitorDigest}', '202', 'd1-visitor', 'github:202:api', ${visitorExpires})`], { cwd, env: localEnv });
+  const visitorApi = (method: string, args: object) => fetch(url + "/v1/operations", {
+    method: "POST", headers: { Authorization: `Bearer ${visitorToken}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ method, args }),
+  });
+  const publicByName = await (await visitorApi("room_show", { room: "Directory test" })).json();
+  if (!publicByName.ok || publicByName.result?.id !== "directory-test") {
+    throw new Error("A signed-in visitor could not resolve a public room by name");
+  }
+  const privateByName = await (await visitorApi("room_show", { room: "Integration smoke test" })).json();
+  if (privateByName.ok) throw new Error("A visitor resolved a private room by name");
+
   if (!(await authRequest("/v1/auth/revoke", githubToken)).ok) throw new Error("Could not revoke the D1 token");
   if ((await authRequest("/v1/auth/whoami", githubToken)).status !== 401) throw new Error("Revoked D1 token still worked");
   console.log("D1 resolved and revoked an individual token and rejected the demo token in GitHub mode");
   await stop(worker);
   await checked([...wrangler, "d1", "execute", "lounge-prototype", "--local", "--persist-to", dir, "--command", `
-    INSERT INTO rooms (id, name, goal, status, visibility) VALUES
-      ('web-owned', 'Owned room', 'Get the build ready', 'active', 'private'),
-      ('web-member', 'Joined room', 'Review the guide', 'active', 'public'),
-      ('web-closed', 'Closed workshop', 'Review the last release', 'closed', 'public'),
-      ('web-invited', 'Invited room', 'Private goal', 'active', 'private'),
-      ('web-unrelated', 'Unrelated room', 'Private goal', 'active', 'private');
+    INSERT INTO rooms (id, name, goal, context, status, visibility) VALUES
+      ('web-owned', 'Owned room', 'Get the build ready', 'Product requirement: Ship a verified release build. Expected output: A release checklist with every check signed off, filed in the room. Background: The team ships monthly. Out of scope: none. Done looks like: Every check on the list is signed off.', 'active', 'private'),
+      ('web-member', 'Joined room', 'Review the guide', '', 'active', 'public'),
+      ('web-closed', 'Closed workshop', 'Review the last release', '', 'closed', 'public'),
+      ('web-invited', 'Invited room', 'Private goal', 'Product requirement: Draft the first version of the guide. Expected output: A draft guide, posted in the room journal. Background: none. Out of scope: Publishing the guide. Done looks like: The draft is posted and reviewed.', 'active', 'private'),
+      ('web-unrelated', 'Unrelated room', 'Private goal', '', 'active', 'private');
     INSERT INTO room_access (room, github_id, role, grants, mod_rank) VALUES
       ('web-owned','501','owner',NULL,0), ('web-member','501','member','content',1),
       ('web-closed','501','owner',NULL,0), ('web-invited','501','invited',NULL,NULL);
     INSERT INTO tasks (id, room, title, description, status)
-      VALUES ('web-task', 'web-owned', 'Confirm <release>', 'Verify the release build', 'in_progress');
+      VALUES ('web-task', 'web-owned', 'Confirm <release>', 'Verify the release build', 'in_progress'),
+      ('web-open-task', 'web-invited', 'Pick a first task', 'A first task to claim', 'open'),
+        ('web-complete', 'web-owned', 'Release the pilot', 'Ship the pilot to production', 'complete');
     INSERT INTO room_projects (id, room, name, status) VALUES
       ('web-archived-project', 'web-owned', 'Archived work', 'archived');
     INSERT INTO web_sessions (token_hash, github_id, github_login, expires_at) VALUES
       ('${new Bun.CryptoHasher("sha256").update("b".repeat(64)).digest("hex")}', '504', 'web-visitor', unixepoch() + 3600),
-      ('${new Bun.CryptoHasher("sha256").update("c".repeat(64)).digest("hex")}', '503', 'pending-invitee', unixepoch() + 3600);
+      ('${new Bun.CryptoHasher("sha256").update("c".repeat(64)).digest("hex")}', '503', 'pending-invitee', unixepoch() + 3600),
+      ('${new Bun.CryptoHasher("sha256").update("d".repeat(64)).digest("hex")}', '506', 'second-invitee', unixepoch() + 3600);
     INSERT INTO room_access (room, github_id, github_login, role) VALUES
       ('web-owned','502','teammate','member'), ('web-owned','503','pending-invitee','invited'),
-      ('web-member','505','joined-room-invitee','invited');
+      ('web-owned','506','second-invitee','invited'), ('web-member','505','joined-room-invitee','invited');
     WITH RECURSIVE old_events(n) AS (VALUES (1) UNION ALL SELECT n + 1 FROM old_events WHERE n < 31)
     INSERT INTO activity (room, actor, kind, message)
       SELECT 'web-closed', 'legacy-agent', 'room_note', 'Archived entry ' || n FROM old_events;
@@ -162,22 +182,26 @@ try {
 
   await stop(worker);
   const roleToken = () => "lounge_" + crypto.randomUUID().replaceAll("-", "") + crypto.randomUUID().replaceAll("-", "");
-  const rolesTokens = { owner: roleToken(), full: roleToken(), content: roleToken(), member: roleToken(), joiner: roleToken() };
+  const rolesTokens = { owner: roleToken(), full: roleToken(), content: roleToken(), settings: roleToken(), members: roleToken(), member: roleToken(), joiner: roleToken() };
   const tokenDigest = (token: string) => new Bun.CryptoHasher("sha256").update(token).digest("hex");
   const rolesExpiry = Math.floor(Date.now() / 1000) + 600;
   await checked([...wrangler, "d1", "execute", "lounge-prototype", "--local", "--persist-to", dir, "--command", `
-    INSERT INTO rooms (id, name, goal, status, visibility) VALUES
-      ('roles-test', 'Roles test', 'Verify room roles', 'active', 'private');
+    INSERT INTO rooms (id, name, goal, context, status, visibility) VALUES
+      ('roles-test', 'Roles test', 'Verify room roles', 'Product requirement: Verify room roles in the test room. Expected output: A verified roles matrix. Background: The roles test fixture. Out of scope: none. Done looks like: Every grant and hierarchy check passes.', 'active', 'private');
     INSERT INTO room_access (room, github_id, role, grants, mod_rank, github_login) VALUES
       ('roles-test','101','owner',NULL,0,'room-owner'),
       ('roles-test','601','member','content,members,settings',1,'mod-full'),
       ('roles-test','602','member','content',2,'mod-content'),
+      ('roles-test','606','member','settings',3,'mod-settings'),
+      ('roles-test','607','member','members',4,'mod-members'),
       ('roles-test','603','member',NULL,NULL,'plain-member'),
       ('roles-test','604','banned',NULL,NULL,'banned-user');
     INSERT INTO lounge_tokens (token_hash, github_id, github_login, actor, expires_at) VALUES
       ('${tokenDigest(rolesTokens.owner)}','101','room-owner','github:101:api',${rolesExpiry}),
       ('${tokenDigest(rolesTokens.full)}','601','mod-full','github:601:api',${rolesExpiry}),
       ('${tokenDigest(rolesTokens.content)}','602','mod-content','github:602:api',${rolesExpiry}),
+      ('${tokenDigest(rolesTokens.settings)}','606','mod-settings','github:606:api',${rolesExpiry}),
+      ('${tokenDigest(rolesTokens.members)}','607','mod-members','github:607:api',${rolesExpiry}),
       ('${tokenDigest(rolesTokens.member)}','603','plain-member','github:603:api',${rolesExpiry}),
       ('${tokenDigest(rolesTokens.joiner)}','605','self-joiner','github:605:api',${rolesExpiry});
   `], { cwd, env: localEnv });
