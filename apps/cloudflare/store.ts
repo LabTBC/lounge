@@ -121,9 +121,12 @@ export type MemberRoomKnowledge = NonNullable<Awaited<ReturnType<typeof memberRo
 
 export async function memberRoomDetail(db: D1, githubId: string, roomId: string, before: number | null) {
   const pageSize = 30;
-  const [room, tasks, projects, people, participants, events] = await db.batch([
+  // The overview lists root tickets in development; a root's children are
+  // summarised by childCounts so a parent never looks finished while a
+  // child underneath is still open, blocked, or in review.
+  const [room, tasks, projects, people, participants, events, childCounts] = await db.batch([
     db.prepare(`SELECT ${memberFields} ${joinedRooms} AND r.id = ?`).bind(githubId, roomId),
-    db.prepare(`SELECT t.id, t.title, t.status, t.project_id, t.owner, m.name AS owner_name
+    db.prepare(`SELECT t.id, t.title, t.status, t.project_id, t.owner, t.parent_id, m.name AS owner_name
       FROM tasks t
       LEFT JOIN members m ON m.room = t.room AND m.actor = t.owner
       WHERE t.room IN (${allowedRoom}) AND t.archived = 0 ORDER BY t.rowid`).bind(githubId, roomId),
@@ -139,6 +142,8 @@ export async function memberRoomDetail(db: D1, githubId: string, roomId: string,
       LEFT JOIN members ON members.room = activity.room AND members.actor = activity.actor
       WHERE activity.room IN (${allowedRoom}) AND activity.id < coalesce(?, 9223372036854775807)
       ORDER BY activity.id DESC LIMIT ?`).bind(githubId, roomId, before, pageSize + 1),
+    db.prepare(`SELECT parent_id, status, COUNT(*) AS n FROM tasks WHERE room IN (${allowedRoom})
+      AND parent_id IS NOT NULL AND archived = 0 GROUP BY parent_id, status`).bind(githubId, roomId),
   ]);
   const details = room.results[0] as MemberRoom | undefined;
   if (!details) return null;
@@ -146,6 +151,7 @@ export async function memberRoomDetail(db: D1, githubId: string, roomId: string,
   return {
     room: details, tasks: tasks.results as RoomOverviewTask[], projects: projects.results as RoomProject[], people: people.results as RoomPerson[],
     participants: participants.results as RoomParticipant[], history,
+    childCounts: childCounts.results as RoomTaskChildCount[],
     older: events.results.length > pageSize ? history.at(-1)!.id : null,
   };
 }
@@ -170,8 +176,9 @@ export type RoomMembershipRoster = NonNullable<Awaited<ReturnType<typeof roomMem
 export type MemberRoomDetail = NonNullable<Awaited<ReturnType<typeof memberRoomDetail>>>;
 
 export type RoomProject = { id: string; name: string; status: string };
-type BoardTask = RoomTask & { id: string; project_id: string | null; owner_name: string | null };
-export type RoomOverviewTask = { id: string; title: string; status: string; project_id: string | null; owner: string | null; owner_name: string | null };
+type BoardTask = RoomTask & { id: string; project_id: string | null; owner_name: string | null; parent_id: string | null; is_container: number };
+export type RoomOverviewTask = { id: string; title: string; status: string; project_id: string | null; owner: string | null; owner_name: string | null; parent_id: string | null };
+export type RoomTaskChildCount = { parent_id: string; status: string; n: number };
 
 export type RoomTaskDetail = NonNullable<Awaited<ReturnType<typeof memberRoomTask>>>;
 
@@ -186,7 +193,7 @@ export async function memberRoomTask(db: D1, githubId: string, roomId: string, t
     LEFT JOIN room_projects p ON p.id = t.project_id AND p.room = t.room
     LEFT JOIN members m ON m.room = t.room AND m.actor = t.owner
     WHERE t.room IN (${allowedRoom}) AND t.id = ? AND (? = 1 OR t.archived = 0)`)
-    .bind(githubId, roomId, taskId, moderator).first() as (RoomTask & { id: string; project: string | null; owner_name: string | null; submission_id: number | null; submission: string | null }) | null;
+    .bind(githubId, roomId, taskId, moderator).first() as (RoomTask & { id: string; project: string | null; owner_name: string | null; submission_id: number | null; submission: string | null; parent_id: string | null; is_container: number }) | null;
   if (!task) return null;
   const history = await db.prepare(`SELECT id, actor, actor_login, kind, message, created_at, source FROM activity
     WHERE room = ? AND task = ? ORDER BY id`).bind(roomId, taskId).all();
