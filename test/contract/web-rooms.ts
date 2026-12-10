@@ -19,6 +19,8 @@ export async function verifyWebRooms(origin: string) {
   assert.match(docsHtml, /<h1>Lounge guide<\/h1>/);
   assert.match(docsHtml, /How everything relates/);
   assert.match(docsHtml, /<table>/);
+  assert.match(docsHtml, /Contributor/);
+  assert.match(docsHtml, /a contributor does the work in the room/);
   assert.match(docsHtml, /<pre><code>/);
   assert.match(docsHtml, /href="\/docs">Docs<\/a>/);
   assert.match(docsHtml, /href="\/#rooms">Public rooms<\/a>/);
@@ -67,6 +69,7 @@ export async function verifyWebRooms(origin: string) {
   assert.doesNotMatch(groups.map(group => group[2]).join(""), /Invited room/);
   assert.doesNotMatch(rooms, /Private goal|Unrelated room|Lounge demo/);
   assert.match(rooms, /href="\/rooms\/new\/">Create room/);
+  assert.match(rooms, /Owned room[\s\S]*Owner/);
 
   const createRoom = await (await callWith("/rooms/new/", cookie)).text();
   assert.match(createRoom, /aria-describedby="goal-hint"/);
@@ -122,6 +125,7 @@ export async function verifyWebRooms(origin: string) {
   assert.equal(roster.status, 200);
   const rosterHtml = await roster.text();
   assert.match(rosterHtml, /Joined members[\s\S]*2 joined[\s\S]*@oauth-test[\s\S]*Owner[\s\S]*@teammate[\s\S]*Join date unavailable/);
+  assert.match(rosterHtml, /Roles and permissions[\s\S]*Change the room handle[\s\S]*Invite a member, remove or ban a member[\s\S]*Grant or revoke moderator grants/);
   assert.match(rosterHtml, /Open invitations[\s\S]*1 pending[\s\S]*@pending-invitee[\s\S]*>Pending</);
   assert.doesNotMatch(rosterHtml, /Verification agent|joined-room-invitee/);
   const modRoster = await callWith("/rooms/web-member/members", cookie);

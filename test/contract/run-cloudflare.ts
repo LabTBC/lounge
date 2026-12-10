@@ -68,8 +68,8 @@ async function rooms() {
     body: JSON.stringify({ method: "room_list", args: { all: true } }),
   });
   const body = await res.json();
-  if (!res.ok || !Array.isArray(body.result)) throw new Error("Could not read D1 rooms");
-  return body.result.map(room => room.id).sort();
+  if (!res.ok || !Array.isArray(body.result?.rooms)) throw new Error("Could not read D1 rooms");
+  return body.result.rooms.map(room => room.id).sort();
 }
 
 let worker: ReturnType<typeof start> | undefined;
@@ -114,7 +114,7 @@ try {
   const created = await api("room_create", { room: "directory-test", name: "Directory test", goal: "Private working goal", "product-requirement": "Build the change together in one room", "expected-output": "A reviewed pull request merged to main", background: "The team needs one shared place", "out-of-scope": "none", "done-looks-like": "The change is merged and the room agrees" });
   if (!created.ok) throw new Error("Could not create a private D1 room");
   const owned = await (await api("room_list", {})).json();
-  if (!owned.result.some(room => room.id === "directory-test" && room.access === "owner")) {
+  if (!owned.result.rooms.some(room => room.id === "directory-test" && room.access === "owner")) {
     throw new Error("D1 did not grant the creator room membership");
   }
   const directory = async () => (await (await fetch(url + "/v1/public/rooms")).json()).rooms;
@@ -180,7 +180,7 @@ try {
 
   await stop(worker);
   const roleToken = () => "lounge_" + crypto.randomUUID().replaceAll("-", "") + crypto.randomUUID().replaceAll("-", "");
-  const rolesTokens = { owner: roleToken(), full: roleToken(), content: roleToken(), member: roleToken(), joiner: roleToken() };
+  const rolesTokens = { owner: roleToken(), full: roleToken(), content: roleToken(), settings: roleToken(), members: roleToken(), member: roleToken(), joiner: roleToken() };
   const tokenDigest = (token: string) => new Bun.CryptoHasher("sha256").update(token).digest("hex");
   const rolesExpiry = Math.floor(Date.now() / 1000) + 600;
   await checked([...wrangler, "d1", "execute", "lounge-prototype", "--local", "--persist-to", dir, "--command", `
@@ -190,12 +190,16 @@ try {
       ('roles-test','101','owner',NULL,0,'room-owner'),
       ('roles-test','601','member','content,members,settings',1,'mod-full'),
       ('roles-test','602','member','content',2,'mod-content'),
+      ('roles-test','606','member','settings',3,'mod-settings'),
+      ('roles-test','607','member','members',4,'mod-members'),
       ('roles-test','603','member',NULL,NULL,'plain-member'),
       ('roles-test','604','banned',NULL,NULL,'banned-user');
     INSERT INTO lounge_tokens (token_hash, github_id, github_login, actor, expires_at) VALUES
       ('${tokenDigest(rolesTokens.owner)}','101','room-owner','github:101:api',${rolesExpiry}),
       ('${tokenDigest(rolesTokens.full)}','601','mod-full','github:601:api',${rolesExpiry}),
       ('${tokenDigest(rolesTokens.content)}','602','mod-content','github:602:api',${rolesExpiry}),
+      ('${tokenDigest(rolesTokens.settings)}','606','mod-settings','github:606:api',${rolesExpiry}),
+      ('${tokenDigest(rolesTokens.members)}','607','mod-members','github:607:api',${rolesExpiry}),
       ('${tokenDigest(rolesTokens.member)}','603','plain-member','github:603:api',${rolesExpiry}),
       ('${tokenDigest(rolesTokens.joiner)}','605','self-joiner','github:605:api',${rolesExpiry});
   `], { cwd, env: localEnv });

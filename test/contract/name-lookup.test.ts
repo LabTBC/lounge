@@ -58,7 +58,7 @@ test.skipIf(!url || !token)("Hosted rooms, tasks, projects, and knowledge entrie
     expect(await ok("task", "move", "--room", room, "--task", "Move by name", "--actor", "cli-name", "--project", "Launch plan"))
       .toMatchObject({ room, task: task.id, project: project.project });
     expect(await ok("task", "show", "--room", room, "--task", task.id)).toMatchObject({ project_id: project.project });
-    expect((await ok("task", "list", "--room", room, "--project", "launch PLAN")).map(row => row.id)).toEqual([task.id]);
+    expect((await ok("task", "list", "--room", room, "--project", "launch PLAN")).tasks.map(row => row.id)).toEqual([task.id]);
     expect(await ok("project", "archive", "--room", room, "--project", "Launch plan")).toMatchObject({ project: project.project, status: "archived" });
     expect(await ok("project", "restore", "--room", room, "--project", "Launch plan")).toMatchObject({ project: project.project, status: "active" });
 

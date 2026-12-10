@@ -131,7 +131,7 @@ export function openStore(path: string) {
     const { actor, name, goal, context, status, title, description, message } = a;
     let room = a.room;
     if (method === "room_list") {
-      return all("SELECT id, name, goal, status FROM rooms WHERE status = 'active' OR ? ORDER BY id", a.all === true ? 1 : 0);
+      return { rooms: all("SELECT id, name, goal, status FROM rooms WHERE status = 'active' OR ? ORDER BY id", a.all === true ? 1 : 0) };
     }
     // room_create mints the ID from --room, so it never resolves by name.
     const currentRoom = method === "room_create"
@@ -262,7 +262,7 @@ room, name, goal, a["product-requirement"], a["expected-output"], a.background, 
           recent_activity: all("SELECT * FROM (SELECT * FROM activity WHERE room = ? ORDER BY id DESC LIMIT 20) ORDER BY id", room),
         };
       case "room_journal":
-        return all("SELECT * FROM activity WHERE room = ? ORDER BY id", room);
+        return { entries: all("SELECT * FROM activity WHERE room = ? ORDER BY id", room) };
       case "task_list": {
         if (a.project) throw new LoungeError("invalid_request", "Projects are available on hosted Lounge");
         const rows = all(`SELECT * FROM tasks WHERE room = ? AND (? = 1 OR archived = 0)
@@ -286,7 +286,7 @@ room, name, goal, a["product-requirement"], a["expected-output"], a.background, 
         const enriched = rows.map(row => ({ ...row, parent_id: row.parent_id ?? null, is_container: Boolean(row.is_container), depth: depthFor(row.id) }));
         if (a.parent !== undefined) {
           const maxDepth = Number((a as Record<string, unknown>).depth ?? 3);
-          if (a.parent === "root") return enriched.filter(row => row.parent_id === null);
+          if (a.parent === "root") return { tasks: enriched.filter(row => row.parent_id === null) };
           const parentRow = taskById(a.parent);
           if (!parentRow) throw new LoungeError("not_found", `Parent task ${a.parent} was not found in ${room}`);
           const relativeDepth = (row: Task) => {
@@ -305,7 +305,7 @@ room, name, goal, a["product-requirement"], a["expected-output"], a.background, 
             .map(row => ({ row, rel: relativeDepth(row) }))
             .filter(({ rel }) => rel !== null && rel <= maxDepth)
             .map(({ row, rel }) => ({ ...row, depth: rel }));
-          return subtree.slice(Number(a.offset ?? 0), Number(a.offset ?? 0) + Number(a.limit ?? 100));
+          return { tasks: subtree.slice(Number(a.offset ?? 0), Number(a.offset ?? 0) + Number(a.limit ?? 100)) };
         }
         if (a.query) {
           const withPath = enriched.map(row => ({ ...row, path: pathOf(row) }));
@@ -325,9 +325,9 @@ room, name, goal, a["product-requirement"], a["expected-output"], a.background, 
               pid = parentMap.get(pid) ?? null;
             }
           }
-          return [...withPath, ...extra];
+          return { tasks: [...withPath, ...extra] };
         }
-        return enriched;
+        return { tasks: enriched };
       }
       case "task_show":
         return { ...enrichTask(currentTask as Task), room_context: { goal: currentRoom.goal, context: currentRoom.context },

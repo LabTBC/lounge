@@ -43,7 +43,7 @@ export async function verifyNestedTickets(cli: Client) {
   const flat = await ok("task", "create", ...R, "--actor", A, "--title", "Flat root");
   expect(flat).toMatchObject({ status: "open", owner: null, parent_id: null, depth: 0, is_container: false, children: [] });
   expect(flat.child_counts).toMatchObject({ total: 0 });
-  expect((await ok("task", "list", ...R)).map((row: any) => row.id)).toContain(flat.id);
+  expect((await ok("task", "list", ...R)).tasks.map((row: any) => row.id)).toContain(flat.id);
 
   // 1. Create child, grandchild, great-grandchild; read the tree back.
   const parent = await ok("task", "create", ...R, "--actor", A, "--title", "Parent work", "--is-container");
@@ -66,9 +66,9 @@ export async function verifyNestedTickets(cli: Client) {
     deepIds.push(previous.id);
   }
   expect(await show(previous.id)).toMatchObject({ depth: 20 });
-  const bounded = await ok("task", "list", ...R, "--parent", deepIds[0], "--limit", "100");
+  const bounded = (await ok("task", "list", ...R, "--parent", deepIds[0], "--limit", "100")).tasks;
   expect(bounded.map((row: any) => row.depth)).toEqual([1, 2, 3]);
-  const full = await ok("task", "list", ...R, "--parent", deepIds[0], "--depth", "20", "--limit", "100");
+  const full = (await ok("task", "list", ...R, "--parent", deepIds[0], "--depth", "20", "--limit", "100")).tasks;
   expect(full).toHaveLength(20);
   expect(full.at(-1)).toMatchObject({ id: deepIds[20], depth: 20 });
 
@@ -165,11 +165,11 @@ export async function verifyNestedTickets(cli: Client) {
   expect((await show(archGrand.id)).archived).toBe(1);
   // A plain list hides archived tasks locally; on hosted Lounge a content
   // holder still sees them, so only the archived list is asserted here.
-  expect((await ok("task", "list", ...R, "--archived")).map((row: any) => row.id)).toContain(archParent.id);
+  expect((await ok("task", "list", ...R, "--archived")).tasks.map((row: any) => row.id)).toContain(archParent.id);
   await ok("task", "restore", ...taskArgs(archParent.id), "--actor", A);
   expect((await show(archParent.id)).archived).toBe(0);
   expect((await show(archChild.id)).archived).toBe(0);
-  expect((await ok("task", "list", ...R)).map((row: any) => row.id)).toContain(archParent.id);
+  expect((await ok("task", "list", ...R)).tasks.map((row: any) => row.id)).toContain(archParent.id);
 
   // 11. Deleting a parent with children is rejected; delete the children first.
   const delParent = await ok("task", "create", ...R, "--actor", A, "--title", "Delete parent");
@@ -194,13 +194,13 @@ export async function verifyNestedTickets(cli: Client) {
   expect(await show(moveLeaf.id)).toMatchObject({ depth: 3 });
 
   // 13. List roots only, list children of a parent, filter by query.
-  const roots = await ok("task", "list", ...R, "--parent", "root", "--limit", "100");
+  const roots = (await ok("task", "list", ...R, "--parent", "root", "--limit", "100")).tasks;
   expect(roots.length).toBeGreaterThan(0);
   expect(roots.every((row: any) => row.parent_id === null)).toBe(true);
-  const kids = await ok("task", "list", ...R, "--parent", newParent.id, "--limit", "100");
+  const kids = (await ok("task", "list", ...R, "--parent", newParent.id, "--limit", "100")).tasks;
   expect(kids.map((row: any) => row.id)).toContain(moveMid.id);
   const zebra = await ok("task", "create", ...R, "--actor", A, "--title", "Zebra descendant", "--parent", moveMid.id);
-  const queried = await ok("task", "list", ...R, "--query", "zebra", "--limit", "100");
+  const queried = (await ok("task", "list", ...R, "--query", "zebra", "--limit", "100")).tasks;
   expect(queried.map((row: any) => row.id)).toContain(zebra.id);
   expect(queried.map((row: any) => row.id)).toContain(moveMid.id);
   const zebraRow = queried.find((row: any) => row.id === zebra.id);
@@ -215,7 +215,7 @@ export async function verifyNestedTickets(cli: Client) {
     await ok("task", "move", ...taskArgs(projParent.id), "--actor", A, "--project", project.project);
     const projChild = await ok("task", "create", ...R, "--actor", A, "--title", "Project child", "--parent", projParent.id);
     expect(projChild).toMatchObject({ project_id: project.project });
-    const filtered = await ok("task", "list", ...R, "--project", project.project, "--limit", "100");
+    const filtered = (await ok("task", "list", ...R, "--project", project.project, "--limit", "100")).tasks;
     expect(filtered.map((row: any) => row.id)).toContain(projParent.id);
     expect(filtered.map((row: any) => row.id)).toContain(projChild.id);
   }
