@@ -13,7 +13,7 @@ function fixtures(includeJoinDates = true, invitationLog?: InvitationLogWriter) 
   db.exec("PRAGMA foreign_keys = ON");
   for (const migration of ["0001_demo.sql", "0002_workflow.sql", "0003_auth.sql", "0004_room_access.sql",
     "0005_web_sessions.sql", "0006_room_activity_attribution.sql", "0007_room_projects.sql", "0008_room_roles.sql",
-    "0009_public_self_join.sql", "0010_room_handles.sql", "0011_room_knowledge.sql", "0013_room_brief.sql", "0014_task_parent.sql", ...(includeJoinDates ? [joinDatesMigration] : [])]) {
+    "0009_public_self_join.sql", "0010_room_handles.sql", "0011_room_knowledge.sql", "0013_room_brief.sql", "0014_task_parent.sql", "0015_task_claim_timestamps.sql", ...(includeJoinDates ? [joinDatesMigration] : [])]) {
     db.exec(readFileSync(join("apps/cloudflare/migrations", migration), "utf8"));
   }
   function prepare(sql: string) {
@@ -40,7 +40,7 @@ function fixtures(includeJoinDates = true, invitationLog?: InvitationLogWriter) 
   const switchableInvitationLog: InvitationLogWriter = (level, event) => activeInvitationLog?.(level, event);
   const worker = createWorker((async (url: string, init?: RequestInit) => {
     if (url.endsWith("/device/code")) {
-      expect((init?.body as URLSearchParams).get("client_id")).toBe("test-app");
+      expect((init?.body as URLSearchParams | undefined)?.get("client_id")).toBe("test-app");
       return Response.json({
         device_code: `device-code-123456789-${++nextId}`, user_code: "ABCD-EFGH",
         verification_uri: "https://github.com/login/device", expires_in: 900, interval: 5,
@@ -48,7 +48,7 @@ function fixtures(includeJoinDates = true, invitationLog?: InvitationLogWriter) 
     }
     if (url.endsWith("/access_token")) {
       tokenRequests++;
-      expect((init?.body as URLSearchParams).get("grant_type")).toBe("urn:ietf:params:oauth:grant-type:device_code");
+      expect((init?.body as URLSearchParams | undefined)?.get("grant_type")).toBe("urn:ietf:params:oauth:grant-type:device_code");
       if (pendingOnce) {
         pendingOnce = false;
         return Response.json({ error: "slow_down", interval: 10 });

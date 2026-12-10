@@ -68,6 +68,10 @@ export async function verifyRoomRoles(origin: string, credentials: RolesCredenti
   await succeeds("content", "task_restore", { room, task: memberTask.id });
 
   await succeeds("full", "room_update", { room, name: "Roles test renamed" });
+  // Names resolve for members; an outsider cannot use a private room's name.
+  assert.equal((await succeeds("member", "room_show", { room: "Roles test renamed" })).id, room);
+  assert.equal((await succeeds("member", "task_show", { room: "Roles test renamed", task: "Member task" })).id, memberTask.id);
+  await fails("joiner", "room_show", { room: "Roles test renamed" }, "not_found", 404);
   await fails("full", "room_update", { room, handle: "roles_new" }, "forbidden", 403);
   await fails("content", "room_update", { room, name: "Nope" }, "forbidden", 403);
 
@@ -133,10 +137,10 @@ export async function verifyRoomRoles(origin: string, credentials: RolesCredenti
   const newHandle = await succeeds("owner", "room_show", { room: "room_roles-2026" });
   assert.equal(oldHandle.id, newHandle.id);
   assert.equal(newHandle.name, "Roles test renamed");
-  await fails("owner", "room_create", { room: "room_roles-2026", name: "Collision", goal: "Test collision" }, "conflict", 409);
+  await fails("owner", "room_create", { room: "room_roles-2026", name: "Collision", goal: "Test the room collision", "product-requirement": "Build the change together in one room", "expected-output": "A reviewed pull request merged to main", background: "The team needs one shared place", "out-of-scope": "none", "done-looks-like": "The change is merged and the room agrees" }, "conflict", 409);
   await succeeds("owner", "room_update", { room, status: "closed" });
 
-  const publicRoom = { room: "public-join-test", name: "Public join", goal: "Try self-join", visibility: "public" };
+  const publicRoom = { room: "public-join-test", name: "Public join", goal: "Try self-join together", "product-requirement": "Build the change together in one room", "expected-output": "A reviewed pull request merged to main", background: "The team needs one shared place", "out-of-scope": "none", "done-looks-like": "The change is merged and the room agrees", visibility: "public" };
   await succeeds("full", "room_create", publicRoom);
   const openView = await succeeds("joiner", "room_show", { room: publicRoom.room });
   assert.equal(openView.self_join, 1);

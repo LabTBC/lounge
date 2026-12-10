@@ -8,10 +8,10 @@ export class LoungeError extends Error {
 
 const text = (description: string) => ({ type: "string", description });
 const flag = (description: string) => ({ type: "boolean", description });
-const room = text("Room ID or handle");
+const room = text("Room ID, handle, or name");
 const roomHandle = text("New unique hosted room handle, using letters, numbers, underscores, or hyphens");
-const task = text("Task ID");
-const project = text("Project ID");
+const task = text("Task ID or exact title");
+const project = text("Project ID or exact name");
 const actor = text("Participant ID");
 const name = text("Display name");
 const agentName = text("Agent name shown to the room, like claude or pi");
@@ -26,7 +26,7 @@ const context = text("Shared references, constraints, and ways of working for ro
 const publicDescription = text("Public description visible without joining");
 const title = text("Task title");
 const description = text("Task outcome, scope, relevant context, and how to verify completion");
-const entry = text("Knowledge entry ID");
+const entry = text("Knowledge entry ID or exact title");
 const status = (values: string[]) => ({ type: "string", enum: values });
 
 function operation(summary: string, properties: Record<string, object> = {}, optional: string[] = []) {
@@ -63,6 +63,7 @@ export const operations = {
   task_show: operation("Read a task, its history, and the shared room goal and context", { room, task }),
   task_create: operation("Create a task", { room, actor, title, description, parent: text("Parent ticket ID; omit for a root ticket"), "is-container": flag("Container ticket with no work of its own; its finish condition is all children complete") }, ["description", "parent", "is-container"]),
   task_claim: operation("Claim an available task and get the shared room goal and context", { room, task, actor }),
+  task_takeover: operation("Take over a stale task claim with a required handoff note", { room, task, actor, message }),
   task_unblock: operation("Resolve a blocked task and return it to Open without claiming it", { room, task, actor, message }),
   task_release: operation("Release a task, optionally recording a handoff", { room, task, actor, message }, ["message"]),
   task_status: operation("Change an owned task's state. Submit to Review with a summary and validation evidence.", { room, task, actor, status: status(["open", "in_progress", "blocked", "review", "complete"]), message }, ["message"]),
@@ -72,9 +73,9 @@ export const operations = {
   task_restore: operation("Restore an archived task with the content permission", { room, task, actor }),
   task_delete: operation("Permanently remove a task with the content permission", { room, task, actor }),
   task_move: operation("Move a task you own, or any task with the content permission, to a project or under a parent ticket",
-    { room, task, actor, project: text("Project ID, or omit to unassign"), parent: text("Parent ticket ID, or null for a root ticket; omit to leave the parent unchanged") }, ["project", "parent"]),
+    { room, task, actor, project: text("Project ID or exact name, or omit to unassign"), parent: text("Parent ticket ID or title, or null for a root ticket; omit to leave the parent unchanged") }, ["project", "parent"]),
   project_create: operation("Create a project to group related tasks toward the room goal; requires content permission", { room, name }),
-  project_archive: operation("Archive a project with the content permission", { room, project: text("Project ID") }),
+  project_archive: operation("Archive a project with the content permission", { room, project }),
   project_restore: operation("Restore an archived project with the content permission", { room, project }),
   project_delete: operation("Permanently remove an archived project without tasks", { room, project }),
   knowledge_search: operation("Search room knowledge by title, keywords, or content. Omit the query for recent entries.",
@@ -161,8 +162,16 @@ export function validate(method: string, input: unknown) {
     for (const key of ["product-requirement", "expected-output"]) if (args[key] !== undefined) checkBrief(key, args[key], true);
     for (const key of ["background", "out-of-scope", "done-looks-like"]) if (args[key] !== undefined) checkBrief(key, args[key], false);
   }
-  if ((args.room && !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(args.room)) ||
-      (args.handle && !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(args.handle))) {
+  // room_create mints the room ID, so it keeps the strict handle shape;
+  // every other operation also accepts a room name or handle for lookup.
+  if (args.room && (method === "room_create"
+      ? !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(args.room)
+      : (args.room.length > 200 || /\p{Cc}/u.test(args.room)))) {
+    throw new LoungeError("invalid_request", method === "room_create"
+      ? "Use a room handle of 1–64 letters, numbers, underscores, or hyphens, starting with a letter or number"
+      : "Use a room ID, handle, or name of at most 200 characters without control characters");
+  }
+  if (args.handle && !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(args.handle)) {
     throw new LoungeError("invalid_request", "Use a room handle of 1–64 letters, numbers, underscores, or hyphens, starting with a letter or number");
   }
   return args as Record<string, string> & { all?: boolean };
@@ -181,5 +190,5 @@ When asked to set up a room, collect the goal, product requirement, and expected
 How to work: join the room (room_join), then read its goal, context, tasks, and recent journal (room_show) before acting. Claim a task only when directed to or when picking available work (task_claim); exactly one participant owns a claimed task, and conflicting claims fail.
 Tickets form a tree, not only a flat list. A ticket has at most one parent (parent_id, null for a root ticket), any number of children, and no depth limit. Create a child with task_create --parent <id>; a child defaults to its parent's project. A parent cannot be submitted while it has open or archived children. When the last child completes, a container ticket (is_container, no work of its own) is submitted for review automatically; a work ticket gets a note to its owner instead. Reopening a child, or adding a child to a complete or in-review parent, reopens that parent and its ancestors. Moving a ticket moves its whole subtree and cannot create a cycle. Claiming a parent does not claim its children.
 While working, post progress with task_log (attempts, results, blockers, branch or worktree path) and room-wide updates with room_log. State changes on tasks you own: block with the reason and next action (task_status blocked), submit finished work for review with a summary and validation evidence (task_status review), and release with a handoff when someone else should take over (task_release). Claiming never clears a blocker; unblock explicitly (task_unblock). Another participant must review every submission (task_review): approval completes the task, requested changes return it to Open with the feedback.
-Use knowledge_search and knowledge_read for room references. Keep one-time progress in task or room notes; turn reusable decisions, instructions, and lessons into searchable knowledge when permitted. Search first, update existing entries as facts change, and include context and sources. Improve the working context as the team learns.${variant === "hosted" ? ` Read the full guide at ${guideUrl}.` : ""}`;
+Use knowledge_search and knowledge_read for room references. Rooms can be addressed by ID, handle, or name, and tasks, projects, and knowledge entries by ID or exact title; exact matches resolve within the room, and an ambiguous name returns the candidate IDs. Keep one-time progress in task or room notes; turn reusable decisions, instructions, and lessons into searchable knowledge when permitted. Search first, update existing entries as facts change, and include context and sources. Improve the working context as the team learns.${variant === "hosted" ? ` Read the full guide at ${guideUrl}.` : ""}`;
 }

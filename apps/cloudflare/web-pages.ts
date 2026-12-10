@@ -203,12 +203,24 @@ function page(title: string, content: string, login: string | null, status = 200
     .task-facts dt { color:var(--muted); font-size:.88rem; }
     .task-facts dd { margin:0; min-width:0; font-weight:650; text-align:right; overflow-wrap:anywhere; }
     .side-card .sign-out { margin-top:1rem; }
+    .side-card form { margin-top:1rem; }
+    .side-card form + form { border-top:1px solid var(--line); padding-top:1.05rem; }
+    .side-card form label { display:block; font-weight:700; }
+    .side-card select,.side-card textarea { display:block; width:100%; margin-top:.35rem; padding:.55rem .65rem; border:1px solid #9a90ac; border-radius:.4rem; background:white; color:var(--ink); font:inherit; }
+    .side-card textarea { resize:vertical; }
+    .side-card form button { margin-top:.7rem; }
     .review-actions { display:grid; gap:.65rem; margin-top:1rem; max-width:32rem; }
     .review-actions label { font-weight:700; }
     .review-actions textarea { display:block; width:100%; margin-top:.3rem; padding:.6rem .7rem; border:1px solid #9a90ac; border-radius:.4rem; background:white; color:var(--ink); font:inherit; resize:vertical; }
     .review-actions div { display:flex; flex-wrap:wrap; gap:.6rem; margin-top:.2rem; }
     .review-actions button { min-height:2.75rem; padding:0 .8rem; border:1px solid var(--line); border-radius:.45rem; background:white; color:var(--deep); font:inherit; font-weight:690; cursor:pointer; }
     .review-actions button:hover { border-color:var(--accent); }
+    .composer { margin-top:1.2rem; max-width:46rem; padding:1rem 1.1rem 1.1rem; border:1px solid var(--line); border-radius:.55rem; background:white; }
+    .composer label { display:block; font-weight:700; }
+    .composer textarea { display:block; width:100%; min-height:7rem; margin-top:.4rem; padding:.6rem .7rem; border:1px solid #9a90ac; border-radius:.45rem; background:white; color:var(--ink); font:inherit; resize:vertical; }
+    .composer-foot { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.8rem 1rem; margin-top:.8rem; }
+    .composer-foot .primary { margin-top:0; }
+    .composer-hint { color:var(--muted); font-size:.88rem; }
     .room-layout { display:grid; grid-template-columns:minmax(0,1.1fr) minmax(0,1fr); gap:clamp(1.5rem,4vw,3.5rem); align-items:start; }
     .people-section,.projects-section { margin-top:2.45rem; }
     .people-list { display:flex; flex-wrap:wrap; gap:.6rem; list-style:none; padding:0; margin-top:.9rem; }
@@ -269,11 +281,28 @@ function page(title: string, content: string, login: string | null, status = 200
     .board-column.complete { --column-accent:#2f7057; background:#e5efe9; }
     .board-cards { display:grid; gap:.65rem; padding:0; list-style:none; }
     .board-card { min-width:0; padding:.7rem .75rem .6rem; border:1px solid var(--line); border-radius:.5rem; background:white; overflow-wrap:anywhere; }
+    .board-card[draggable="true"] { cursor:grab; }
+    .board-card.dragging { opacity:.45; }
+    .board-column.drag-over { outline:2px dashed var(--violet); outline-offset:-3px; }
+    .board-column.drop-ok { outline:2px dashed #b1a4d6; outline-offset:-3px; }
+    .board-dialog { width:min(24rem,calc(100vw - 2.5rem)); padding:1.15rem 1.25rem 1.25rem; border:1px solid var(--line); border-radius:.6rem; background:white; color:var(--ink); }
+    .board-dialog::backdrop { background:rgba(33,26,53,.45); }
+    .board-dialog h2 { font-size:1.2rem; }
+    .board-dialog textarea { display:block; width:100%; margin-top:.4rem; padding:.6rem .7rem; border:1px solid #9a90ac; border-radius:.45rem; background:white; color:var(--ink); font:inherit; resize:vertical; }
+    .board-dialog .form-actions { margin-top:1.05rem; }
+    .board-dialog .form-actions button { margin-top:0; }
     .board-card .task-link { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; white-space:normal; overflow:hidden; }
     .card-meta { display:flex; flex-wrap:wrap; gap:.3rem .4rem; margin-top:.5rem; }
     .chip { display:inline-block; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:.08rem .5rem; border:1px solid var(--line); border-radius:1rem; background:var(--paper); color:var(--muted); font-size:.78rem; font-weight:600; }
     .chip.owner { background:#f3effc; color:var(--deep); }
     .card-actions { display:flex; flex-wrap:wrap; align-items:center; gap:.4rem; margin-top:.55rem; padding-top:.55rem; border-top:1px solid var(--line); }
+    .card-move { display:none; }
+    .card-move-actions { display:flex; flex-wrap:wrap; align-items:center; gap:.4rem; margin-top:.55rem; padding-top:.55rem; border-top:1px solid var(--line); }
+    .card-move-actions form { display:grid; gap:.4rem; flex:1 1 100%; margin-top:.2rem; }
+    .card-move-actions form label { font-weight:700; }
+    .card-move-actions textarea { display:block; width:100%; padding:.45rem .55rem; border:1px solid #9a90ac; border-radius:.4rem; background:white; color:var(--ink); font:inherit; resize:vertical; }
+    .card-move-actions form .action { justify-self:start; }
+    @media (hover: none) and (pointer: coarse) { .card-move { display:block; } .card-move > summary { min-height:2.4rem; color:var(--deep); font-weight:700; cursor:pointer; } }
     .board-empty { margin-top:.1rem; border:1px dashed #b3a8c4; border-radius:.45rem; padding:1rem .6rem; text-align:center; color:var(--muted); font-size:.88rem; }
     .board-move { margin-top:.5rem; font-size:.86rem; }
     .board-move summary { color:var(--deep); cursor:pointer; font-weight:650; }
@@ -337,7 +366,7 @@ function page(title: string, content: string, login: string | null, status = 200
     headers: {
       "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store",
       "Referrer-Policy": "same-origin", "X-Content-Type-Options": "nosniff", "X-Robots-Tag": "noindex",
-      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' https: http:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' https: http:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
     },
   });
 }
@@ -468,6 +497,32 @@ export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, 
   const backLabel = fromBoard ? "Back to board" : "Back to room";
   const description = documentMarkdown(task.description, "task-md");
   const assignee = task.owner_name ?? task.owner;
+  const taskPostUrl = `/rooms/${encodeURIComponent(room)}/tasks/${encodeURIComponent(task.id)}`;
+  const taskActions: string[] = [];
+  if (!task.archived) {
+    if (task.status === "in_progress" && task.owner && task.owner === task.viewer_actor) {
+      taskActions.push(`<form method="post" action="${esc(taskPostUrl)}"><input type="hidden" name="action" value="task_submit">
+        <label for="task-submit">Submit for review <span class="optional">Summary and validation evidence</span></label>
+        <textarea id="task-submit" name="description" rows="3" required maxlength="4000"></textarea>
+        <button class="primary" type="submit">Submit for review</button></form>`);
+      taskActions.push(`<form method="post" action="${esc(taskPostUrl)}"><input type="hidden" name="action" value="task_block">
+        <label for="task-block">Block <span class="optional">What is blocking this task?</span></label>
+        <textarea id="task-block" name="description" rows="2" required maxlength="4000"></textarea>
+        <button class="sign-out" type="submit">Block task</button></form>`);
+    }
+    if (task.status === "blocked") {
+      taskActions.push(`<form method="post" action="${esc(taskPostUrl)}"><input type="hidden" name="action" value="task_unblock">
+        <label for="task-unblock">Unblock <span class="optional">How was the blocker resolved?</span></label>
+        <textarea id="task-unblock" name="description" rows="2" required maxlength="4000"></textarea>
+        <button class="primary" type="submit">Unblock task</button></form>`);
+    }
+    if (task.projects.length) {
+      taskActions.push(`<form method="post" action="${esc(taskPostUrl)}"><input type="hidden" name="action" value="move_task">
+        <label for="task-project">Change project</label>
+        <select id="task-project" name="project">${projectOptions(task.projects, task.project_id ?? "")}</select>
+        <button class="sign-out" type="submit">Move task</button></form>`);
+    }
+  }
   return page(task.title, `<a class="breadcrumb" href="${esc(back)}">${backLabel}</a>
     <div class="task-layout">
       <article class="task-main task-detail" aria-labelledby="task-title">
@@ -487,9 +542,11 @@ export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, 
         </section>` : ""}
         <section aria-labelledby="task-history"><h2 id="task-history">Progress and conversation</h2>
           ${task.history.length ? `<ol class="timeline" role="list">${task.history.map(activityEvent).join("")}</ol>` : '<p class="empty">No activity has been recorded for this task yet.</p>'}
-          ${!task.archived ? `<form method="post"><input type="hidden" name="action" value="note">
-            <label for="task-note">Add a note <span class="optional">Markdown supported</span></label><textarea id="task-note" name="message" maxlength="4000" required></textarea>
-            <button class="primary" type="submit">Post note</button></form>` : ""}
+          ${!task.archived ? `<form method="post" class="composer"><input type="hidden" name="action" value="note">
+            <label for="task-note">Add a note</label>
+            <textarea id="task-note" name="message" maxlength="4000" required placeholder="Share progress, decisions, or handoff context…"></textarea>
+            <div class="composer-foot"><span class="composer-hint">Markdown supported</span>
+            <button class="primary" type="submit">Post note</button></div></form>` : ""}
         </section>
       </article>
       <aside class="task-side" aria-label="Task details">
@@ -503,6 +560,18 @@ export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, 
           </dl>
           <a class="sign-out" href="${esc(roomBoardUrl(room, project))}">Open on board</a>
         </section>
+        ${task.canStatus && !task.archived ? `<section class="side-card" aria-label="Change status"><h2>Change status</h2>
+          <form method="post" action="${esc(taskPostUrl)}">
+            <input type="hidden" name="action" value="task_status">
+            <label for="task-status-lane">Move to <span class="optional">Review and Blocked need a note</span></label>
+            <select id="task-status-lane" name="status">${Object.entries(statuses).filter(([value]) => value !== task.status)
+              .map(([value, text]) => `<option value="${value}">${text}</option>`).join("")}</select>
+            <label for="task-status-note">Note <span class="optional">Markdown supported</span></label>
+            <textarea id="task-status-note" name="description" rows="3" maxlength="4000"></textarea>
+            <button class="primary" type="submit">Update status</button>
+          </form>
+        </section>` : ""}
+        ${taskActions.length ? `<section class="side-card" aria-label="Task actions"><h2>Actions</h2>${taskActions.join("")}</section>` : ""}
       </aside>
     </div>`, login, 200, true);
 }
@@ -523,7 +592,7 @@ function activityEvent(event: MemberRoomDetail["history"][number]) {
   const titles: Record<string, string> = {
     room_created: "Room created", room_updated: "Room settings updated", room_invited: "Invitation sent",
     room_joined: "Joined the room", room_left: "Left the room", room_note: "Room note",
-    task_created: "Task created", task_claimed: "Task claimed", task_released: "Task released",
+    task_created: "Task created", task_claimed: "Task claimed", task_released: "Task released", task_status_changed: "Task status changed",
     task_in_progress: "Task moved to in progress", task_blocked: "Task blocked", task_complete: "Task completed", task_note: "Task note",
     task_review: "Task submitted for review", task_changes_requested: "Changes requested", task_unblocked: "Task unblocked",
     project_created: "Project created", task_project_changed: "Task project changed", task_parent_changed: "Task parent changed",
@@ -754,7 +823,7 @@ export function roomArchivePage(login: string, data: MemberRoomArchive, query: s
         : closed ? "No archived stories." : "No archived stories yet. Completed tasks can be archived from the board."}</p>`}`, login, feedback?.status);
 }
 
-export function roomBoardPage(login: string, data: MemberRoomBoard, project: string | null, feedback?: BoardFeedback, viewerActor?: string) {
+export function roomBoardPage(login: string, data: MemberRoomBoard, project: string | null, feedback?: BoardFeedback, _viewerActor?: string) {
   const { room, projects, tasks } = data;
   const closed = room.status === "closed";
   const canContent = room.role === "owner" || (room.grants ?? "").split(",").includes("content");
@@ -769,35 +838,37 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
     if (project === null) chips.push(`<span class="chip">${esc(names.get(task.project_id ?? "") ?? "Unassigned")}</span>`);
     if (task.owner_name || task.owner) chips.push(`<span class="chip owner" title="${esc(task.owner ?? "")}">${esc(task.owner_name ?? task.owner ?? "")}</span>`);
     const actions: string[] = [];
+    const moves: string[] = [];
     if (!closed) {
-      if (task.status === "open") actions.push(`<form action="${formUrl}" method="post">${hiddenTask}
+      if (task.status === "open") actions.push(`<form class="card-claim" action="${formUrl}" method="post">${hiddenTask}
             <input type="hidden" name="action" value="task_claim"><button class="action" type="submit">Start task</button></form>`);
-      if (task.status === "blocked") actions.push(`<details class="card-fold"><summary>Unblock…</summary><form action="${formUrl}" method="post">${hiddenTask}
-            <input type="hidden" name="action" value="task_unblock"><label>Resolution <textarea name="description" required maxlength="4000"></textarea></label><button class="action" type="submit">Unblock task</button></form></details>`);
-      if (task.status === "in_progress" && viewerActor && task.owner === viewerActor) {
-        actions.push(`<details class="card-fold"><summary>Block…</summary>
-            <form action="${formUrl}" method="post">${hiddenTask}<input type="hidden" name="action" value="task_block">
-              <textarea name="description" rows="2" required maxlength="4000" placeholder="What is blocking this task?" aria-label="What is blocking this task?"></textarea>
-              <button class="action" type="submit">Block task</button></form></details>`);
-        actions.push(`<details class="card-fold"><summary>Submit for review…</summary>
-            <form action="${formUrl}" method="post">${hiddenTask}<input type="hidden" name="action" value="task_submit">
-              <textarea name="description" rows="2" required maxlength="4000" placeholder="Summary and validation evidence" aria-label="Summary and validation evidence"></textarea>
-              <button class="action" type="submit">Submit for review</button></form></details>`);
+      if (canContent) {
+        for (const [state, sLabel] of states) {
+          if (state === task.status) continue;
+          const needsNote = state === "review" || state === "blocked";
+          moves.push(`<form action="${formUrl}" method="post">${hiddenTask}
+            <input type="hidden" name="action" value="task_status">
+            <input type="hidden" name="status" value="${state}">
+            ${needsNote ? `<label for="move-${esc(task.id)}-${state}">Note <span class="optional">Required</span></label>
+            <textarea id="move-${esc(task.id)}-${state}" name="description" rows="2" required maxlength="4000"></textarea>` : ""}
+            <button class="action" type="submit">Move to ${sLabel}</button></form>`);
+        }
+      } else {
+        if (task.status === "in_progress") {
+          moves.push(`<a class="action" href="${esc(taskHref)}">Submit for review</a>`);
+          moves.push(`<a class="action" href="${esc(taskHref)}">Block</a>`);
+        }
+        if (task.status === "blocked") moves.push(`<a class="action" href="${esc(taskHref)}">Unblock</a>`);
       }
       if (task.status === "review") actions.push(`<a class="action" href="${esc(taskHref)}">Review submission</a>`);
       if (task.status === "complete" && canContent) actions.push(`<form action="${formUrl}" method="post">${hiddenTask}
             <input type="hidden" name="action" value="archive_task"><button class="action" type="submit">Archive</button></form>`);
-      if (projects.length) actions.push(`<details class="board-move"><summary>Change project</summary>
-            <form action="${formUrl}" method="post"><input type="hidden" name="action" value="move_task">
-              ${hiddenTask}
-              <label>Move ${esc(task.title)} to <select name="project">${projectOptions(projects, task.project_id ?? "")}</select></label>
-              <button class="sign-out" type="submit">Move task</button>
-            </form></details>`);
     }
-    return `<li class="board-card">
+    return `<li class="board-card" draggable="${closed ? "false" : "true"}" data-task="${esc(task.id)}" data-status="${esc(task.status)}" data-task-url="${esc(taskHref)}">
           <a class="task-link" href="${esc(taskHref)}" title="${esc(task.title)}">${esc(task.title)}</a>
           ${chips.length ? `<div class="card-meta">${chips.join("")}</div>` : ""}
           ${actions.length ? `<div class="card-actions">${actions.join("")}</div>` : ""}
+          ${moves.length ? `<details class="card-move"><summary>Move…</summary><div class="card-move-actions">${moves.join("")}</div></details>` : ""}
         </li>`;
   };
   return page(`${room.name} board`, `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
@@ -827,13 +898,129 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
       </div>`}
     </div>
     ${feedback ? `<p class="form-error" role="alert">${esc(feedback.message)}</p>` : ""}
-    <div class="board-columns">${states.map(([state, label]) => {
+    <div class="board-columns"${canContent && !closed ? ' data-can-status="1"' : ""}>${states.map(([state, label]) => {
       const cards = tasks.filter(task => task.status === state);
-      return `<section class="board-column ${state}" aria-labelledby="column-${state}">
+      return `<section class="board-column ${state}" data-lane="${state}" aria-labelledby="column-${state}">
         <div class="column-title"><h2 id="column-${state}">${label}</h2><span class="group-count">${cards.length}</span></div>
         ${cards.length ? `<ul class="board-cards" role="list">${cards.map(cardHtml).join("")}</ul>` : '<p class="board-empty">No tasks here yet</p>'}
       </section>`;
-    }).join("")}</div>`, login, feedback?.status, true);
+    }).join("")}</div>
+    ${!closed ? `<dialog class="board-dialog" id="board-move-dialog" aria-labelledby="board-move-title">
+      <form method="post" action="${formUrl}">
+        <h2 id="board-move-title">Move task</h2>
+        <p class="hint" id="board-move-hint"></p>
+        <input type="hidden" name="task" value="">
+        <input type="hidden" name="action" value="">
+        <input type="hidden" name="status" value="">
+        <label for="board-move-note">Note <span class="optional">Markdown supported</span></label>
+        <textarea id="board-move-note" name="description" rows="4" maxlength="4000" required></textarea>
+        <div class="form-actions"><button class="primary" type="submit" id="board-move-submit">Move task</button>
+        <button class="sign-out" type="button" id="board-move-cancel">Cancel</button></div>
+      </form>
+    </dialog>` : ""}
+    <script>
+    (() => {
+      const board = document.querySelector(".board-columns");
+      const dialog = document.getElementById("board-move-dialog");
+      if (!board) return;
+      const owner = board.dataset.canStatus === "1";
+      const lanes = { open: "Open", in_progress: "In progress", review: "Review", blocked: "Blocked", complete: "Complete" };
+      const prompts = { review: "Summarize the work and the validation evidence for the review.", blocked: "Describe what is blocking the task so the room can help." };
+      let dragged = null;
+      const clearCue = () => board.querySelectorAll(".drag-over, .drop-ok").forEach(el => { el.classList.remove("drag-over"); el.classList.remove("drop-ok"); });
+      const laneFor = (event) => event.target.closest(".board-column");
+      const plan = (card, lane) => {
+        const from = card.dataset.status;
+        const to = lane.dataset.lane;
+        if (!from || !to || from === to) return null;
+        if (from === "open" && to === "in_progress") return { claim: true };
+        if (owner) return { action: "task_status", status: to, note: to === "review" || to === "blocked" };
+        if (from === "in_progress" && to === "review") return { action: "task_submit", note: true };
+        if (from === "in_progress" && to === "blocked") return { action: "task_block", note: true };
+        if (from === "blocked" && to === "open") return { action: "task_unblock", note: true };
+        return null;
+      };
+      const validLane = (event) => {
+        const lane = laneFor(event);
+        if (!lane || !dragged || lane.contains(dragged) || !plan(dragged, lane)) return null;
+        return lane;
+      };
+      board.addEventListener("dragstart", (event) => {
+        const card = event.target.closest(".board-card");
+        if (!card || !card.dataset.task) return;
+        dragged = card;
+        card.classList.add("dragging");
+        event.dataTransfer.effectAllowed = "move";
+        event.dataTransfer.setData("text/plain", card.dataset.task);
+        board.querySelectorAll(".board-column").forEach((lane) => { if (plan(card, lane)) lane.classList.add("drop-ok"); });
+      });
+      board.addEventListener("dragend", () => {
+        if (dragged) dragged.classList.remove("dragging");
+        dragged = null;
+        clearCue();
+      });
+      board.addEventListener("dragenter", (event) => {
+        if (validLane(event)) event.preventDefault();
+      });
+      board.addEventListener("dragover", (event) => {
+        const lane = validLane(event);
+        if (!lane) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "move";
+        clearCue();
+        lane.classList.add("drag-over");
+      });
+      board.addEventListener("dragleave", (event) => {
+        const lane = laneFor(event);
+        if (lane && !lane.contains(event.relatedTarget)) lane.classList.remove("drag-over");
+      });
+      board.addEventListener("drop", (event) => {
+        const lane = validLane(event);
+        clearCue();
+        if (!lane) return;
+        event.preventDefault();
+        const step = plan(dragged, lane);
+        const card = dragged;
+        if (!step) return;
+        if (step.claim) {
+          const form = card.querySelector("form.card-claim");
+          if (!form) return;
+          if (form.requestSubmit) form.requestSubmit();
+          else {
+            const button = form.querySelector("button");
+            if (button) button.click();
+          }
+          return;
+        }
+        const dialogForm = dialog && dialog.querySelector("form");
+        if (!dialogForm) {
+          if (step.action !== "task_status" && card.dataset.taskUrl) location.href = card.dataset.taskUrl;
+          return;
+        }
+        dialogForm.querySelector('[name="task"]').value = card.dataset.task || "";
+        dialogForm.querySelector('[name="action"]').value = step.action;
+        dialogForm.querySelector('[name="status"]').value = step.status || "";
+        const noteField = dialogForm.querySelector('[name="description"]');
+        noteField.required = !!step.note;
+        noteField.value = "";
+        const label = "Move to " + (lanes[lane.dataset.lane] || lane.dataset.lane);
+        document.getElementById("board-move-title").textContent = label;
+        document.getElementById("board-move-hint").textContent = step.note
+          ? (prompts[lane.dataset.lane] || "")
+          : "Optional: add a note for the room (Markdown supported).";
+        const submit = dialogForm.querySelector(".primary");
+        if (submit) submit.textContent = label;
+        if (dialog.showModal) dialog.showModal();
+        else dialog.setAttribute("open", "");
+        noteField.focus();
+      });
+      const cancelButton = document.getElementById("board-move-cancel");
+      if (cancelButton) cancelButton.addEventListener("click", () => {
+        if (dialog.close) dialog.close();
+        else dialog.removeAttribute("open");
+      });
+    })();
+    </script>`, login, feedback?.status, true);
 }
 
 export function roomPage(login: string, detail: MemberRoomDetail, before: number | null) {

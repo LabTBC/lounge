@@ -3,7 +3,6 @@ import { verifyWebRooms } from "./web-rooms";
 import { verifyRoomRoles } from "./roles";
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
-import { join } from "node:path";
 
 const dir = mkdtempSync("/tmp/lounge-d1-test-");
 const socket = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
@@ -112,7 +111,7 @@ try {
     method: "POST", headers: { Authorization: `Bearer ${githubToken}`, "Content-Type": "application/json" },
     body: JSON.stringify({ method, args }),
   });
-  const created = await api("room_create", { room: "directory-test", name: "Directory test", goal: "Private working goal" });
+  const created = await api("room_create", { room: "directory-test", name: "Directory test", goal: "Private working goal", "product-requirement": "Build the change together in one room", "expected-output": "A reviewed pull request merged to main", background: "The team needs one shared place", "out-of-scope": "none", "done-looks-like": "The change is merged and the room agrees" });
   if (!created.ok) throw new Error("Could not create a private D1 room");
   const owned = await (await api("room_list", {})).json();
   if (!owned.result.some(room => room.id === "directory-test" && room.access === "owner")) {
@@ -124,6 +123,24 @@ try {
   if (!updated.ok) throw new Error("Could not publish the D1 room");
   const listed = (await directory()).find(room => room.id === "directory-test");
   if (listed?.description !== "Public summary" || Object.hasOwn(listed, "goal")) throw new Error("The directory exposed unexpected fields");
+
+  // A signed-in visitor resolves a public room by name; a private room's
+  // name stays unreachable without membership.
+  const visitorToken = "lounge_" + crypto.randomUUID().replaceAll("-", "") + crypto.randomUUID().replaceAll("-", "");
+  const visitorDigest = new Bun.CryptoHasher("sha256").update(visitorToken).digest("hex");
+  const visitorExpires = Math.floor(Date.now() / 1000) + 600;
+  await checked([...wrangler, "d1", "execute", "lounge-prototype", "--local", "--persist-to", dir, "--command",
+    `INSERT INTO lounge_tokens VALUES ('${visitorDigest}', '202', 'd1-visitor', 'github:202:api', ${visitorExpires})`], { cwd, env: localEnv });
+  const visitorApi = (method: string, args: object) => fetch(url + "/v1/operations", {
+    method: "POST", headers: { Authorization: `Bearer ${visitorToken}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ method, args }),
+  });
+  const publicByName = await (await visitorApi("room_show", { room: "Directory test" })).json();
+  if (!publicByName.ok || publicByName.result?.id !== "directory-test") {
+    throw new Error("A signed-in visitor could not resolve a public room by name");
+  }
+  const privateByName = await (await visitorApi("room_show", { room: "Integration smoke test" })).json();
+  if (privateByName.ok) throw new Error("A visitor resolved a private room by name");
 
   if (!(await authRequest("/v1/auth/revoke", githubToken)).ok) throw new Error("Could not revoke the D1 token");
   if ((await authRequest("/v1/auth/whoami", githubToken)).status !== 401) throw new Error("Revoked D1 token still worked");

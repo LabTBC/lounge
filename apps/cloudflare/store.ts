@@ -20,6 +20,7 @@ type Account = { githubId: string; login?: string; actor?: string };
 type GitHubUser = { id: string; login: string };
 type ActivitySource = "web" | "mcp" | "api";
 type EventAuthor = { actor: string; source: ActivitySource; login: string | null };
+const staleClaimTimeoutMs = 24 * 60 * 60 * 1000;
 export type PublicRoom = { id: string; name: string; description: string };
 export type MemberRoom = { id: string; handle: string; name: string; goal: string; context: string; status: string; visibility: string; role: string; grants: string | null; "product-requirement": string; "expected-output": string; background: string; "out-of-scope": string; "done-looks-like": string };
 export type RoomTask = { title: string; description: string; status: string; owner: string | null; archived: number };
@@ -82,6 +83,20 @@ export async function findRoomHandle(db: D1, handle: string) {
   return await db.prepare(`SELECT id, coalesce(handle, id) AS handle FROM rooms
     WHERE id = coalesce((SELECT room FROM room_aliases WHERE handle = ?), ?)`).bind(handle, handle.toLowerCase()).first() as
     { id: string; handle: string } | null;
+}
+
+// Name fallback for room lookup, scoped to rooms the caller can reach:
+// their own memberships plus public active rooms (already listed publicly).
+// Demo mode (no account) is the trusted shared-token mode used by local
+// contract tests, so its name match is intentionally unscoped.
+export async function findRoomName(db: D1, name: string, githubId?: string) {
+  const { results } = await db.prepare(`SELECT r.id FROM rooms r WHERE r.name = ? COLLATE NOCASE
+    AND (? IS NULL OR EXISTS (SELECT 1 FROM room_access a WHERE a.room = r.id AND a.github_id = ? AND a.role IN ('owner', 'member', 'invited'))
+      OR (r.visibility = 'public' AND r.status = 'active'))`)
+    .bind(name, githubId ?? null, githubId ?? null).all();
+  const ids = [...new Set(results.map(row => row.id as string))];
+  if (ids.length > 1) throw new LoungeError("conflict", `Several rooms are named "${name}"; use the room ID: ${ids.join(", ")}`);
+  return ids[0] ?? null;
 }
 
 export async function ownerRoomSettings(db: D1, githubId: string, roomId: string) {
@@ -175,7 +190,9 @@ export async function memberRoomTask(db: D1, githubId: string, roomId: string, t
   if (!task) return null;
   const history = await db.prepare(`SELECT id, actor, actor_login, kind, message, created_at, source FROM activity
     WHERE room = ? AND task = ? ORDER BY id`).bind(roomId, taskId).all();
-  return { ...task, canReview: Boolean(access && ["owner", "member"].includes(access.role)), history: history.results as RoomEvent[] };
+  const projects = await db.prepare(`SELECT id, name FROM room_projects WHERE room = ? AND status = 'active' ORDER BY name`).bind(roomId).all();
+  return { ...task, canReview: Boolean(access && ["owner", "member"].includes(access.role)), canStatus: contentModerator(access), viewer_actor: `github:${githubId}:web`,
+    projects: projects.results as { id: string; name: string }[], history: history.results as RoomEvent[] };
 }
 
 export async function reviewRoomTask(db: D1, githubId: string, login: string, roomId: string, taskId: string,
@@ -316,6 +333,52 @@ export async function statusBoardTask(db: D1, room: string, githubId: string, lo
   return updated.results[0] ?? null;
 }
 
+export type BoardStatus = "open" | "in_progress" | "review" | "blocked" | "complete";
+const boardStatusLabels: Record<BoardStatus, string> = {
+  open: "Open", in_progress: "In progress", review: "Review", blocked: "Blocked", complete: "Complete",
+};
+
+// Direct status control for the board and task page. Only the room owner or a
+// content moderator may set any status; the note is required for review and
+// blocked so the room always sees why a submission or blocker exists. The
+// in-progress lane claims the task for the actor, mirroring task_claim.
+export async function setBoardTaskStatus(db: D1, room: string, githubId: string, login: string, task: string,
+  status: BoardStatus, message: string | null) {
+  const author = webAuthor(githubId, login);
+  const current = await db.prepare(`SELECT status, owner FROM tasks WHERE room = ? AND id = ? AND archived = 0
+      AND ${activeRoom} AND ${roomContentMod}`)
+    .bind(room, task, room, room, githubId).first<{ status: string; owner: string | null }>();
+  if (!current) return null;
+  const statements = [
+    // Materialize the member row so tasks.owner keeps referencing members.
+    db.prepare(`INSERT INTO members (room, actor, name) SELECT ?, ?, ? WHERE ${accountMember}
+      AND NOT EXISTS (SELECT 1 FROM members WHERE room = ? AND actor = ?)`)
+      .bind(room, author.actor, login, room, githubId, room, author.actor),
+    db.prepare(`UPDATE tasks SET status = ?, owner = ? WHERE room = ? AND id = ? AND archived = 0
+      AND ${activeRoom} AND ${roomContentMod} RETURNING *`)
+      .bind(status, status === "in_progress" ? author.actor : null, room, task, room, room, githubId),
+  ];
+  // The task_claimed trigger records unclaimed -> in_progress moves; tag its row
+  // web instead of writing a second event. Other transitions write their own kind.
+  if (status === "in_progress" && current.owner === null) {
+    statements.push(db.prepare(`UPDATE activity SET source = ?, actor_login = ? WHERE changes() > 0 AND id = (
+      SELECT id FROM activity WHERE room = ? AND task = ? AND kind = 'task_claimed' ORDER BY id DESC LIMIT 1
+    )`).bind("web", login, room, task));
+  } else {
+    const kind = status === "review" ? "task_review"
+      : status === "blocked" ? "task_blocked"
+      : status === "open" && current.status === "blocked" ? "task_unblocked"
+      : status === "open" && current.status === "in_progress" ? "task_released"
+      : "task_status_changed";
+    const note = kind === "task_status_changed"
+      ? `Moved to ${boardStatusLabels[status]}${message ? ` — ${message}` : ""}`
+      : message;
+    statements.push(eventStatement(db, room, author, kind, task, note));
+  }
+  const results = await db.batch(statements);
+  return results[1].results[0] ?? null;
+}
+
 export async function unblockBoardTask(db: D1, room: string, githubId: string, login: string, task: string, message: string) {
   const author = webAuthor(githubId, login);
   const [updated] = await db.batch([
@@ -412,18 +475,19 @@ export async function execute(
 ) {
   if (method === "ping") return { backend: "cloudflare-d1", prototype: true };
   const a = validate(method, input);
-  const { actor, title, description, task, message, context, name, goal, status } = a;
-  const room = a.room && method !== "room_create" ? (await findRoomHandle(db, a.room))?.id ?? a.room : a.room;
-  const handle = a.handle?.toLowerCase();
-  const visibility = a.visibility;
-  const publicDescription = a["public-description"];
-  const selfJoin = a["self-join"] === undefined ? undefined : a["self-join"] === true ? 1 : 0;
+  const { actor, title, description, message, context, name, goal, status } = a;
+  let task = a.task as string;
+  const conflict = (message: string) => new LoungeError("conflict", message);
+  // room_create mints the ID from --room, so it never resolves by name. Every
+  // other operation falls back from the ID or handle to an exact room name,
+  // scoped to rooms the caller can reach.
+  const room = a.room && method !== "room_create"
+    ? (await findRoomHandle(db, a.room))?.id ?? await findRoomName(db, a.room, account?.githubId) ?? a.room
+    : a.room;
   const sql = (query: string, ...args: Value[]) => db.prepare(query).bind(...args);
   const all = async (query: string, ...args: Value[]) => (await sql(query, ...args).all()).results;
   const roomRow = () => sql("SELECT * FROM rooms WHERE id = ?", room).first();
-  const taskRow = () => sql("SELECT * FROM tasks WHERE room = ? AND id = ?", room, task).first();
   const memberRow = () => sql("SELECT room, actor, name FROM members WHERE room = ? AND actor = ?", room, actor).first();
-  const conflict = (message: string) => new LoungeError("conflict", message);
   const missing = (message: string) => new LoungeError("not_found", message);
   const inviteError = (code: string, message: string, reason: InvitationFailureReason) =>
     new InvitationError(code, message, reason);
@@ -433,6 +497,10 @@ export async function execute(
   const eventLogin = account?.login ?? null;
   const author = { actor: eventActor, source, login: eventLogin };
   const eventSql = (kind: string, id: string | null, note: string | null) => eventStatement(db, room, author, kind, id, note);
+  const handle = a.handle?.toLowerCase();
+  const visibility = a.visibility;
+  const publicDescription = a["public-description"];
+  const selfJoin = a["self-join"] === undefined ? undefined : a["self-join"] === true ? 1 : 0;
 
   // Nested tickets (design docs/nested-tickets.md). All tree walking here is
   // iterative, with an explicit stack and a visited set, never recursion.
@@ -567,7 +635,7 @@ export async function execute(
     const insert = sql(`INSERT INTO rooms (id, name, goal, product_requirement, expected_output, background, out_of_scope, done_looks_like, context, visibility, public_description, self_join)
       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM room_aliases WHERE handle = ?)
       ON CONFLICT(id) DO NOTHING RETURNING *`,
-      room, name, goal, a["product-requirement"], a["expected-output"], a["background"], a["out-of-scope"], a["done-looks-like"],
+      room, name, goal, a["product-requirement"], a["expected-output"], a.background, a["out-of-scope"], a["done-looks-like"],
       context ?? "", visibility ?? "private", publicDescription ?? "",
       visibility === "public" ? (selfJoin ?? 1) : 0, room);
     const statements = [insert];
@@ -584,6 +652,39 @@ export async function execute(
       ? inviteError("not_found", `Room ${a.room} was not found`, "room_not_found")
       : missing(`Room ${a.room} was not found`);
   }
+  // Tasks resolve by ID first, then by exact title inside the room; several
+  // matching titles stay ambiguous so callers get the candidate IDs.
+  const resolveTask = async () => {
+    const byId = await sql("SELECT * FROM tasks WHERE room = ? AND id = ?", room, task).first();
+    if (byId) return byId;
+    const matches = await all("SELECT * FROM tasks WHERE room = ? AND title = ? COLLATE NOCASE", room, task);
+    if (matches.length > 1) {
+      throw conflict(`Several tasks are titled "${task}" in ${room}; use the task ID: ${matches.map(row => row.id).join(", ")}`);
+    }
+    return matches[0] ?? null;
+  };
+  // Projects are unique by name inside a room, so a name only conflicts when
+  // one project's name equals another project's ID.
+  const resolveProject = async (value: string) => {
+    const matches = await all("SELECT id, name, status FROM room_projects WHERE room = ? AND (id = ? OR name = ? COLLATE NOCASE)", room, value, value);
+    if (matches.length > 1) {
+      throw conflict(`Several projects match "${value}" in ${room}; use the project ID: ${matches.map(row => row.id).join(", ")}`);
+    }
+    return matches[0] as { id: string; name: string; status: string } | null;
+  };
+  // Knowledge entries resolve by ID first, then by exact title inside the
+  // room under the same visibility scope as the surrounding operation.
+  const resolveEntry = async (value: string, scope: string, ...scopeArgs: Value[]) => {
+    const byId = await sql(`SELECT id, title FROM room_knowledge WHERE room = ? AND id = ? AND ${scope}`,
+      room, value, ...scopeArgs).first() as { id: string; title: string } | null;
+    if (byId) return byId;
+    const matches = await all(`SELECT id, title FROM room_knowledge WHERE room = ? AND title = ? COLLATE NOCASE AND ${scope}`,
+      room, value, ...scopeArgs) as { id: string; title: string }[];
+    if (matches.length > 1) {
+      throw conflict(`Several knowledge entries are titled "${value}" in ${room}; use the entry ID: ${matches.map(row => row.id).join(", ")}`);
+    }
+    return matches[0] ?? null;
+  };
   const canonicalHandle = currentRoom.handle ?? room;
   const accessRow = account
     ? await sql("SELECT role, grants, mod_rank FROM room_access WHERE room = ? AND github_id = ?", room, account.githubId).first()
@@ -659,7 +760,7 @@ export async function execute(
     const login = (target?.github_login as string | null) ?? a.github;
     switch (method) {
       case "room_mod_grant": {
-        if (!target || target.role !== "member") {
+        if (target?.role !== "member") {
           if (target?.role === "owner") throw forbidden("The room owner already holds every permission");
           throw missing(`@${a.github} is not a member of ${room}`);
         }
@@ -701,7 +802,7 @@ export async function execute(
       }
       case "room_member_remove": {
         if (!account) throw forbidden("Member removal requires hosted GitHub sign-in");
-        if (!target || target.role !== "member") {
+        if (target?.role !== "member") {
           if (target?.role === "owner") throw forbidden("The room owner cannot be removed");
           throw missing(`@${a.github} is not a member of ${room}`);
         }
@@ -739,8 +840,9 @@ export async function execute(
       }
     }
   }
-  const currentTask = task ? await taskRow() : null;
-  if (task && !currentTask) throw missing(`Task ${task} was not found in ${room}`);
+  const currentTask = task ? await resolveTask() : null;
+  if (currentTask) task = currentTask.id as string;
+  if (task && !currentTask) throw missing(`Task ${a.task} was not found in ${room}`);
   switch (method) {
     case "room_show": {
       const [members, recent] = await db.batch([
@@ -753,11 +855,12 @@ export async function execute(
       return all("SELECT * FROM activity WHERE room = ? ORDER BY id", room);
     case "task_list": {
       if (a.archived === true && !can("content")) throw forbidden("The content permission is required to list archived tasks");
+      const projectFilter = a.project ? (await resolveProject(a.project))?.id ?? a.project : null;
       const rows = await all(`SELECT * FROM tasks WHERE room = ? AND (? = 1 OR archived = 0)
         AND (? IS NULL OR status = ?) AND (? IS NULL OR owner = ?) AND (? IS NULL OR project_id = ?)
         AND (? IS NULL OR instr(lower(title || ' ' || description), lower(?)) > 0)
         ORDER BY rowid LIMIT ? OFFSET ?`, room, (a.archived === true || (a.archived === undefined && can("content"))) ? 1 : 0, a.status ?? null, a.status ?? null,
-        a.owner ?? null, a.owner ?? null, a.project ?? null, a.project ?? null, a.query ?? null, a.query ?? null,
+        a.owner ?? null, a.owner ?? null, projectFilter, projectFilter, a.query ?? null, a.query ?? null,
         // When a parent filter is given, fetch a wider page first and paginate
         // after the subtree filter below, or descendants could be cut off.
         a.parent !== undefined ? 1000 : Number(a.limit ?? 100), a.parent !== undefined ? 0 : Number(a.offset ?? 0)) as TaskRow[];
@@ -847,30 +950,30 @@ export async function execute(
         return { entries: matches.slice(0, knowledgePageSize), more: matches.length > knowledgePageSize };
       }
       if (method === "knowledge_read") {
-        const entry = await sql(`SELECT ${knowledgeFields} FROM room_knowledge WHERE room = ? AND id = ? AND ${scope}`,
-          room, a.entry, room, identity).first();
-        if (!entry) throw missing("Knowledge entry not found in this room");
-        return entry;
+        const resolved = await resolveEntry(a.entry, scope, room, identity);
+        if (!resolved) throw missing("Knowledge entry not found in this room");
+        return await sql(`SELECT ${knowledgeFields} FROM room_knowledge WHERE room = ? AND id = ? AND ${scope}`,
+          room, resolved.id, room, identity).first();
       }
       if (method === "knowledge_delete") {
         if (!can("settings")) throw forbidden("Removing room knowledge requires the settings permission");
         if (currentRoom.status === "closed") throw conflict(`Room ${a.room} is closed`);
-        const existing = await sql(`SELECT title FROM room_knowledge WHERE room = ? AND id = ? AND ${scope}`,
-          room, a.entry, room, identity).first() as { title: string } | null;
-        if (!existing) throw missing("Knowledge entry not found in this room");
         const writeScope = account ? roomSettingsMod : actorMember;
+        const existing = await resolveEntry(a.entry, writeScope, room, identity);
+        if (!existing) throw missing("Knowledge entry not found in this room");
         const [removed] = await db.batch([
           sql(`DELETE FROM room_knowledge WHERE room = ? AND id = ? AND ${active} AND ${writeScope} RETURNING id`,
-            room, a.entry, room, room, identity),
+            room, existing.id, room, room, identity),
           eventSql("knowledge_deleted", null, `Removed knowledge entry ${existing.title}`),
         ]);
         if (!removed.results[0]) throw conflict("Knowledge entry is unavailable or the room changed. Refresh and try again.");
-        return { room, entry: a.entry, deleted: true };
+        return { room, entry: existing.id, deleted: true };
       }
       if (!can("settings")) throw forbidden("Editing room knowledge requires the settings permission");
       if (currentRoom.status === "closed") throw conflict(`Room ${a.room} is closed`);
       const writeScope = account ? roomSettingsMod : actorMember;
-      const id = a.entry ?? crypto.randomUUID();
+      const resolvedEntry = a.entry ? await resolveEntry(a.entry, writeScope, room, identity) : null;
+      const id = resolvedEntry?.id ?? a.entry ?? crypto.randomUUID();
       const keywords = a.keywords?.trim() ?? "";
       const values = [title.trim(), keywords, a.body, normalizeKnowledgeText(`${title} ${keywords} ${a.body}`), eventActor, new Date().toISOString()];
       const write = a.entry
@@ -888,7 +991,7 @@ export async function execute(
       if (!can("settings")) throw forbidden("Updating the room requires the settings permission");
       if (handle && (!account || access !== "owner")) throw forbidden("Only the room owner can change its handle");
       const brief = { productRequirement: a["product-requirement"], expectedOutput: a["expected-output"],
-        background: a["background"], outOfScope: a["out-of-scope"], doneLooksLike: a["done-looks-like"] };
+        background: a.background, outOfScope: a["out-of-scope"], doneLooksLike: a["done-looks-like"] };
       if ([name, handle, goal, context, status, visibility, publicDescription, selfJoin,
           brief.productRequirement, brief.expectedOutput, brief.background, brief.outOfScope, brief.doneLooksLike].every(value => value === undefined)) {
         throw new LoungeError("invalid_request", "Supply a room field to update");
@@ -990,37 +1093,37 @@ export async function execute(
           return { room, project: id, name };
         }
         case "project_archive": {
-          const row = await sql("SELECT name, status FROM room_projects WHERE room = ? AND id = ?", room, a.project).first();
+          const row = await resolveProject(a.project);
           if (!row) throw missing(`Project ${a.project} was not found in ${room}`);
           if (row.status !== "active") throw conflict("The project is already archived");
           await db.batch([
-            sql(`UPDATE room_projects SET status = 'archived' WHERE room = ? AND id = ? AND status = 'active' AND ${active}`, room, a.project, room),
-            eventSql("project_archived", null, row.name as string),
+            sql(`UPDATE room_projects SET status = 'archived' WHERE room = ? AND id = ? AND status = 'active' AND ${active}`, room, row.id, room),
+            eventSql("project_archived", null, row.name),
           ]);
-          return { room, project: a.project, status: "archived" };
+          return { room, project: row.id, status: "archived" };
         }
         case "project_restore": {
-          const row = await sql("SELECT name, status FROM room_projects WHERE room = ? AND id = ?", room, a.project).first();
+          const row = await resolveProject(a.project);
           if (!row) throw missing(`Project ${a.project} was not found in ${room}`);
           if (row.status !== "archived") throw conflict("The project is not archived");
           await db.batch([
-            sql(`UPDATE room_projects SET status = 'active' WHERE room = ? AND id = ? AND status = 'archived' AND ${active}`, room, a.project, room),
-            eventSql("project_restored", null, row.name as string),
+            sql(`UPDATE room_projects SET status = 'active' WHERE room = ? AND id = ? AND status = 'archived' AND ${active}`, room, row.id, room),
+            eventSql("project_restored", null, row.name),
           ]);
-          return { room, project: a.project, status: "active" };
+          return { room, project: row.id, status: "active" };
         }
         case "project_delete": {
-          const row = await sql("SELECT name, status FROM room_projects WHERE room = ? AND id = ?", room, a.project).first();
+          const row = await resolveProject(a.project);
           if (!row) throw missing(`Project ${a.project} was not found in ${room}`);
           if (row.status !== "archived") throw conflict("Archive the project before deleting it");
-          if (await sql("SELECT id FROM tasks WHERE project_id = ? LIMIT 1", a.project).first()) {
+          if (await sql("SELECT id FROM tasks WHERE project_id = ? LIMIT 1", row.id).first()) {
             throw conflict("Move or remove the project's tasks first");
           }
           await db.batch([
-            sql(`DELETE FROM room_projects WHERE room = ? AND id = ? AND status = 'archived' AND ${active}`, room, a.project, room),
-            eventSql("project_deleted", null, row.name as string),
+            sql(`DELETE FROM room_projects WHERE room = ? AND id = ? AND status = 'archived' AND ${active}`, room, row.id, room),
+            eventSql("project_deleted", null, row.name),
           ]);
-          return { room, project: a.project, deleted: true };
+          return { room, project: row.id, deleted: true };
         }
       }
     }
@@ -1071,14 +1174,14 @@ export async function execute(
         const hasProject = Object.hasOwn(a, "project");
         const hasParent = Object.hasOwn(a, "parent");
         // Legacy call with neither argument unassigns the project, as before;
-        // a parent-only move leaves the project unchanged.
-        const project = hasProject ? (a.project ?? null) : (!hasParent ? null : (currentTask as TaskRow)?.project_id ?? null);
-        const projectRow = project !== null
-          ? await sql("SELECT id, name, status FROM room_projects WHERE room = ? AND id = ?", room, project).first()
-          : null;
-        if (project !== null && (!projectRow || projectRow.status !== "active")) {
-          throw missing(`Project ${project} was not found in ${room}`);
+        // a parent-only move leaves the project unchanged. Projects resolve
+        // by ID or exact name inside the room.
+        const requestedProject = hasProject ? (a.project ?? null) : (!hasParent ? null : (currentTask as TaskRow)?.project_id ?? null);
+        const projectRow = requestedProject !== null ? await resolveProject(requestedProject) : null;
+        if (requestedProject !== null && (!projectRow || projectRow.status !== "active")) {
+          throw missing(`Project ${requestedProject} was not found in ${room}`);
         }
+        const project = projectRow?.id ?? null;
         // Parent: omitted leaves it unchanged; null, "null" or "root" moves to the root.
         const rawParent = hasParent ? a.parent : undefined;
         const newParentId = rawParent === undefined ? ((currentTask as TaskRow)?.parent_id ?? null)
@@ -1088,9 +1191,6 @@ export async function execute(
         if (hasParent && newParentId !== oldParentId) {
           newParent = await validateParent(newParentId, task);
           if (newParent) await reopenTicket(newParent, task, "gained a child");
-        }
-        if (!hasProject && !hasParent) {
-          // Legacy call with neither argument unassigns the project, as before.
         }
         const setProject = hasProject || !hasParent;
         const [updated] = await db.batch([
@@ -1168,9 +1268,13 @@ export async function execute(
     }
     case "room_log":
     case "task_log": {
+      const createdAt = new Date().toISOString();
       const entry = await sql(`INSERT INTO activity (room, task, actor, kind, message, source, actor_login)
         SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${active} AND ${member} RETURNING *`,
         room, task ?? null, actor, task ? "task_note" : "room_note", message, source, eventLogin, room, room, actor).first();
+      if (entry && method === "task_log" && currentTask?.owner === actor) {
+        await sql("UPDATE tasks SET last_activity_at = ? WHERE room = ? AND id = ? AND owner = ?", createdAt, room, task, actor).all();
+      }
       return entry ?? rejected("Room changed before the log could be written");
     }
     case "task_create": {
@@ -1189,9 +1293,10 @@ export async function execute(
       return await enrichTask(created as TaskRow);
     }
     case "task_claim": {
+      const claimedAt = new Date().toISOString();
       const [updated] = await db.batch([sql(`UPDATE tasks SET owner = ?, status = 'in_progress'
-        WHERE room = ? AND id = ? AND owner IS NULL AND status = 'open' AND archived = 0
-        AND ${active} AND ${member} RETURNING *`, actor, room, task, room, room, actor),
+        , claimed_at = ?, last_activity_at = ? WHERE room = ? AND id = ? AND owner IS NULL AND status = 'open' AND archived = 0
+        AND ${active} AND ${member} RETURNING *`, actor, claimedAt, claimedAt, room, task, room, room, actor),
         // The existing trigger records the claim. Tag that entry in the same transaction.
         sql(`UPDATE activity SET source = ?, actor_login = ? WHERE changes() > 0 AND id = (
           SELECT id FROM activity WHERE room = ? AND task = ? AND kind = 'task_claimed' ORDER BY id DESC LIMIT 1
@@ -1199,6 +1304,22 @@ export async function execute(
       ]);
       if (!updated.results[0]) return rejected("Task is already claimed or complete");
       return { ...updated.results[0], room_context: { goal: currentRoom.goal, context: currentRoom.context } };
+    }
+    case "task_takeover": {
+      if (!message?.trim()) throw new LoungeError("invalid_request", "Taking over a stale task requires a handoff note with the current branch, worktree, PR state, and takeover plan");
+      const owner = currentTask?.owner as string | null | undefined;
+      if (!owner) return rejected("Task is not currently claimed");
+      if (owner === actor) return rejected("A task must be taken over by another participant");
+      const staleAt = (currentTask?.last_activity_at ?? currentTask?.claimed_at) as string | null | undefined;
+      if (!staleAt || Date.now() - Date.parse(staleAt) < staleClaimTimeoutMs) return rejected("Task claim is still active");
+      const claimedAt = new Date().toISOString();
+      const [updated] = await db.batch([
+        sql(`UPDATE tasks SET owner = ?, status = 'in_progress', claimed_at = ?, last_activity_at = ?
+          WHERE room = ? AND id = ? AND owner = ? AND status = 'in_progress' AND archived = 0 AND ${active} AND ${member} RETURNING *`,
+          actor, claimedAt, claimedAt, room, task, owner, room, room, actor),
+        eventSql("task_taken_over", task, message),
+      ]);
+      return updated.results[0] ?? rejected("Task claim changed; retry after reloading");
     }
     case "task_unblock": {
       const [updated] = await db.batch([
@@ -1232,6 +1353,7 @@ export async function execute(
       if (!release && status === "blocked" && !message?.trim()) throw new LoungeError("invalid_request", "Blocking requires a reason and next action");
       if (!release && status === "review" && !message?.trim()) throw new LoungeError("invalid_request", "Submitting for review requires a summary and validation evidence");
       if (!release && status === "complete") throw new LoungeError("forbidden", "Another participant must review the submission");
+      const activityAt = new Date().toISOString();
       if (!release && status === "open") throw new LoungeError("invalid_request", "Only a complete task can be reopened, with the content permission");
       if (!release && status === "review" && currentTask) {
         const blockers = await childrenOf(task);
@@ -1242,9 +1364,10 @@ export async function execute(
       }
       const [updated] = await db.batch([
         sql(`UPDATE tasks SET status = CASE WHEN ? THEN CASE WHEN status = 'blocked' THEN 'blocked' ELSE 'open' END ELSE ? END,
-          owner = CASE WHEN ? OR ? IN ('review', 'blocked', 'complete') THEN NULL ELSE owner END
+          owner = CASE WHEN ? OR ? IN ('review', 'blocked', 'complete') THEN NULL ELSE owner END,
+          last_activity_at = CASE WHEN ? OR ? IN ('review', 'blocked', 'complete') THEN NULL ELSE ? END
           WHERE room = ? AND id = ? AND owner = ? AND archived = 0 AND ${active} RETURNING *`,
-          Number(release), status ?? null, Number(release), status ?? null, room, task, actor, room),
+          Number(release), status ?? null, Number(release), status ?? null, Number(release), status ?? null, activityAt, room, task, actor, room),
         eventSql(release ? "task_released" : `task_${status}`, task, message ?? null),
       ]);
       return updated.results[0] ?? rejected("You must own the task");

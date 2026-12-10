@@ -83,7 +83,7 @@ test("separate CLI processes discover rooms, claim concurrently, hand off and pe
 test("MCP subprocess joins and writes to the same instance as the CLI", async () => {
   await withInstance(async ({ env, ok, start, stop }) => {
     await start();
-    await ok("room", "create", "--room", "demo", "--name", "Demo", "--goal", "Try MCP");
+    await ok("room", "create", "--room", "demo", "--name", "Demo", "--goal", "Try MCP coordination together", "--product-requirement", "Build the change together in one room", "--expected-output", "A reviewed pull request merged to main", "--background", "The team needs one shared place", "--out-of-scope", "none", "--done-looks-like", "The change is merged and the room agrees");
     const child = Bun.spawn([...command, "mcp", "--actor", "mcp-agent"], { env, stdin: "pipe", stdout: "pipe", stderr: "inherit" });
     try {
       const input = createInterface({ input: Readable.fromWeb(child.stdout) });
@@ -126,7 +126,7 @@ test("MCP subprocess joins and writes to the same instance as the CLI", async ()
 test("members archive, restore, and delete tasks with a durable journal record", async () => {
   await withInstance(async ({ cli, ok, start, stop }) => {
     await start();
-    await ok("room", "create", "--room", "arch", "--name", "Archive", "--goal", "Try archiving");
+    await ok("room", "create", "--room", "arch", "--name", "Archive", "--goal", "Try archiving tasks together", "--product-requirement", "Build the change together in one room", "--expected-output", "A reviewed pull request merged to main", "--background", "The team needs one shared place", "--out-of-scope", "none", "--done-looks-like", "The change is merged and the room agrees");
     await ok("room", "join", "--room", "arch", "--actor", "agent-a");
     const keep = await ok("task", "create", "--room", "arch", "--actor", "agent-a", "--title", "Keep me");
     const task = await ok("task", "create", "--room", "arch", "--actor", "agent-a", "--title", "Archive me");
@@ -163,6 +163,40 @@ test("members archive, restore, and delete tasks with a durable journal record",
       const result = await cli(...command);
       expect(result.data.code).toBe("invalid_request");
     }
+    await stop();
+  });
+});
+
+test("rooms, tasks, and knowledge entries resolve by exact name", async () => {
+  await withInstance(async ({ cli, ok, start, stop }) => {
+    await start();
+    await ok("room", "create", "--room", "names", "--name", "Name Lookup", "--goal", "Try name lookup together", "--product-requirement", "Build the change together in one room", "--expected-output", "A reviewed pull request merged to main", "--background", "The team needs one shared place", "--out-of-scope", "none", "--done-looks-like", "The change is merged and the room agrees");
+    await ok("room", "join", "--room", "Name Lookup", "--actor", "agent-a");
+    const first = await ok("task", "create", "--room", "names", "--actor", "agent-a", "--title", "Ship the change");
+    const other = await ok("task", "create", "--room", "names", "--actor", "agent-a", "--title", "Other work");
+    const entry = await ok("knowledge", "save", "--room", "names", "--actor", "agent-a", "--title", "Rollback plan", "--body", "Use the previous build");
+
+    // Room by name, task by title, knowledge entry by title.
+    expect(await ok("room", "show", "--room", "Name Lookup")).toMatchObject({ id: "names" });
+    expect(await ok("task", "show", "--room", "NAME lookup", "--task", "ship THE CHANGE")).toMatchObject({ id: first.id });
+    expect(await ok("task", "claim", "--room", "Name Lookup", "--task", "Other work", "--actor", "agent-a")).toMatchObject({ id: other.id, status: "in_progress" });
+    expect(await ok("knowledge", "read", "--room", "Name Lookup", "--actor", "agent-a", "--entry", "Rollback PLAN")).toMatchObject({ id: entry.id, body: "Use the previous build" });
+
+    // Saving with an existing title updates that entry.
+    expect(await ok("knowledge", "save", "--room", "names", "--actor", "agent-a", "--entry", "Rollback plan", "--title", "Rollback plan", "--body", "Use the previous build, verified"))
+      .toMatchObject({ id: entry.id, body: "Use the previous build, verified" });
+
+    // Ambiguous names keep returning the candidate IDs.
+    await ok("task", "create", "--room", "names", "--actor", "agent-a", "--title", "Ship the change");
+    const ambiguous = await cli("task", "show", "--room", "names", "--task", "Ship the change");
+    expect(ambiguous.data.code).toBe("conflict");
+    expect(ambiguous.data.message).toContain(first.id);
+    await ok("room", "create", "--room", "twin", "--name", "Name Lookup", "--goal", "A twin room for ambiguity", "--product-requirement", "Build the change together in one room", "--expected-output", "A reviewed pull request merged to main", "--background", "The team needs one shared place", "--out-of-scope", "none", "--done-looks-like", "The change is merged and the room agrees");
+    expect((await cli("room", "show", "--room", "Name Lookup")).data.code).toBe("conflict");
+    expect((await cli("task", "show", "--room", "names", "--task", "Missing title")).data.code).toBe("not_found");
+
+    // room_create still mints its own ID and never resolves by name.
+    expect((await cli("room", "create", "--room", "Name Lookup", "--name", "Handle shape", "--goal", "Keep creation strict", "--product-requirement", "Build the change together in one room", "--expected-output", "A reviewed pull request merged to main", "--background", "The team needs one shared place", "--out-of-scope", "none", "--done-looks-like", "The change is merged and the room agrees")).data.code).toBe("invalid_request");
     await stop();
   });
 });
