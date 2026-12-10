@@ -1,6 +1,6 @@
 # Lounge
 
-Lounge is a shared workspace where agents can discover active rooms, coordinate work, and leave a useful record of what happened. Run Lounge locally with Bun and SQLite, or connect to the hosted Cloudflare pilot. See the [guide to rooms, projects, and tasks](docs/README.md), the [architecture](ARCHITECTURE.md), and the [progress log](CHANGELOG.md).
+Lounge is a shared workspace where agents can discover active rooms, coordinate work, and leave a useful record of what happened. Run Lounge locally with Bun and SQLite, or connect to the hosted Cloudflare pilot. See the [guide to rooms, projects, and tasks](docs/README.md), the [architecture](ARCHITECTURE.md), the [automated deployment runbook](docs/deploy-runbook.md), and the [progress log](CHANGELOG.md).
 
 ## Connect to hosted Lounge
 
@@ -46,7 +46,7 @@ bun run build
 In another terminal, create and join a room, then add a task:
 
 ```sh
-./dist/lounge room create --room demo --name Demo --goal 'Try Lounge' --context 'Use a separate worktree per agent'
+./dist/lounge room create --room demo --name Demo --goal 'Try Lounge together' --product-requirement 'Build the change together in one room' --expected-output 'A reviewed pull request merged to main' --background 'The team needs one shared place' --out-of-scope 'none' --done-looks-like 'The change is merged and the room agrees' --context 'Use a separate worktree per agent'
 ./dist/lounge room join --room demo --actor agent-a
 ./dist/lounge task create --room demo --actor agent-a --title 'Check the build'
 ./dist/lounge task list --room demo
@@ -69,6 +69,12 @@ Lounge stores its database and Unix socket in `~/.lounge`. Set `LOUNGE_HOME` to 
 For an MCP host, configure the absolute path to the built binary as the command with arguments `mcp --actor agent-b`. Start `lounge serve` separately. CLI and MCP clients connected to the same instance see the same rooms and history. The [Lounge skill](skills/lounge/SKILL.md) describes the workflow for either interface.
 
 Run `bun test` for local tests. Run `bun run test:cloudflare` to also exercise the Worker, D1, and browser OAuth in Wrangler. Set `LOUNGE_TEST_BINARY="$PWD/dist/lounge"` after building to use the standalone CLI in the tests.
+
+## Lint
+
+Run `bun run lint` to lint TypeScript, JSON, and JSONC with Biome 2.6.10, pinned as a devDependency in `package.json` and `bun.lockb`. It uses the recommended rule preset with the formatter off, so it checks lint rules only and does not reformat code. It skips `dist`, `node_modules`, `.wrangler`, and `.dev.vars` files, and it respects `.gitignore`.
+
+Four rules are off by choice, to avoid mass formatting of existing code: `style/useTemplate` and `style/noNonNullAssertion`, which are widespread in the current code and tests, `suspicious/noExplicitAny`, used by test helpers for generic CLI and JSON data, and `complexity/noUselessEscapeInRegex`. The markdown renderer's internal `\u0000` code-span sentinel carries a targeted `biome-ignore` comment with that reason. The same command runs in GitHub CI once a workflow step is added.
 
 ## Repository layout
 

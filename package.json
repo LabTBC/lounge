@@ -4,11 +4,16 @@
   "private": true,
   "scripts": {
     "build": "bun build --compile ./apps/local/src/cli.ts --outfile ./dist/lounge",
+    "check:workflows": "bun scripts/check-workflows.ts",
     "test": "bun test",
-    "test:cloudflare": "bun run test/contract/run-cloudflare.ts"
+    "test:cloudflare": "bun run test/contract/run-cloudflare.ts",
+    "lint": "biome lint ."
   },
   "workspaces": [
     "apps/*",
     "packages/*"
-  ]
+  ],
+  "devDependencies": {
+    "@biomejs/biome": "2.6.10"
+  }
 }
