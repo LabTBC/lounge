@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite";
 import { LoungeError, validate } from "../../../packages/protocol";
+import { parseBrief } from "../../../packages/protocol/brief";
 import { knowledgeFields, knowledgePageSize, knowledgeSearch, knowledgeTerms, normalizeKnowledgeText } from "../../../packages/protocol/knowledge";
 
 type Value = string | number | null;
@@ -400,7 +401,13 @@ room, name, goal, a["product-requirement"], a["expected-output"], a.background, 
       } else if (name) {
         run("UPDATE members SET name = ? WHERE room = ? AND actor = ?", name, room, actor);
       }
-      return get("SELECT * FROM members WHERE room = ? AND actor = ?", room, actor);
+      // First join returns the brief immediately, matching the hosted
+      // store: goal, requirement, expected output, background, scope,
+      // done, role, and open tasks to claim.
+      const joined = get("SELECT * FROM members WHERE room = ? AND actor = ?", room, actor);
+      const openTasks = all("SELECT id, title FROM tasks WHERE room = ? AND status = 'open' AND archived = 0 ORDER BY rowid LIMIT 20", room);
+      const context = currentRoom.context ?? "";
+      return { ...joined, brief: { ...parseBrief(currentRoom.goal, context), context, role: "contributor", grants: null, openTasks } };
     }
     if (!member) throw new LoungeError("membership_required", `Join room ${room} as ${actor} first`);
 

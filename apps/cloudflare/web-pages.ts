@@ -1,4 +1,5 @@
 import { markdownHtml } from "./markdown";
+import { BRIEF_FIELDS, parseBrief } from "../../packages/protocol/brief";
 import type { MemberRoom, MemberRoomArchive, MemberRoomBoard, MemberRoomDetail, MemberRoomKnowledge, RoomInvitation, RoomMembershipRoster, RoomProject, RoomTaskDetail } from "./store";
 
 const esc = (value: string) => value.replace(/[&<>"']/g, char => `&#${char.charCodeAt(0)};`);
@@ -529,6 +530,7 @@ export function roomJoinPage(login: string, room: RoomInvitation & { public_desc
     <h1>${esc(room.name)}</h1>
     ${room.public_description ? documentMarkdown(room.public_description, "lead room-goal") : ""}
     <p class="lead">${invited ? "You’ve been invited to join this room." : "This public room is open to signed-in GitHub accounts."} The goal, tasks, and journal become available once you join.</p>
+    <p class="hint">After you join, you will see the room brief, your role, and tasks you can claim, right away.</p>
     <form method="post" action="/rooms/${encodeURIComponent(room.id)}">
       <input type="hidden" name="action" value="join">
       <div class="form-actions"><button class="primary" type="submit">${invited ? "Accept invitation" : `Join ${esc(room.name)}`}</button><a href="/rooms">Not now</a></div>
@@ -1294,7 +1296,27 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
     </script>`, login, feedback?.status, true);
 }
 
-export function roomPage(login: string, detail: MemberRoomDetail, before: number | null) {
+// Shown once, immediately after a join: the approved brief, the joiner's
+// own role, and open tasks to claim. The goal and context are member-only,
+// so this section is only rendered after joining, never on the join page.
+// The brief fields are the `Label: value` sections of the room context;
+// a room written before those labels existed falls back to the raw text.
+function firstJoinBrief(detail: MemberRoomDetail) {
+  const { room, openTasks } = detail;
+  const answers = parseBrief(room.goal, room.context ?? "");
+  const fields = BRIEF_FIELDS.filter(field => field.id !== "goal" && answers[field.id]);
+  return `<section class="first-join-brief" aria-labelledby="first-join-brief"><h2 id="first-join-brief">Your brief for this room</h2>
+    <p><strong>Goal</strong> ${esc(room.goal)}</p>
+    ${fields.length ? fields.map(field => `<p><strong>${esc(field.label)}</strong> ${esc(answers[field.id]!)}</p>`).join("") : room.context ? `<p><strong>Working context</strong> ${esc(room.context)}</p>` : `<p class="hint">No working context has been written for this room yet.</p>`}
+    ${yourRoleSection(room)}
+    <h3>Tasks you can claim</h3>
+    ${openTasks.length ? `<ul class="list" role="list">${openTasks.map(task => `<li><a class="task-link" href="${esc(roomTaskUrl(room.handle, task.id))}">${esc(task.title)}</a></li>`).join("")}</ul>
+    <p class="hint">Open the board to claim a task, or start one from its page.</p>` : `<p class="empty">No open tasks to claim right now. Check the board for new work.</p>`}
+    <p><a href="${esc(roomBoardUrl(room.handle))}">Open the board</a></p>
+  </section>`;
+}
+
+export function roomPage(login: string, detail: MemberRoomDetail, before: number | null, joined = false) {
   const { room, tasks, projects, people, participants, history, older, childCounts } = detail;
   const roomUrl = `/rooms/${encodeURIComponent(room.handle)}`;
   const recent = history.slice(0, 5);
@@ -1317,8 +1339,8 @@ export function roomPage(login: string, detail: MemberRoomDetail, before: number
     return `<li><span class="tree-item">${esc(task.title)}</span>${rollup ? `<p class="tree-rollup"><strong>${esc(rollup)}</strong></p>` : ""}</li>`;
   }).join("");
   return page(room.name, `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
-    <h1>${esc(room.name)}</h1>${documentMarkdown(room.goal, "lead room-goal")}<div class="room-meta">${roomMeta(room)}</div>${roomTabs(room.handle, "overview", room)}${workingContext(room)}
-    ${yourRoleSection(room)}
+    <h1>${esc(room.name)}</h1>${documentMarkdown(room.goal, "lead room-goal")}<div class="room-meta">${roomMeta(room)}</div>${roomTabs(room.handle, "overview", room)}${joined ? firstJoinBrief(detail) : workingContext(room)}
+    ${joined ? "" : yourRoleSection(room)}
     <section class="people-section" aria-labelledby="people"><h2 id="people">People</h2>
       <ul class="people-list" role="list">${people.map(person => `<li>
         <strong>${person.github_login ? `@${esc(person.github_login)}` : `GitHub user ${esc(person.github_id)}`}</strong>

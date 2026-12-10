@@ -1,5 +1,6 @@
 import { LoungeError, validate } from "../../packages/protocol";
 import { missingBriefAnswers } from "../../packages/protocol/brief";
+import { parseBrief } from "../../packages/protocol/brief";
 import { InvitationError, type InvitationFailureReason } from "./observability";
 import { knowledgeFields, knowledgePageSize, knowledgeSearch, knowledgeTerms, normalizeKnowledgeText,
   type KnowledgeEntry, type KnowledgeSummary } from "../../packages/protocol/knowledge";
@@ -125,12 +126,15 @@ export async function memberRoomDetail(db: D1, githubId: string, roomId: string,
   // The overview lists root tickets in development; a root's children are
   // summarised by childCounts so a parent never looks finished while a
   // child underneath is still open, blocked, or in review.
-  const [room, tasks, projects, people, participants, events, childCounts] = await db.batch([
+  const [room, tasks, openTasks, projects, people, participants, events, childCounts] = await db.batch([
     db.prepare(`SELECT ${memberFields} ${joinedRooms} AND r.id = ?`).bind(githubId, roomId),
     db.prepare(`SELECT t.id, t.title, t.status, t.project_id, t.owner, t.parent_id, m.name AS owner_name
       FROM tasks t
       LEFT JOIN members m ON m.room = t.room AND m.actor = t.owner
       WHERE t.room IN (${allowedRoom}) AND t.archived = 0 ORDER BY t.rowid`).bind(githubId, roomId),
+    // First-join brief: the claimable tasks shown right after joining, capped at 20.
+    db.prepare(`SELECT id, title FROM tasks WHERE room IN (${allowedRoom})
+      AND status = 'open' AND archived = 0 ORDER BY rowid LIMIT 20`).bind(githubId, roomId),
     memberProjects(db, githubId, roomId, 0),
     db.prepare(`SELECT github_id, github_login, CASE WHEN grants IS NOT NULL THEN 'moderator' ELSE role END AS role, grants
       FROM room_access WHERE room IN (${allowedRoom}) AND role IN ('owner', 'member')
@@ -150,7 +154,8 @@ export async function memberRoomDetail(db: D1, githubId: string, roomId: string,
   if (!details) return null;
   const history = events.results.slice(0, pageSize) as RoomEvent[];
   return {
-    room: details, tasks: tasks.results as RoomOverviewTask[], projects: projects.results as RoomProject[], people: people.results as RoomPerson[],
+    room: details, tasks: tasks.results as RoomOverviewTask[], openTasks: openTasks.results as RoomOverviewTask[],
+    projects: projects.results as RoomProject[], people: people.results as RoomPerson[],
     participants: participants.results as RoomParticipant[], history,
     childCounts: childCounts.results as RoomTaskChildCount[],
     older: events.results.length > pageSize ? history.at(-1)!.id : null,
@@ -1138,7 +1143,18 @@ export async function execute(
       if ((await roomRow())?.status === "closed") throw closed();
       throw membershipRequired();
     }
-    return joined.results[0];
+    // First join returns the brief immediately, so a new joiner sees the
+    // goal, requirement, expected output, background, scope, done, their
+    // own role, and tasks they can claim without a second call. The goal
+    // and context stay member-only: they are only returned here, after
+    // joining, never before it. The brief fields are parsed from the
+    // room context, where they are written as `Label: value` sections.
+    const member = joined.results[0] as Row;
+    const grants = access === "owner" ? "settings,members,content" : (moderatorGrants ?? null);
+    const role = access === "owner" ? "owner" : (grants ? "moderator" : "contributor");
+    const openTasks = await all("SELECT id, title FROM tasks WHERE room = ? AND status = 'open' AND archived = 0 ORDER BY rowid LIMIT 20", room);
+    const context = currentRoom.context ?? "";
+    return { ...member, brief: { ...parseBrief(currentRoom.goal, context), context, role, grants, openTasks } };
   }
   if (["task_archive", "task_restore", "task_delete", "task_move",
       "project_create", "project_archive", "project_restore", "project_delete"].includes(method)) {

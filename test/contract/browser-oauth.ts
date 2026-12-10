@@ -170,6 +170,12 @@ export async function verifyBrowserOAuth(origin: string) {
     `Expected the client-named actor with its agent name: ${JSON.stringify(detail.members)}`);
   const bare = await (await rpc(renewed, "tools/call", { name: "room_join", arguments: { room: "web-member" } })).json();
   assert.equal(bare.isError, undefined);
+  // room_join returns the brief immediately, so a new joiner does not
+  // need a second call to see the goal, their role, and open tasks.
+  const joinedBrief = JSON.parse(bare.result.content[0].text);
+  assert.equal(joinedBrief.brief.goal, "Review the guide");
+  assert.equal(joinedBrief.brief.role, "moderator");
+  assert.ok(Array.isArray(joinedBrief.brief.openTasks));
   const memberView = JSON.parse((await (await rpc(renewed, "tools/call", {
     name: "room_show", arguments: { room: "web-member" },
   })).json()).result.content[0].text);

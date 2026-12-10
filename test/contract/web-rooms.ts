@@ -308,14 +308,19 @@ export async function verifyWebRooms(origin: string) {
   assert.equal((await accept(visitor)).status, 404);
   const invitationHtml = await (await callWith(invitation, cookie)).text();
   assert.match(invitationHtml, /Accept invitation/);
+  assert.match(invitationHtml, /After you join, you will see the room brief, your role, and tasks you can claim/);
   assert.doesNotMatch(invitationHtml, /Private goal/);
   assert.equal((await accept(cookie, "https://example.com")).status, 403);
   const accepted = await accept(cookie);
   assert.equal(accepted.status, 303);
-  assert.equal(accepted.headers.get("Location"), invitation);
-  const joinedRoom = await (await callWith(invitation, cookie)).text();
+  assert.equal(accepted.headers.get("Location"), invitation + "?joined=1");
+  const joinedRoom = await (await callWith(invitation + "?joined=1", cookie)).text();
+  assert.match(joinedRoom, /Your brief for this room[\s\S]*Private goal[\s\S]*Product requirement[\s\S]*Draft the first version of the guide[\s\S]*Expected output[\s\S]*A draft guide, posted in the room journal[\s\S]*Background[\s\S]*Out of scope[\s\S]*Done looks like[\s\S]*Your role in this room[\s\S]*Contributor[\s\S]*Pick a first task/);
+  assert.match(joinedRoom, /href="\/rooms\/web-invited\/tasks\/web-open-task"/);
   assert.match(joinedRoom, /Private goal/);
   assert.match(joinedRoom, /Joined the room[\s\S]*source-web/);
+  // Without the first-join flag the brief section is not shown again.
+  assert.doesNotMatch(await (await callWith(invitation, cookie)).text(), /Your brief for this room/);
   const updatedDashboard = await (await callWith("/rooms", cookie)).text();
   assert.match(updatedDashboard, /No pending invitations for this GitHub account/);
   assert.match(updatedDashboard, /Open private rooms[\s\S]*href="\/rooms\/web-invited"/);

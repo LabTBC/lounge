@@ -158,6 +158,7 @@ try {
       ('web-closed','501','owner',NULL,0), ('web-invited','501','invited',NULL,NULL);
     INSERT INTO tasks (id, room, title, description, status)
       VALUES ('web-task', 'web-owned', 'Confirm <release>', 'Verify the release build', 'in_progress'),
+      ('web-open-task', 'web-invited', 'Pick a first task', 'A first task to claim', 'open'),
         ('web-complete', 'web-owned', 'Release the pilot', 'Ship the pilot to production', 'complete');
     INSERT INTO room_projects (id, room, name, status) VALUES
       ('web-archived-project', 'web-owned', 'Archived work', 'archived');

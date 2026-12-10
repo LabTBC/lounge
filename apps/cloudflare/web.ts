@@ -600,7 +600,7 @@ export async function handleWeb(
     const cursor = Number(url.searchParams.get("before"));
     const before = Number.isSafeInteger(cursor) && cursor > 0 ? cursor : null;
     const detail = await memberRoomDetail(db, githubId, room.id, before);
-    if (detail) return roomPage(login, detail, before);
+    if (detail) return roomPage(login, detail, before, url.searchParams.get("joined") === "1");
     const open = await joinableRoom(db, githubId, room.id);
     if (open) {
       if (request.method === "POST") {
@@ -613,7 +613,7 @@ export async function handleWeb(
           if (!(error instanceof LoungeError)) throw error;
           return webMessage("Could not join the room", "This room may be closed or your invitation may have changed. Check My rooms.", 403, login);
         }
-        return redirect("/rooms/" + encodeURIComponent(open.id));
+        return redirect("/rooms/" + encodeURIComponent(open.id) + "?joined=1");
       }
       return roomJoinPage(login, open);
     }
