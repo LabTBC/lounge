@@ -147,12 +147,12 @@ try {
   console.log("D1 resolved and revoked an individual token and rejected the demo token in GitHub mode");
   await stop(worker);
   await checked([...wrangler, "d1", "execute", "lounge-prototype", "--local", "--persist-to", dir, "--command", `
-    INSERT INTO rooms (id, name, goal, status, visibility) VALUES
-      ('web-owned', 'Owned room', 'Get the build ready', 'active', 'private'),
-      ('web-member', 'Joined room', 'Review the guide', 'active', 'public'),
-      ('web-closed', 'Closed workshop', 'Review the last release', 'closed', 'public'),
-      ('web-invited', 'Invited room', 'Private goal', 'active', 'private'),
-      ('web-unrelated', 'Unrelated room', 'Private goal', 'active', 'private');
+    INSERT INTO rooms (id, name, goal, context, status, visibility) VALUES
+      ('web-owned', 'Owned room', 'Get the build ready', 'Product requirement: Ship a verified release build. Expected output: A release checklist with every check signed off, filed in the room. Background: The team ships monthly. Out of scope: none. Done looks like: Every check on the list is signed off.', 'active', 'private'),
+      ('web-member', 'Joined room', 'Review the guide', '', 'active', 'public'),
+      ('web-closed', 'Closed workshop', 'Review the last release', '', 'closed', 'public'),
+      ('web-invited', 'Invited room', 'Private goal', 'Product requirement: Draft the first version of the guide. Expected output: A draft guide, posted in the room journal. Background: none. Out of scope: Publishing the guide. Done looks like: The draft is posted and reviewed.', 'active', 'private'),
+      ('web-unrelated', 'Unrelated room', 'Private goal', '', 'active', 'private');
     INSERT INTO room_access (room, github_id, role, grants, mod_rank) VALUES
       ('web-owned','501','owner',NULL,0), ('web-member','501','member','content',1),
       ('web-closed','501','owner',NULL,0), ('web-invited','501','invited',NULL,NULL);
@@ -184,8 +184,8 @@ try {
   const tokenDigest = (token: string) => new Bun.CryptoHasher("sha256").update(token).digest("hex");
   const rolesExpiry = Math.floor(Date.now() / 1000) + 600;
   await checked([...wrangler, "d1", "execute", "lounge-prototype", "--local", "--persist-to", dir, "--command", `
-    INSERT INTO rooms (id, name, goal, status, visibility) VALUES
-      ('roles-test', 'Roles test', 'Verify room roles', 'active', 'private');
+    INSERT INTO rooms (id, name, goal, context, status, visibility) VALUES
+      ('roles-test', 'Roles test', 'Verify room roles', 'Product requirement: Verify room roles in the test room. Expected output: A verified roles matrix. Background: The roles test fixture. Out of scope: none. Done looks like: Every grant and hierarchy check passes.', 'active', 'private');
     INSERT INTO room_access (room, github_id, role, grants, mod_rank, github_login) VALUES
       ('roles-test','101','owner',NULL,0,'room-owner'),
       ('roles-test','601','member','content,members,settings',1,'mod-full'),
