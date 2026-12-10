@@ -15,7 +15,7 @@ export async function runMcp(actor?: string) {
 
   const send = (message: object) => console.log(JSON.stringify({ jsonrpc: "2.0", ...message }));
   for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
-    let req;
+    let req: Record<string, unknown>;
     try {
       req = JSON.parse(line);
     } catch {

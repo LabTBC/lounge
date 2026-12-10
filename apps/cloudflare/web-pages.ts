@@ -1,12 +1,21 @@
 import { markdownHtml } from "./markdown";
-import type { MemberRoom, MemberRoomArchive, MemberRoomBoard, MemberRoomDetail, MemberRoomKnowledge, RoomInvitation, RoomMembershipRoster, RoomProject, RoomTaskDetail, RoomTaskSummary } from "./store";
+import type { MemberRoom, MemberRoomArchive, MemberRoomBoard, MemberRoomDetail, MemberRoomKnowledge, RoomInvitation, RoomMembershipRoster, RoomProject, RoomTaskDetail } from "./store";
 
 const esc = (value: string) => value.replace(/[&<>"']/g, char => `&#${char.charCodeAt(0)};`);
 export const createRoomPath = "/rooms/new/";
 export type RoomDraft = {
-  name: string; room: string; goal: string; context: string; visibility: string; "public-description": string; "self-join": boolean;
+  name: string; room: string; goal: string; "product-requirement": string; "expected-output": string;
+  background: string; "out-of-scope": string; "done-looks-like": string;
+  context: string; visibility: string; "public-description": string; "self-join": boolean;
 };
-const emptyDraft: RoomDraft = { name: "", room: "", goal: "", context: "", visibility: "private", "public-description": "", "self-join": true };
+const emptyDraft: RoomDraft = { name: "", room: "", goal: "", "product-requirement": "", "expected-output": "",
+  background: "", "out-of-scope": "", "done-looks-like": "",
+  context: "", visibility: "private", "public-description": "", "self-join": true };
+
+function documentMarkdown(source: string, classes = "") {
+  const body = markdownHtml(source);
+  return body ? `<div class="markdown-body${classes ? ` ${classes}` : ""}">${body}</div>` : "";
+}
 
 function page(title: string, content: string, login: string | null, status = 200, wide = false) {
   return new Response(`<!doctype html>
@@ -99,8 +108,13 @@ function page(title: string, content: string, login: string | null, status = 200
     details:not([open]) > summary.group-heading { border-radius:.6rem; }
     details[open] > summary.group-heading::after { transform:rotate(225deg); }
     .room-group .list { margin-top:0; border-bottom:0; }
-    .room-group .room-link { padding-inline:1rem; }
+    .room-group .row { padding-inline:1rem; }
+    .room-group .room-link { display:inline-block; color:var(--ink); text-decoration:none; }
     .room-group .room-link:hover { background:var(--group-wash); }
+    .room-summary { margin-top:.25rem; max-width:58ch; }
+    .room-summary p { margin:.2rem 0; color:var(--muted); }
+    .room-summary h2,.room-summary h3,.room-summary h4,.room-summary h5 { margin:.45rem 0 .2rem; font-size:.95rem; }
+    .room-summary ul,.room-summary ol { margin:.3rem 0; padding-left:1.25rem; }
     .group-empty { padding:.9rem 1rem; }
     .row { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:.5rem 1.25rem; align-items:start; padding:1.1rem .75rem; }
     .room-link { color:var(--ink); text-decoration:none; }
@@ -113,6 +127,21 @@ function page(title: string, content: string, login: string | null, status = 200
     .tag.blocked { color:#782f1d; background:#f6e2d9; }
     .tag.complete { color:#245744; background:#dfefe7; }
     .task-section { margin-top:2.45rem; }
+    .section-heading { display:flex; align-items:center; justify-content:space-between; gap:.8rem; }
+    .section-heading .group-count { padding:.08rem .5rem; border:1px solid var(--line); border-radius:1rem; background:white; }
+    .overview-dashboard { display:grid; grid-template-columns:repeat(auto-fill,minmax(15.5rem,1fr)); gap:1rem; margin-top:1.1rem; }
+    .overview-card { display:flex; flex-direction:column; gap:.55rem; padding:.85rem .9rem; border:1px solid var(--line); border-radius:.6rem; background:white; }
+    .overview-card-title { display:flex; align-items:baseline; flex-wrap:wrap; gap:.2rem .55rem; color:var(--ink); font-weight:650; text-decoration:none; overflow-wrap:anywhere; }
+    .overview-card-title:hover { color:var(--deep); text-decoration:underline; text-underline-offset:.2em; }
+    .overview-card-title .group-count { color:var(--muted); font-size:.82rem; font-weight:400; }
+    .lane-stats { display:flex; flex-wrap:wrap; gap:.35rem; }
+    .lane-stat { display:flex; align-items:center; gap:.3rem; padding:.14rem .5rem; border:1px solid transparent; border-radius:.45rem; font-size:.8rem; color:var(--deep); background:#eae3fa; }
+    .lane-stat .lane-count { font-weight:700; font-variant-numeric:tabular-nums; }
+    .lane-stat.in_progress { color:#38247f; background:#eae4f5; }
+    .lane-stat.review { color:#6b4c11; background:#f9efdb; }
+    .lane-stat.blocked { color:#782f1d; background:#f5e8e4; }
+    .lane-stat.complete { color:#245744; background:#dfefe7; }
+    .lane-stat.zero { color:var(--muted); background:var(--paper); border-color:var(--line); border-style:dashed; }
     .task-link { display:block; min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; color:var(--ink); font-weight:650; text-decoration:none; }
     .task-link:hover { background:#ebe5fb; color:var(--deep); text-decoration:underline; text-underline-offset:.2em; }
     .task-more { margin-top:.85rem; font-size:.92rem; }
@@ -131,6 +160,26 @@ function page(title: string, content: string, login: string | null, status = 200
     .task-md li { margin:.25rem 0; }
     .task-md code { padding:.08rem .35rem; border:1px solid var(--line); border-radius:.3rem; background:white; font-size:.9em; overflow-wrap:anywhere; }
     .task-md a { overflow-wrap:anywhere; }
+    .markdown-body { color:var(--ink); max-width:78ch; overflow-wrap:anywhere; white-space:normal; }
+    .markdown-body > :first-child { margin-top:0; }
+    .markdown-body p { margin:.65rem 0; color:var(--ink); }
+    .markdown-body h2,.markdown-body h3,.markdown-body h4,.markdown-body h5 { margin:1.5rem 0 .5rem; letter-spacing:-.01em; line-height:1.2; }
+    .markdown-body h2 { font-size:1.3rem; }
+    .markdown-body h3 { font-size:1.12rem; }
+    .markdown-body h4,.markdown-body h5 { font-size:1rem; }
+    .markdown-body ul,.markdown-body ol { margin:.65rem 0; padding-left:1.4rem; }
+    .markdown-body li { margin:.25rem 0; }
+    .markdown-body code { padding:.08rem .35rem; border:1px solid var(--line); border-radius:.3rem; background:white; font-size:.9em; overflow-wrap:anywhere; }
+    .markdown-body pre { margin:.8rem 0; padding:.8rem 1rem; border:1px solid var(--line); border-radius:.5rem; background:white; overflow-x:auto; }
+    .markdown-body pre code { padding:0; border:0; background:none; font-size:.85rem; line-height:1.5; }
+    .markdown-body table { margin:.8rem 0; border-collapse:collapse; width:100%; font-size:.9rem; }
+    .markdown-body th,.markdown-body td { border:1px solid var(--line); padding:.4rem .6rem; text-align:left; vertical-align:top; }
+    .markdown-body th { background:var(--paper); font-weight:700; }
+    .markdown-body a { color:var(--accent); font-weight:650; text-decoration-thickness:.12em; overflow-wrap:anywhere; }
+    .markdown-body a:hover { color:var(--deep); }
+    .markdown-image-link { display:inline-block; max-width:100%; margin:.5rem 0; }
+    .markdown-image { display:block; max-width:100%; max-height:32rem; border:1px solid var(--line); border-radius:.45rem; background:white; }
+    .markdown-image-link:hover .markdown-image { border-color:var(--accent); }
     .tag.review { color:#624713; background:#f9efdb; }
     .docs-body { margin-top:1.6rem; max-width:78ch; }
     .docs-body > :first-child { margin-top:0; }
@@ -154,12 +203,24 @@ function page(title: string, content: string, login: string | null, status = 200
     .task-facts dt { color:var(--muted); font-size:.88rem; }
     .task-facts dd { margin:0; min-width:0; font-weight:650; text-align:right; overflow-wrap:anywhere; }
     .side-card .sign-out { margin-top:1rem; }
+    .side-card form { margin-top:1rem; }
+    .side-card form + form { border-top:1px solid var(--line); padding-top:1.05rem; }
+    .side-card form label { display:block; font-weight:700; }
+    .side-card select,.side-card textarea { display:block; width:100%; margin-top:.35rem; padding:.55rem .65rem; border:1px solid #9a90ac; border-radius:.4rem; background:white; color:var(--ink); font:inherit; }
+    .side-card textarea { resize:vertical; }
+    .side-card form button { margin-top:.7rem; }
     .review-actions { display:grid; gap:.65rem; margin-top:1rem; max-width:32rem; }
     .review-actions label { font-weight:700; }
     .review-actions textarea { display:block; width:100%; margin-top:.3rem; padding:.6rem .7rem; border:1px solid #9a90ac; border-radius:.4rem; background:white; color:var(--ink); font:inherit; resize:vertical; }
     .review-actions div { display:flex; flex-wrap:wrap; gap:.6rem; margin-top:.2rem; }
     .review-actions button { min-height:2.75rem; padding:0 .8rem; border:1px solid var(--line); border-radius:.45rem; background:white; color:var(--deep); font:inherit; font-weight:690; cursor:pointer; }
     .review-actions button:hover { border-color:var(--accent); }
+    .composer { margin-top:1.2rem; max-width:46rem; padding:1rem 1.1rem 1.1rem; border:1px solid var(--line); border-radius:.55rem; background:white; }
+    .composer label { display:block; font-weight:700; }
+    .composer textarea { display:block; width:100%; min-height:7rem; margin-top:.4rem; padding:.6rem .7rem; border:1px solid #9a90ac; border-radius:.45rem; background:white; color:var(--ink); font:inherit; resize:vertical; }
+    .composer-foot { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.8rem 1rem; margin-top:.8rem; }
+    .composer-foot .primary { margin-top:0; }
+    .composer-hint { color:var(--muted); font-size:.88rem; }
     .room-layout { display:grid; grid-template-columns:minmax(0,1.1fr) minmax(0,1fr); gap:clamp(1.5rem,4vw,3.5rem); align-items:start; }
     .people-section,.projects-section { margin-top:2.45rem; }
     .people-list { display:flex; flex-wrap:wrap; gap:.6rem; list-style:none; padding:0; margin-top:.9rem; }
@@ -175,18 +236,14 @@ function page(title: string, content: string, login: string | null, status = 200
     .event-head { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:baseline; gap:.25rem .6rem; }
     .event-head time { font-size:.79rem; color:var(--muted); }
     .event-actor { display:flex; align-items:baseline; flex-wrap:wrap; gap:.25rem .5rem; margin-top:.25rem; font-size:.9rem; }
-    .event-task,.event-note { margin-top:.35rem; font-size:.94rem; white-space:pre-wrap; }
+    .event-task,.event-note { margin-top:.35rem; font-size:.94rem; }
     .note-card { margin-top:.35rem; border:1px solid var(--line); border-radius:.5rem; background:white; padding:.55rem .7rem; }
     .note-card summary { list-style:none; cursor:pointer; }
     .note-card summary::-webkit-details-marker { display:none; }
     .note-card[open] { border-color:var(--deep); }
-    .note-preview { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden; margin-top:0; }
-    .note-card[open] .note-preview { display:none; }
-    .note-card[open] summary { margin-bottom:.15rem; }
-    .note-toggle { display:inline-block; margin-top:.3rem; color:var(--deep); font-size:.85rem; font-weight:650; }
-    .note-toggle::after { content:"Show more"; }
-    .note-card summary:hover .note-toggle::after { text-decoration:underline; text-underline-offset:.2em; }
-    .note-card[open] .note-toggle::after { content:"Show less"; }
+    .note-card .event-note { margin-top:.55rem; }
+    .note-toggle { display:inline-block; color:var(--deep); font-size:.85rem; font-weight:650; }
+    .note-card summary:hover .note-toggle { text-decoration:underline; text-underline-offset:.2em; }
     .tag.source-web { color:#245744; background:#dfefe7; }
     .tag.source-unknown { color:#454d60; background:#e9ecf2; }
     .history-links { display:flex; flex-wrap:wrap; gap:.5rem 1rem; margin-top:1rem; }
@@ -216,7 +273,7 @@ function page(title: string, content: string, login: string | null, status = 200
     .column-title { display:flex; align-items:center; gap:.5rem; padding:.3rem .2rem .7rem; }
     .column-title::before { content:""; width:.55rem; height:.55rem; border-radius:50%; background:var(--column-accent,var(--muted)); }
     .column-title h2 { font-size:1rem; letter-spacing:-.01em; }
-    .column-title .group-count { margin-inline-start:auto; min-width:1.8rem; text-align:center; padding:.05rem .5rem; border:1px solid var(--line); border-radius:1rem; background:white; font-variant-numeric:tabular-nums; }
+    .column-title .group-count { margin-inline-start:auto; text-align:center; padding:.05rem .5rem; border:1px solid var(--line); border-radius:1rem; background:white; font-variant-numeric:tabular-nums; }
     .board-column.open { --column-accent:#5137ad; background:#eeebf4; }
     .board-column.in_progress { --column-accent:#38247f; background:#eae4f5; }
     .board-column.review { --column-accent:#a4761e; background:#f9efdb; }
@@ -224,11 +281,28 @@ function page(title: string, content: string, login: string | null, status = 200
     .board-column.complete { --column-accent:#2f7057; background:#e5efe9; }
     .board-cards { display:grid; gap:.65rem; padding:0; list-style:none; }
     .board-card { min-width:0; padding:.7rem .75rem .6rem; border:1px solid var(--line); border-radius:.5rem; background:white; overflow-wrap:anywhere; }
+    .board-card[draggable="true"] { cursor:grab; }
+    .board-card.dragging { opacity:.45; }
+    .board-column.drag-over { outline:2px dashed var(--violet); outline-offset:-3px; }
+    .board-column.drop-ok { outline:2px dashed #b1a4d6; outline-offset:-3px; }
+    .board-dialog { width:min(24rem,calc(100vw - 2.5rem)); padding:1.15rem 1.25rem 1.25rem; border:1px solid var(--line); border-radius:.6rem; background:white; color:var(--ink); }
+    .board-dialog::backdrop { background:rgba(33,26,53,.45); }
+    .board-dialog h2 { font-size:1.2rem; }
+    .board-dialog textarea { display:block; width:100%; margin-top:.4rem; padding:.6rem .7rem; border:1px solid #9a90ac; border-radius:.45rem; background:white; color:var(--ink); font:inherit; resize:vertical; }
+    .board-dialog .form-actions { margin-top:1.05rem; }
+    .board-dialog .form-actions button { margin-top:0; }
     .board-card .task-link { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; white-space:normal; overflow:hidden; }
     .card-meta { display:flex; flex-wrap:wrap; gap:.3rem .4rem; margin-top:.5rem; }
     .chip { display:inline-block; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:.08rem .5rem; border:1px solid var(--line); border-radius:1rem; background:var(--paper); color:var(--muted); font-size:.78rem; font-weight:600; }
     .chip.owner { background:#f3effc; color:var(--deep); }
     .card-actions { display:flex; flex-wrap:wrap; align-items:center; gap:.4rem; margin-top:.55rem; padding-top:.55rem; border-top:1px solid var(--line); }
+    .card-move { display:none; }
+    .card-move-actions { display:flex; flex-wrap:wrap; align-items:center; gap:.4rem; margin-top:.55rem; padding-top:.55rem; border-top:1px solid var(--line); }
+    .card-move-actions form { display:grid; gap:.4rem; flex:1 1 100%; margin-top:.2rem; }
+    .card-move-actions form label { font-weight:700; }
+    .card-move-actions textarea { display:block; width:100%; padding:.45rem .55rem; border:1px solid #9a90ac; border-radius:.4rem; background:white; color:var(--ink); font:inherit; resize:vertical; }
+    .card-move-actions form .action { justify-self:start; }
+    @media (hover: none) and (pointer: coarse) { .card-move { display:block; } .card-move > summary { min-height:2.4rem; color:var(--deep); font-weight:700; cursor:pointer; } }
     .board-empty { margin-top:.1rem; border:1px dashed #b3a8c4; border-radius:.45rem; padding:1rem .6rem; text-align:center; color:var(--muted); font-size:.88rem; }
     .board-move { margin-top:.5rem; font-size:.86rem; }
     .board-move summary { color:var(--deep); cursor:pointer; font-weight:650; }
@@ -246,8 +320,9 @@ function page(title: string, content: string, login: string | null, status = 200
     .activity-more .timeline { margin-top:.7rem; border-top:0; }
     .working-context { margin-top:1.3rem; padding:.75rem 1rem; border:1px solid var(--line); border-radius:.5rem; background:white; }
     .working-context summary,.knowledge-form summary { color:var(--deep); cursor:pointer; font-weight:650; }
-    .working-context p,.entry-body { white-space:pre-wrap; overflow-wrap:anywhere; }
-    .working-context p { margin-top:.5rem; }
+    .working-context .markdown-body { margin-top:.65rem; }
+    .context-label { margin-top:.8rem; font-size:1rem; }
+    .entry-body { margin-top:1rem; }
     .knowledge-layout { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.35fr); gap:clamp(1.5rem,4vw,3rem); margin-top:1.9rem; }
     .knowledge-search { display:flex; flex-wrap:wrap; align-items:end; gap:.45rem; }
     .knowledge-search .field { flex:1 1 10rem; }
@@ -291,7 +366,7 @@ function page(title: string, content: string, login: string | null, status = 200
     headers: {
       "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store",
       "Referrer-Policy": "same-origin", "X-Content-Type-Options": "nosniff", "X-Robots-Tag": "noindex",
-      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' https: http:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
     },
   });
 }
@@ -310,9 +385,9 @@ function roomMeta(room: MemberRoom) {
 function roomGroup(id: string, title: string, rooms: MemberRoom[], empty: string, collapsed = false) {
   const count = `<span class="group-count">${rooms.length} ${rooms.length === 1 ? "room" : "rooms"}</span>`;
   const list = rooms.length ? `<ul class="list" role="list">${rooms.map(room => `
-      <li><a class="row room-link" href="/rooms/${encodeURIComponent(room.handle)}">
-        <div><strong>${esc(room.name)}</strong><p>${esc(room.goal)}</p></div>${roomMeta(room)}
-      </a></li>`).join("")}</ul>` : `<p class="group-empty">${empty}</p>`;
+      <li><div class="row"><div><a class="room-link" href="/rooms/${encodeURIComponent(room.handle)}"><strong>${esc(room.name)}</strong></a>
+        ${documentMarkdown(room.goal, "room-summary")}</div>${roomMeta(room)}
+      </div></li>`).join("")}</ul>` : `<p class="group-empty">${empty}</p>`;
   return `<section class="room-group ${id}" aria-labelledby="${id}-rooms">
     ${collapsed ? `<details>
       <summary class="group-heading"><span class="group-title" id="${id}-rooms">${title}</span>${count}</summary>
@@ -371,21 +446,26 @@ export function createRoomPage(login: string, draft = emptyDraft, error?: { mess
             pattern="[a-z0-9][a-z0-9_\\-]{0,63}" aria-describedby="id-hint" autocapitalize="none" spellcheck="false" value="${esc(draft.room)}">
             <p class="hint" id="id-hint">The unique handle for the room link. Use lowercase letters, numbers, underscores, and hyphens.</p></div>
         </div>
-        <div class="field"><label for="goal">Goal</label><textarea id="goal" name="goal" rows="2" required aria-describedby="goal-hint">${esc(draft.goal)}</textarea><p class="hint" id="goal-hint">Describe the outcome everyone is working toward.</p></div>
+        <div class="field"><label for="goal">Goal <span class="optional">Markdown supported</span></label><textarea id="goal" name="goal" rows="2" required aria-describedby="goal-hint">${esc(draft.goal)}</textarea><p class="hint" id="goal-hint">Describe the outcome everyone is working toward. Links, headings, and images are supported.</p></div>
+        <div class="field"><label for="product-requirement">Product requirement</label><textarea id="product-requirement" name="product-requirement" rows="2" required>${esc(draft["product-requirement"])}</textarea><p class="hint">What the room must produce or change.</p></div>
+        <div class="field"><label for="expected-output">Expected output</label><textarea id="expected-output" name="expected-output" rows="2" required>${esc(draft["expected-output"])}</textarea><p class="hint">The concrete deliverable that counts as done.</p></div>
+        <div class="field"><label for="background">Background</label><textarea id="background" name="background" rows="2" required>${esc(draft.background)}</textarea><p class="hint">Background for the work. Enter none if there is none.</p></div>
+        <div class="field"><label for="out-of-scope">Out of scope</label><textarea id="out-of-scope" name="out-of-scope" rows="2" required>${esc(draft["out-of-scope"])}</textarea><p class="hint">What this room will not do. Enter none if there is none.</p></div>
+        <div class="field"><label for="done-looks-like">Done looks like</label><textarea id="done-looks-like" name="done-looks-like" rows="2" required>${esc(draft["done-looks-like"])}</textarea><p class="hint">What done looks like. Enter none if there is none.</p></div>
         <fieldset><legend>Visibility</legend>
           <div class="visibility-choice"><input id="private" name="visibility" type="radio" value="private"${isPublic ? "" : " checked"}>
             <label for="private">Private<small>Only members and invitees can discover the room.</small></label></div>
           <div class="visibility-choice"><input id="public" name="visibility" type="radio" value="public"${isPublic ? " checked" : ""}>
             <label for="public">Public<small>Anyone can see the listing. Tasks and journals require membership.</small></label></div>
         </fieldset>
-        <div class="field"><label for="public-description">Public description <span class="optional">Optional</span></label>
+        <div class="field"><label for="public-description">Public description <span class="optional">Optional · Markdown supported</span></label>
           <textarea id="public-description" name="public-description" rows="2" maxlength="500" aria-describedby="public-hint">${esc(draft["public-description"])}</textarea>
-          <p class="hint" id="public-hint">Shown in the directory when the room is public.</p></div>
+          <p class="hint" id="public-hint">Shown in the directory when the room is public. Links, headings, and images are supported.</p></div>
         <div class="field"><label for="self-join">Self-join</label>
           <div class="visibility-choice"><input id="self-join" name="self-join" type="checkbox"${draft["self-join"] ? " checked" : ""}>
             <label for="self-join">Allow self-join<small>Any signed-in GitHub account can join the public room without an invitation.</small></label></div>
           <p class="hint">Applies to public rooms only. The owner or a moderator with the settings permission can turn this off later.</p></div>
-        <div class="field"><label for="context">Working context <span class="optional">Optional</span></label>
+        <div class="field"><label for="context">Working context <span class="optional">Optional · Markdown supported</span></label>
           <textarea id="context" name="context" rows="3" aria-describedby="context-hint">${esc(draft.context)}</textarea>
           <p class="hint" id="context-hint">Share relevant references, constraints, and how participants should coordinate and check their work. You can update this as the room learns.</p></div>
       </div>
@@ -397,7 +477,7 @@ export function roomJoinPage(login: string, room: RoomInvitation & { public_desc
   const invited = room.role === "invited";
   return page(room.name, `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
     <h1>${esc(room.name)}</h1>
-    ${room.public_description ? `<p class="lead">${esc(room.public_description)}</p>` : ""}
+    ${room.public_description ? documentMarkdown(room.public_description, "lead room-goal") : ""}
     <p class="lead">${invited ? "You’ve been invited to join this room." : "This public room is open to signed-in GitHub accounts."} The goal, tasks, and journal become available once you join.</p>
     <form method="post" action="/rooms/${encodeURIComponent(room.id)}">
       <input type="hidden" name="action" value="join">
@@ -415,8 +495,34 @@ export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, 
   const tone = task.status === "blocked" || task.status === "complete" || task.status === "review" ? ` ${task.status}` : "";
   const back = fromBoard ? roomBoardUrl(room, project) : `/rooms/${encodeURIComponent(room)}#tasks`;
   const backLabel = fromBoard ? "Back to board" : "Back to room";
-  const description = markdownHtml(task.description);
+  const description = documentMarkdown(task.description, "task-md");
   const assignee = task.owner_name ?? task.owner;
+  const taskPostUrl = `/rooms/${encodeURIComponent(room)}/tasks/${encodeURIComponent(task.id)}`;
+  const taskActions: string[] = [];
+  if (!task.archived) {
+    if (task.status === "in_progress" && task.owner && task.owner === task.viewer_actor) {
+      taskActions.push(`<form method="post" action="${esc(taskPostUrl)}"><input type="hidden" name="action" value="task_submit">
+        <label for="task-submit">Submit for review <span class="optional">Summary and validation evidence</span></label>
+        <textarea id="task-submit" name="description" rows="3" required maxlength="4000"></textarea>
+        <button class="primary" type="submit">Submit for review</button></form>`);
+      taskActions.push(`<form method="post" action="${esc(taskPostUrl)}"><input type="hidden" name="action" value="task_block">
+        <label for="task-block">Block <span class="optional">What is blocking this task?</span></label>
+        <textarea id="task-block" name="description" rows="2" required maxlength="4000"></textarea>
+        <button class="sign-out" type="submit">Block task</button></form>`);
+    }
+    if (task.status === "blocked") {
+      taskActions.push(`<form method="post" action="${esc(taskPostUrl)}"><input type="hidden" name="action" value="task_unblock">
+        <label for="task-unblock">Unblock <span class="optional">How was the blocker resolved?</span></label>
+        <textarea id="task-unblock" name="description" rows="2" required maxlength="4000"></textarea>
+        <button class="primary" type="submit">Unblock task</button></form>`);
+    }
+    if (task.projects.length) {
+      taskActions.push(`<form method="post" action="${esc(taskPostUrl)}"><input type="hidden" name="action" value="move_task">
+        <label for="task-project">Change project</label>
+        <select id="task-project" name="project">${projectOptions(task.projects, task.project_id ?? "")}</select>
+        <button class="sign-out" type="submit">Move task</button></form>`);
+    }
+  }
   return page(task.title, `<a class="breadcrumb" href="${esc(back)}">${backLabel}</a>
     <div class="task-layout">
       <article class="task-main task-detail" aria-labelledby="task-title">
@@ -424,9 +530,9 @@ export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, 
         <div class="meta"><span class="tag${tone}">${esc(label)}</span>
           <span class="tag">${esc(task.project ?? "Unassigned")}</span>
           ${task.archived ? '<span class="tag">Archived</span>' : ""}</div>
-        ${description ? `<div class="task-md">${description}</div>` : '<p class="empty">No description.</p>'}
+        ${description || '<p class="empty">No description.</p>'}
         ${task.submission ? `<section aria-labelledby="review-evidence"><h2 id="review-evidence">Submitted for review</h2>
-          <div class="task-md">${markdownHtml(task.submission ?? "")}</div>
+          ${documentMarkdown(task.submission ?? "", "task-md")}
           ${task.status === "review" && task.canReview ? `<form method="post" class="review-actions">
             <input type="hidden" name="submission" value="${esc(String(task.submission_id))}">
             <label for="review-note">Review note</label><textarea id="review-note" name="message" required maxlength="4000"></textarea>
@@ -436,9 +542,11 @@ export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, 
         </section>` : ""}
         <section aria-labelledby="task-history"><h2 id="task-history">Progress and conversation</h2>
           ${task.history.length ? `<ol class="timeline" role="list">${task.history.map(activityEvent).join("")}</ol>` : '<p class="empty">No activity has been recorded for this task yet.</p>'}
-          ${!task.archived ? `<form method="post"><input type="hidden" name="action" value="note">
-            <label for="task-note">Add a note</label><textarea id="task-note" name="message" maxlength="4000" required></textarea>
-            <button class="primary" type="submit">Post note</button></form>` : ""}
+          ${!task.archived ? `<form method="post" class="composer"><input type="hidden" name="action" value="note">
+            <label for="task-note">Add a note</label>
+            <textarea id="task-note" name="message" maxlength="4000" required placeholder="Share progress, decisions, or handoff context…"></textarea>
+            <div class="composer-foot"><span class="composer-hint">Markdown supported</span>
+            <button class="primary" type="submit">Post note</button></div></form>` : ""}
         </section>
       </article>
       <aside class="task-side" aria-label="Task details">
@@ -452,29 +560,39 @@ export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, 
           </dl>
           <a class="sign-out" href="${esc(roomBoardUrl(room, project))}">Open on board</a>
         </section>
+        ${task.canStatus && !task.archived ? `<section class="side-card" aria-label="Change status"><h2>Change status</h2>
+          <form method="post" action="${esc(taskPostUrl)}">
+            <input type="hidden" name="action" value="task_status">
+            <label for="task-status-lane">Move to <span class="optional">Review and Blocked need a note</span></label>
+            <select id="task-status-lane" name="status">${Object.entries(statuses).filter(([value]) => value !== task.status)
+              .map(([value, text]) => `<option value="${value}">${text}</option>`).join("")}</select>
+            <label for="task-status-note">Note <span class="optional">Markdown supported</span></label>
+            <textarea id="task-status-note" name="description" rows="3" maxlength="4000"></textarea>
+            <button class="primary" type="submit">Update status</button>
+          </form>
+        </section>` : ""}
+        ${taskActions.length ? `<section class="side-card" aria-label="Task actions"><h2>Actions</h2>${taskActions.join("")}</section>` : ""}
       </aside>
     </div>`, login, 200, true);
 }
 
-// Long room notes render as expandable cards in the style of the knowledge
-// base entries: a three-line clamped preview with a toggle, full text inside.
-// Short notes stay plain paragraphs. Pure HTML: the worker CSP allows no
-// scripts, so expansion is a native details element.
+// Long room notes stay behind a native disclosure so the activity ledger stays
+// scannable. Short notes render inline. Both paths use the same safe Markdown
+// renderer; no client-side script is required.
 const noteFoldThreshold = 240;
 
 function eventNote(message: string) {
-  const text = esc(message);
-  if (message.length <= noteFoldThreshold) return `<p class="event-note">${text}</p>`;
-  return `<details class="note-card"><summary><span class="event-note note-preview">${text}</span>
-    <span class="note-toggle"></span></summary>
-    <p class="event-note">${text}</p></details>`;
+  const body = documentMarkdown(message, "event-note");
+  if (!body) return "";
+  if (message.length <= noteFoldThreshold) return body;
+  return `<details class="note-card"><summary><span class="note-toggle">Read full note</span></summary>${body}</details>`;
 }
 
 function activityEvent(event: MemberRoomDetail["history"][number]) {
   const titles: Record<string, string> = {
     room_created: "Room created", room_updated: "Room settings updated", room_invited: "Invitation sent",
     room_joined: "Joined the room", room_left: "Left the room", room_note: "Room note",
-    task_created: "Task created", task_claimed: "Task claimed", task_released: "Task released",
+    task_created: "Task created", task_claimed: "Task claimed", task_released: "Task released", task_status_changed: "Task status changed",
     task_in_progress: "Task moved to in progress", task_blocked: "Task blocked", task_complete: "Task completed", task_note: "Task note",
     task_review: "Task submitted for review", task_changes_requested: "Changes requested", task_unblocked: "Task unblocked",
     project_created: "Project created", task_project_changed: "Task project changed", task_parent_changed: "Task parent changed",
@@ -533,6 +651,25 @@ export function roomMembersPage(login: string, { room, members, invitations }: R
   return page(`${room.name} members`, `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
     <h1>${esc(room.name)}</h1>${roomTabs(room.handle, "members", room)}
     <div class="roster">
+      <section class="room-group private" aria-labelledby="roles-permissions">
+        <div class="group-heading"><h2 class="group-title" id="roles-permissions">Roles and permissions</h2></div>
+        <p>Each person below shows their role. A moderator holds one or more grants; each grant adds only its own column. The owner holds all three grants and ranks above every moderator. A moderator can grant only a permission they hold, and only to a moderator below them. A Lounge role grants nothing outside Lounge.</p>
+        <table>
+          <thead><tr><th>Action</th><th>Owner</th><th>Settings</th><th>Members</th><th>Content</th><th>Contributor</th></tr></thead>
+          <tbody>
+            <tr><td>Read the room, create and claim tasks, add a note</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+            <tr><td>Update any task</td><td>Yes</td><td>No</td><td>No</td><td>Yes</td><td>No</td></tr>
+            <tr><td>Archive or move any task, restore or delete a task, list archived tasks</td><td>Yes</td><td>No</td><td>No</td><td>Yes</td><td>No</td></tr>
+            <tr><td>Create, archive, restore or delete a project</td><td>Yes</td><td>No</td><td>No</td><td>Yes</td><td>No</td></tr>
+            <tr><td>Edit room name, goal, context, status, visibility, public description, self-join</td><td>Yes</td><td>Yes</td><td>No</td><td>No</td><td>No</td></tr>
+            <tr><td>Change the room handle</td><td>Yes</td><td>No</td><td>No</td><td>No</td><td>No</td></tr>
+            <tr><td>Save or delete a knowledge entry</td><td>Yes</td><td>Yes</td><td>No</td><td>No</td><td>No</td></tr>
+            <tr><td>Invite a member, remove or ban a member, unban a member</td><td>Yes</td><td>No</td><td>Yes</td><td>No</td><td>No</td></tr>
+            <tr><td>Grant or revoke moderator grants</td><td>Yes</td><td>No</td><td>Yes</td><td>No</td><td>No</td></tr>
+          </tbody>
+        </table>
+        <p>Anyone can archive or move a task they own, and update a task they own or created while it is open and unowned. The web Settings page is owner-only; a settings moderator edits room fields through MCP or the API instead.</p>
+      </section>
       <section class="room-group private" aria-labelledby="joined-members">
         <div class="group-heading"><h2 class="group-title" id="joined-members">Joined members</h2>
           <span class="group-count">${members.length} joined</span></div>
@@ -553,7 +690,7 @@ export function roomMembersPage(login: string, { room, members, invitations }: R
     </div>`, login);
 }
 
-export function roomSettingsPage(login: string, room: Pick<MemberRoom, "name" | "handle" | "goal" | "context">, draft = room,
+export function roomSettingsPage(login: string, room: Pick<MemberRoom, "name" | "handle" | "goal" | "context" | "product-requirement" | "expected-output" | "background" | "out-of-scope" | "done-looks-like">, draft = room,
   error?: { message: string; status: number }) {
   return page("Room settings", `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
     <h1>Room settings</h1><p class="lead">${esc(room.name)}</p>${roomTabs(room.handle, "settings", { role: "owner", grants: null })}
@@ -564,8 +701,13 @@ export function roomSettingsPage(login: string, room: Pick<MemberRoom, "name" | 
         <div class="field"><label for="handle">Room handle</label><input id="handle" name="handle" required maxlength="64"
           pattern="[A-Za-z0-9][A-Za-z0-9_\\-]{0,63}" aria-describedby="handle-hint" autocapitalize="none" spellcheck="false" value="${esc(draft.handle)}">
           <p class="hint" id="handle-hint">This unique name appears in room links. Start with a letter or number. Use letters, numbers, underscores, and hyphens. Old links still work.</p></div>
-        <div class="field"><label for="goal">Room goal</label><textarea id="goal" name="goal" rows="2" required>${esc(draft.goal)}</textarea></div>
-        <div class="field"><label for="context">Shared working context <span class="optional">Optional</span></label>
+        <div class="field"><label for="goal">Room goal <span class="optional">Markdown supported</span></label><textarea id="goal" name="goal" rows="2" required>${esc(draft.goal)}</textarea></div>
+        <div class="field"><label for="product-requirement">Product requirement</label><textarea id="product-requirement" name="product-requirement" rows="2">${esc(draft["product-requirement"] ?? "")}</textarea></div>
+        <div class="field"><label for="expected-output">Expected output</label><textarea id="expected-output" name="expected-output" rows="2">${esc(draft["expected-output"] ?? "")}</textarea></div>
+        <div class="field"><label for="background">Background</label><textarea id="background" name="background" rows="2">${esc(draft.background ?? "")}</textarea><p class="hint">Enter none if there is none.</p></div>
+        <div class="field"><label for="out-of-scope">Out of scope</label><textarea id="out-of-scope" name="out-of-scope" rows="2">${esc(draft["out-of-scope"] ?? "")}</textarea><p class="hint">Enter none if there is none.</p></div>
+        <div class="field"><label for="done-looks-like">Done looks like</label><textarea id="done-looks-like" name="done-looks-like" rows="2">${esc(draft["done-looks-like"] ?? "")}</textarea><p class="hint">Enter none if there is none.</p></div>
+        <div class="field"><label for="context">Shared working context <span class="optional">Optional · Markdown supported</span></label>
           <textarea id="context" name="context" rows="4" aria-describedby="context-hint">${esc(draft.context)}</textarea>
           <p class="hint" id="context-hint">Include the mission, principles, or working instructions that apply to every task.</p></div>
       </div>
@@ -581,10 +723,15 @@ export function roomKnowledgeUrl(handle: string, query = "", entry: string | nul
 }
 
 function workingContext(room: MemberRoom, includeGoal = false) {
-  if (!includeGoal && !room.context) return "";
+  const brief = (label: string, value: string | undefined) =>
+    value && value.trim().toLowerCase() !== "none" ? `<p><strong>${label}</strong> ${esc(value)}</p>` : "";
+  const briefHtml = brief("Product requirement", room["product-requirement"]) + brief("Expected output", room["expected-output"])
+    + brief("Background", room.background) + brief("Out of scope", room["out-of-scope"]) + brief("Done looks like", room["done-looks-like"]);
+  if (!includeGoal && !room.context && !briefHtml) return "";
   return `<details class="working-context"><summary>Shared room context</summary>
-    ${includeGoal ? `<p><strong>Goal</strong> ${esc(room.goal)}</p>` : ""}
-    ${room.context ? `<p>${esc(room.context)}</p>` : ""}</details>`;
+    ${includeGoal ? `<h2 class="context-label">Room goal</h2>${documentMarkdown(room.goal)}` : ""}
+    ${briefHtml}
+    ${room.context ? documentMarkdown(room.context) : ""}</details>`;
 }
 
 export type KnowledgeDraft = { entry: string; title: string; keywords: string; body: string };
@@ -601,7 +748,7 @@ export function roomKnowledgePage(login: string, data: MemberRoomKnowledge, quer
     item.keywords.split(",").map(keyword => keyword.trim()).filter(keyword => keyword && keyword.length <= 60),
   ))].slice(0, 8);
   return page(`${room.name} knowledge`, `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
-    <h1>${esc(room.name)}</h1><p class="lead">${esc(room.goal)}</p>${roomTabs(room.handle, "knowledge", room)}
+    <h1>${esc(room.name)}</h1>${documentMarkdown(room.goal, "lead room-goal")}${roomTabs(room.handle, "knowledge", room)}
     ${workingContext(room)}
     <div class="knowledge-layout">
       <section aria-labelledby="knowledge-list"><h2 id="knowledge-list">Knowledge base</h2>
@@ -622,7 +769,7 @@ export function roomKnowledgePage(login: string, data: MemberRoomKnowledge, quer
       <section aria-labelledby="knowledge-entry">
         <h2 id="knowledge-entry">${selected ? esc(selected.title) : "Room references"}</h2>
         ${selected ? `${selected.keywords ? `<p class="hint">${esc(selected.keywords)}</p>` : ""}
-          <p class="entry-body">${esc(selected.body)}</p><p class="hint">Updated <time datetime="${esc(selected.updated_at)}">${esc(selected.updated_at.slice(0, 10))}</time></p>
+          ${documentMarkdown(selected.body, "entry-body")}<p class="hint">Updated <time datetime="${esc(selected.updated_at)}">${esc(selected.updated_at.slice(0, 10))}</time></p>
           ${canEdit ? `<p class="hint"><a href="${esc(roomKnowledgeUrl(room.handle, query))}">Add another entry</a></p>` : ""}`
           : '<p class="hint">Choose an entry to read its notes, plans, or decisions.</p>'}
         ${error ? `<p class="form-error" role="alert">${esc(error.message)}</p>` : ""}
@@ -632,7 +779,7 @@ export function roomKnowledgePage(login: string, data: MemberRoomKnowledge, quer
             <div class="field"><label for="entry-title">Title</label><input id="entry-title" name="title" required maxlength="160" value="${esc(draft.title)}"></div>
             <div class="field"><label for="entry-keywords">Keywords <span class="optional">Optional</span></label>
               <input id="entry-keywords" name="keywords" maxlength="500" value="${esc(draft.keywords)}"></div>
-            <div class="field"><label for="entry-body">Content</label><textarea id="entry-body" name="body" required maxlength="32000" rows="7">${esc(draft.body)}</textarea></div>
+            <div class="field"><label for="entry-body">Content <span class="optional">Markdown supported</span></label><textarea id="entry-body" name="body" required maxlength="32000" rows="7">${esc(draft.body)}</textarea></div>
             <button class="primary" type="submit">Save entry</button>
           </form></details>` : ""}
       </section>
@@ -657,6 +804,17 @@ const statusLabel = (status: string) => ({
 const statusTone = (status: string) =>
   status === "blocked" || status === "complete" || status === "review" ? ` ${status}` : "";
 
+// High-level overview for the room dashboard: one compact card per project
+// (plus Unassigned) with a per-lane count strip. Task rows stay on the board.
+const laneStates = [
+  ["open", "Open"], ["in_progress", "In progress"], ["review", "Review"], ["blocked", "Blocked"], ["complete", "Complete"],
+] as const;
+function laneStats(rows: MemberRoomDetail["tasks"]) {
+  const counts = new Map<string, number>();
+  for (const row of rows) counts.set(row.status, (counts.get(row.status) ?? 0) + 1);
+  return laneStates.map(([lane, label]) => ({ lane, label, count: counts.get(lane) ?? 0 }));
+}
+
 export function roomArchivePage(login: string, data: MemberRoomArchive, query: string, feedback?: ArchiveFeedback) {
   const { room, tasks } = data;
   const closed = room.status === "closed";
@@ -664,7 +822,7 @@ export function roomArchivePage(login: string, data: MemberRoomArchive, query: s
   const postUrl = esc(roomArchiveUrl(room.handle, query));
   return page(`${room.name} archive`, `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
     <h1>${esc(room.name)}</h1><p class="lead">Archived stories stay out of the board and remain searchable for reference.</p>
-    <div class="room-meta">${roomMeta(room)}</div>${roomTabs(room.handle, "archive", room)}${workingContext(room)}
+    <div class="room-meta">${roomMeta(room)}</div>${roomTabs(room.handle, "archive", room)}${workingContext(room, true)}
     <form class="knowledge-search" method="get" action="${roomArchiveUrl(room.handle)}">
       <div class="field"><label for="archive-query">Search archived stories</label>
         <input id="archive-query" name="q" type="search" maxlength="200" value="${esc(query)}"></div>
@@ -684,7 +842,7 @@ export function roomArchivePage(login: string, data: MemberRoomArchive, query: s
         : closed ? "No archived stories." : "No archived stories yet. Completed tasks can be archived from the board."}</p>`}`, login, feedback?.status);
 }
 
-export function roomBoardPage(login: string, data: MemberRoomBoard, project: string | null, feedback?: BoardFeedback, viewerActor?: string) {
+export function roomBoardPage(login: string, data: MemberRoomBoard, project: string | null, feedback?: BoardFeedback, _viewerActor?: string) {
   const { room, projects, tasks } = data;
   const closed = room.status === "closed";
   const canContent = room.role === "owner" || (room.grants ?? "").split(",").includes("content");
@@ -699,35 +857,37 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
     if (project === null) chips.push(`<span class="chip">${esc(names.get(task.project_id ?? "") ?? "Unassigned")}</span>`);
     if (task.owner_name || task.owner) chips.push(`<span class="chip owner" title="${esc(task.owner ?? "")}">${esc(task.owner_name ?? task.owner ?? "")}</span>`);
     const actions: string[] = [];
+    const moves: string[] = [];
     if (!closed) {
-      if (task.status === "open") actions.push(`<form action="${formUrl}" method="post">${hiddenTask}
+      if (task.status === "open") actions.push(`<form class="card-claim" action="${formUrl}" method="post">${hiddenTask}
             <input type="hidden" name="action" value="task_claim"><button class="action" type="submit">Start task</button></form>`);
-      if (task.status === "blocked") actions.push(`<details class="card-fold"><summary>Unblock…</summary><form action="${formUrl}" method="post">${hiddenTask}
-            <input type="hidden" name="action" value="task_unblock"><label>Resolution <textarea name="description" required maxlength="4000"></textarea></label><button class="action" type="submit">Unblock task</button></form></details>`);
-      if (task.status === "in_progress" && viewerActor && task.owner === viewerActor) {
-        actions.push(`<details class="card-fold"><summary>Block…</summary>
-            <form action="${formUrl}" method="post">${hiddenTask}<input type="hidden" name="action" value="task_block">
-              <textarea name="description" rows="2" required maxlength="4000" placeholder="What is blocking this task?" aria-label="What is blocking this task?"></textarea>
-              <button class="action" type="submit">Block task</button></form></details>`);
-        actions.push(`<details class="card-fold"><summary>Submit for review…</summary>
-            <form action="${formUrl}" method="post">${hiddenTask}<input type="hidden" name="action" value="task_submit">
-              <textarea name="description" rows="2" required maxlength="4000" placeholder="Summary and validation evidence" aria-label="Summary and validation evidence"></textarea>
-              <button class="action" type="submit">Submit for review</button></form></details>`);
+      if (canContent) {
+        for (const [state, sLabel] of states) {
+          if (state === task.status) continue;
+          const needsNote = state === "review" || state === "blocked";
+          moves.push(`<form action="${formUrl}" method="post">${hiddenTask}
+            <input type="hidden" name="action" value="task_status">
+            <input type="hidden" name="status" value="${state}">
+            ${needsNote ? `<label for="move-${esc(task.id)}-${state}">Note <span class="optional">Required</span></label>
+            <textarea id="move-${esc(task.id)}-${state}" name="description" rows="2" required maxlength="4000"></textarea>` : ""}
+            <button class="action" type="submit">Move to ${sLabel}</button></form>`);
+        }
+      } else {
+        if (task.status === "in_progress") {
+          moves.push(`<a class="action" href="${esc(taskHref)}">Submit for review</a>`);
+          moves.push(`<a class="action" href="${esc(taskHref)}">Block</a>`);
+        }
+        if (task.status === "blocked") moves.push(`<a class="action" href="${esc(taskHref)}">Unblock</a>`);
       }
       if (task.status === "review") actions.push(`<a class="action" href="${esc(taskHref)}">Review submission</a>`);
       if (task.status === "complete" && canContent) actions.push(`<form action="${formUrl}" method="post">${hiddenTask}
             <input type="hidden" name="action" value="archive_task"><button class="action" type="submit">Archive</button></form>`);
-      if (projects.length) actions.push(`<details class="board-move"><summary>Change project</summary>
-            <form action="${formUrl}" method="post"><input type="hidden" name="action" value="move_task">
-              ${hiddenTask}
-              <label>Move ${esc(task.title)} to <select name="project">${projectOptions(projects, task.project_id ?? "")}</select></label>
-              <button class="sign-out" type="submit">Move task</button>
-            </form></details>`);
     }
-    return `<li class="board-card">
+    return `<li class="board-card" draggable="${closed ? "false" : "true"}" data-task="${esc(task.id)}" data-status="${esc(task.status)}" data-task-url="${esc(taskHref)}">
           <a class="task-link" href="${esc(taskHref)}" title="${esc(task.title)}">${esc(task.title)}</a>
           ${chips.length ? `<div class="card-meta">${chips.join("")}</div>` : ""}
           ${actions.length ? `<div class="card-actions">${actions.join("")}</div>` : ""}
+          ${moves.length ? `<details class="card-move"><summary>Move…</summary><div class="card-move-actions">${moves.join("")}</div></details>` : ""}
         </li>`;
   };
   return page(`${room.name} board`, `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
@@ -749,7 +909,7 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
           <form class="board-form" method="post" action="${formUrl}">
             <input type="hidden" name="action" value="create_task">
             <div class="field"><label for="task-title">Task title</label><input id="task-title" name="title" required value="${esc(feedback?.title ?? "")}"></div>
-            <div class="field"><label for="task-description">Description <span class="optional">Optional</span></label>
+            <div class="field"><label for="task-description">Description <span class="optional">Markdown supported</span></label>
               <textarea id="task-description" name="description" rows="2">${esc(feedback?.description ?? "")}</textarea></div>
             <label for="task-project">Task project</label><select id="task-project" name="project">${projectOptions(projects, feedback?.project ?? project ?? "")}</select>
             <button class="primary" type="submit">Create task</button>
@@ -757,13 +917,129 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
       </div>`}
     </div>
     ${feedback ? `<p class="form-error" role="alert">${esc(feedback.message)}</p>` : ""}
-    <div class="board-columns">${states.map(([state, label]) => {
+    <div class="board-columns"${canContent && !closed ? ' data-can-status="1"' : ""}>${states.map(([state, label]) => {
       const cards = tasks.filter(task => task.status === state);
-      return `<section class="board-column ${state}" aria-labelledby="column-${state}">
+      return `<section class="board-column ${state}" data-lane="${state}" aria-labelledby="column-${state}">
         <div class="column-title"><h2 id="column-${state}">${label}</h2><span class="group-count">${cards.length}</span></div>
         ${cards.length ? `<ul class="board-cards" role="list">${cards.map(cardHtml).join("")}</ul>` : '<p class="board-empty">No tasks here yet</p>'}
       </section>`;
-    }).join("")}</div>`, login, feedback?.status, true);
+    }).join("")}</div>
+    ${!closed ? `<dialog class="board-dialog" id="board-move-dialog" aria-labelledby="board-move-title">
+      <form method="post" action="${formUrl}">
+        <h2 id="board-move-title">Move task</h2>
+        <p class="hint" id="board-move-hint"></p>
+        <input type="hidden" name="task" value="">
+        <input type="hidden" name="action" value="">
+        <input type="hidden" name="status" value="">
+        <label for="board-move-note">Note <span class="optional">Markdown supported</span></label>
+        <textarea id="board-move-note" name="description" rows="4" maxlength="4000" required></textarea>
+        <div class="form-actions"><button class="primary" type="submit" id="board-move-submit">Move task</button>
+        <button class="sign-out" type="button" id="board-move-cancel">Cancel</button></div>
+      </form>
+    </dialog>` : ""}
+    <script>
+    (() => {
+      const board = document.querySelector(".board-columns");
+      const dialog = document.getElementById("board-move-dialog");
+      if (!board) return;
+      const owner = board.dataset.canStatus === "1";
+      const lanes = { open: "Open", in_progress: "In progress", review: "Review", blocked: "Blocked", complete: "Complete" };
+      const prompts = { review: "Summarize the work and the validation evidence for the review.", blocked: "Describe what is blocking the task so the room can help." };
+      let dragged = null;
+      const clearCue = () => board.querySelectorAll(".drag-over, .drop-ok").forEach(el => { el.classList.remove("drag-over"); el.classList.remove("drop-ok"); });
+      const laneFor = (event) => event.target.closest(".board-column");
+      const plan = (card, lane) => {
+        const from = card.dataset.status;
+        const to = lane.dataset.lane;
+        if (!from || !to || from === to) return null;
+        if (from === "open" && to === "in_progress") return { claim: true };
+        if (owner) return { action: "task_status", status: to, note: to === "review" || to === "blocked" };
+        if (from === "in_progress" && to === "review") return { action: "task_submit", note: true };
+        if (from === "in_progress" && to === "blocked") return { action: "task_block", note: true };
+        if (from === "blocked" && to === "open") return { action: "task_unblock", note: true };
+        return null;
+      };
+      const validLane = (event) => {
+        const lane = laneFor(event);
+        if (!lane || !dragged || lane.contains(dragged) || !plan(dragged, lane)) return null;
+        return lane;
+      };
+      board.addEventListener("dragstart", (event) => {
+        const card = event.target.closest(".board-card");
+        if (!card || !card.dataset.task) return;
+        dragged = card;
+        card.classList.add("dragging");
+        event.dataTransfer.effectAllowed = "move";
+        event.dataTransfer.setData("text/plain", card.dataset.task);
+        board.querySelectorAll(".board-column").forEach((lane) => { if (plan(card, lane)) lane.classList.add("drop-ok"); });
+      });
+      board.addEventListener("dragend", () => {
+        if (dragged) dragged.classList.remove("dragging");
+        dragged = null;
+        clearCue();
+      });
+      board.addEventListener("dragenter", (event) => {
+        if (validLane(event)) event.preventDefault();
+      });
+      board.addEventListener("dragover", (event) => {
+        const lane = validLane(event);
+        if (!lane) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "move";
+        clearCue();
+        lane.classList.add("drag-over");
+      });
+      board.addEventListener("dragleave", (event) => {
+        const lane = laneFor(event);
+        if (lane && !lane.contains(event.relatedTarget)) lane.classList.remove("drag-over");
+      });
+      board.addEventListener("drop", (event) => {
+        const lane = validLane(event);
+        clearCue();
+        if (!lane) return;
+        event.preventDefault();
+        const step = plan(dragged, lane);
+        const card = dragged;
+        if (!step) return;
+        if (step.claim) {
+          const form = card.querySelector("form.card-claim");
+          if (!form) return;
+          if (form.requestSubmit) form.requestSubmit();
+          else {
+            const button = form.querySelector("button");
+            if (button) button.click();
+          }
+          return;
+        }
+        const dialogForm = dialog && dialog.querySelector("form");
+        if (!dialogForm) {
+          if (step.action !== "task_status" && card.dataset.taskUrl) location.href = card.dataset.taskUrl;
+          return;
+        }
+        dialogForm.querySelector('[name="task"]').value = card.dataset.task || "";
+        dialogForm.querySelector('[name="action"]').value = step.action;
+        dialogForm.querySelector('[name="status"]').value = step.status || "";
+        const noteField = dialogForm.querySelector('[name="description"]');
+        noteField.required = !!step.note;
+        noteField.value = "";
+        const label = "Move to " + (lanes[lane.dataset.lane] || lane.dataset.lane);
+        document.getElementById("board-move-title").textContent = label;
+        document.getElementById("board-move-hint").textContent = step.note
+          ? (prompts[lane.dataset.lane] || "")
+          : "Optional: add a note for the room (Markdown supported).";
+        const submit = dialogForm.querySelector(".primary");
+        if (submit) submit.textContent = label;
+        if (dialog.showModal) dialog.showModal();
+        else dialog.setAttribute("open", "");
+        noteField.focus();
+      });
+      const cancelButton = document.getElementById("board-move-cancel");
+      if (cancelButton) cancelButton.addEventListener("click", () => {
+        if (dialog.close) dialog.close();
+        else dialog.removeAttribute("open");
+      });
+    })();
+    </script>`, login, feedback?.status, true);
 }
 
 export function roomPage(login: string, detail: MemberRoomDetail, before: number | null) {
@@ -771,8 +1047,19 @@ export function roomPage(login: string, detail: MemberRoomDetail, before: number
   const roomUrl = `/rooms/${encodeURIComponent(room.handle)}`;
   const recent = history.slice(0, 5);
   const earlier = history.slice(5);
+  const projectNames = new Map(projects.map(project => [project.id, project.name]));
+  const groups = projects.map(project => ({ name: project.name, id: project.id, rows: tasks.filter(task => task.project_id === project.id) }))
+    .filter(group => group.rows.length);
+  const unassigned = tasks.filter(task => !task.project_id || !projectNames.has(task.project_id));
+  if (unassigned.length) groups.push({ name: "Unassigned", id: null, rows: unassigned });
+  const overview = groups.map(group => `
+        <div class="overview-card">
+          <a class="overview-card-title" href="${esc(group.id ? roomBoardUrl(room.handle, group.id) : roomBoardUrl(room.handle))}">${esc(group.name)}<span class="group-count">${group.rows.length}</span></a>
+          <div class="lane-stats" role="list">${laneStats(group.rows).map(({ lane, label, count }) =>
+            `<span class="lane-stat ${lane}${count ? "" : " zero"}" role="listitem"><span class="lane-count">${count}</span>${label}</span>`).join("")}</div>
+        </div>`).join("");
   return page(room.name, `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
-    <h1>${esc(room.name)}</h1><p class="lead">${esc(room.goal)}</p><div class="room-meta">${roomMeta(room)}</div>${roomTabs(room.handle, "overview", room)}${workingContext(room)}
+    <h1>${esc(room.name)}</h1>${documentMarkdown(room.goal, "lead room-goal")}<div class="room-meta">${roomMeta(room)}</div>${roomTabs(room.handle, "overview", room)}${workingContext(room)}
     <section class="people-section" aria-labelledby="people"><h2 id="people">People</h2>
       <ul class="people-list" role="list">${people.map(person => `<li>
         <strong>${person.github_login ? `@${esc(person.github_login)}` : `GitHub user ${esc(person.github_id)}`}</strong>
@@ -787,11 +1074,11 @@ export function roomPage(login: string, detail: MemberRoomDetail, before: number
       ).join("")}</ul>
     </section>` : ""}
     <div class="room-layout">
-      <section class="task-section" aria-labelledby="tasks"><h2 id="tasks">In development</h2>
-      ${tasks.length ? `<ul class="list" role="list">${tasks.map(task =>
-        `<li><a class="task-link" href="${esc(roomTaskUrl(room.handle, task.id))}" title="${esc(task.title)}">${esc(task.title)}</a></li>`).join("")}</ul>
+      <section class="task-section" aria-labelledby="tasks"><div class="section-heading"><h2 id="tasks">Tasks</h2>
+        <span class="group-count">${tasks.length}</span></div>
+      ${overview ? `${overview}
         <p class="task-more">Open, review, blocked, and completed tasks are on the <a href="${esc(roomBoardUrl(room.handle))}">board</a>.</p>`
-      : `<p class="empty">No tasks in development right now. All tasks are on the <a href="${esc(roomBoardUrl(room.handle))}">board</a>.</p>`}</section>
+      : `<p class="empty">No active tasks right now. Every task and lane is on the <a href="${esc(roomBoardUrl(room.handle))}">board</a>.</p>`}</section>
       <section class="activity-section" aria-labelledby="activity"><h2 id="activity">Activity</h2>
         ${history.length ? `<ol class="timeline" role="list">${recent.map(activityEvent).join("")}</ol>
         ${earlier.length ? `<details class="activity-more"><summary>Show ${earlier.length} earlier event${earlier.length === 1 ? "" : "s"}</summary>

@@ -58,7 +58,7 @@ test.skipIf(!url || !token)("Cloudflare CLI and MCP share one D1 task claim and 
     expect((await cli("--profile", "local", "status")).data.code).toBe("server_unavailable");
     expect((await cli("--profile", "test", "serve")).data.code).toBe("invalid_request");
     expect((await cli("--profile", "test", "stop")).data.code).toBe("invalid_request");
-    expect(await ok("room", "list")).toContainEqual(expect.objectContaining({ id: "demo" }));
+    expect((await ok("room", "list")).rooms).toContainEqual(expect.objectContaining({ id: "demo" }));
     const init = await rpc("initialize", {
       protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "integration-test", version: "1" },
     }, 1);
@@ -67,7 +67,7 @@ test.skipIf(!url || !token)("Cloudflare CLI and MCP share one D1 task claim and 
     expect((await rpc("tools/list", {}, 2)).tools.map(x => x.name)).toContain("task_claim");
 
     const room = `smoke-${crypto.randomUUID().slice(0, 8)}`;
-    await ok("room", "create", "--room", room, "--name", "Integration smoke test", "--goal", "Validate CLI and MCP");
+    await ok("room", "create", "--room", room, "--name", "Integration smoke test", "--goal", "Validate CLI and MCP together", "--product-requirement", "Build the change together in one room", "--expected-output", "A reviewed pull request merged to main", "--background", "The team needs one shared place", "--out-of-scope", "none", "--done-looks-like", "The change is merged and the room agrees");
     const cliActor = "cli-test";
     const mcpActor = "mcp-test";
     await ok("room", "join", "--room", room, "--actor", cliActor);
@@ -81,14 +81,23 @@ test.skipIf(!url || !token)("Cloudflare CLI and MCP share one D1 task claim and 
     const loser = cliClaim.exit === 0 ? mcpClaim : cliClaim;
     expect(loser.data.code).toBe("conflict");
     const owner = cliClaim.exit === 0 ? cliActor : mcpActor;
-    expect((await ok("task", "list", "--room", room)).find(x => x.id === task)).toMatchObject({ status: "in_progress", owner });
+    expect((await ok("task", "list", "--room", room)).tasks.find(x => x.id === task)).toMatchObject({ status: "in_progress", owner });
 
     const message = "Both clients see this note";
     expect((await tool("task_log", { room, task, actor: mcpActor, message })).failed).toBe(false);
-    const entries = (await ok("room", "journal", "--room", room)).filter(x => x.task === task);
+    const entries = (await ok("room", "journal", "--room", room)).entries.filter(x => x.task === task);
     expect(entries.map(x => x.kind)).toEqual(["task_created", "task_claimed", "task_note"]);
     expect(entries.map(x => x.source)).toEqual(["api", owner === cliActor ? "api" : "mcp", "mcp"]);
     expect(entries[1].actor).toBe(owner);
+    // List tools must return records, not raw arrays: Gemini CLI JSON-parses the
+    // first text block into structuredContent, and the MCP SDK rejects a raw array
+    // with "expected record, received array".
+    const listed = await tool("task_list", { room });
+    expect(listed.failed).toBe(false);
+    expect(listed.data).toMatchObject({ tasks: expect.arrayContaining([expect.objectContaining({ id: task })]) });
+    const journal = await tool("room_journal", { room });
+    expect(journal.failed).toBe(false);
+    expect(journal.data).toMatchObject({ entries: expect.arrayContaining([expect.objectContaining({ kind: "task_note" })]) });
     expect(entries[2].message).toBe(message);
     await ok("task", "status", "--room", room, "--task", task, "--actor", owner, "--status", "review", "--message", "Summary: shared workflow verified; validation: contract run");
     await ok("room", "update", "--room", room, "--status", "closed");
