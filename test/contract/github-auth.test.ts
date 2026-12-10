@@ -122,7 +122,7 @@ test("GitHub device sign-in issues scoped participant tokens and enforces revoca
     expect(JSON.parse((await join.json()).result.content[0].text).actor).toBe(b.actor);
     expect((await api(b.token, "task_status", { room: "demo", task, status: "blocked", message: "Waiting for owner; next action: ask owner" })).status).toBe(409);
     expect((await api(a.token, "task_status", { room: "demo", task, status: "blocked", message: "Waiting for owner; next action: ask owner" })).status).toBe(200);
-    const history = (await (await api(b.token, "room_journal", { room: "demo" })).json()).result;
+    const history = (await (await api(b.token, "room_journal", { room: "demo" })).json()).result.entries;
     expect(history.at(-1)).toMatchObject({ kind: "task_blocked", actor: a.actor });
     expect(history).toContainEqual(expect.objectContaining({ kind: "room_invited", actor: a.actor, source: "api", message: "Invited @user-102" }));
     expect(history).toContainEqual(expect.objectContaining({ kind: "room_joined", actor: b.actor, source: "mcp" }));
@@ -137,9 +137,9 @@ test("GitHub device sign-in issues scoped participant tokens and enforces revoca
     expect((await api(b.token, "room_show", { room: privateRoom.room })).status).toBe(404);
     expect((await api(a.token, "room_invite", { room: privateRoom.room, github: "user-102" })).status).toBe(200);
     expect((await api(b.token, "room_invite", { room: privateRoom.room, github: "user-103" })).status).toBe(403);
-    const invitedRooms = (await (await api(b.token, "room_list")).json()).result;
+    const invitedRooms = (await (await api(b.token, "room_list")).json()).result.rooms;
     expect(invitedRooms.find(r => r.id === privateRoom.room)).toMatchObject({ access: "invited", goal: null });
-    const invitations = async (token: string) => (await (await api(token, "room_invitations")).json()).result;
+    const invitations = async (token: string) => (await (await api(token, "room_invitations")).json()).result.invitations;
     expect(await invitations(a.token)).toEqual([]);
     expect(await invitations(c.token)).toEqual([]);
     expect(await invitations(b.token)).toEqual([{ id: "secret-room", name: "Secret", visibility: "private" }]);
@@ -279,7 +279,7 @@ test("invitation operations emit structured, correlated diagnostics", async () =
 
     const emptyList = await api("room_invitations", {}, b.token);
     expect(emptyList.status).toBe(200);
-    expect(await emptyList.json()).toMatchObject({ result: [] });
+    expect(await emptyList.json()).toMatchObject({ result: { invitations: [] } });
     expect(emptyList.headers.get("X-Lounge-Request-Id")).toBe(lastId());
     expect(log.at(-1)).toEqual({ event: "room_invitations_listed", request_id: lastId(), source: "api", pending_count: 0 });
 
@@ -290,7 +290,7 @@ test("invitation operations emit structured, correlated diagnostics", async () =
     const c = (await (await f.request("/v1/auth/github/poll", { device_code: deviceC })).json()).result;
     const pending = await api("room_invitations", {}, c.token);
     expect(pending.status).toBe(200);
-    expect(await pending.json()).toMatchObject({ result: [{ id: "demo" }] });
+    expect(await pending.json()).toMatchObject({ result: { invitations: [{ id: "demo" }] } });
     expect(log.at(-1)).toEqual({ event: "room_invitations_listed", request_id: lastId(), source: "api", pending_count: 1 });
 
     const mcp = await f.request("/mcp", {
@@ -413,7 +413,7 @@ test("CLI writes a GitHub-backed token privately and can revoke it", async () =>
     f.db.exec("INSERT INTO room_access (room, github_id, role) VALUES ('cli-invite','101','invited')");
     const invitations = await cli("room", "invitations");
     expect(invitations.exit).toBe(0);
-    expect(JSON.parse(invitations.stdout)).toEqual([{ id: "cli-invite", name: "CLI invitation", visibility: "private" }]);
+    expect(JSON.parse(invitations.stdout)).toEqual({ invitations: [{ id: "cli-invite", name: "CLI invitation", visibility: "private" }] });
     expect((await cli("auth", "revoke")).exit).toBe(0);
     expect((await cli("room", "list")).exit).toBe(1);
   } finally {

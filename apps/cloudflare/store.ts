@@ -463,18 +463,18 @@ export async function execute(
 
   if (method === "room_invitations") {
     if (!account) throw new LoungeError("invalid_request", "Invitations require hosted GitHub sign-in");
-    return pendingRoomInvitations(db, account.githubId);
+    return { invitations: await pendingRoomInvitations(db, account.githubId) };
   }
   if (method === "room_list") {
     if (!account) {
-      return all("SELECT id, name, goal, status FROM rooms WHERE status = 'active' OR ? ORDER BY id", a.all === true ? 1 : 0);
+      return { rooms: await all("SELECT id, name, goal, status FROM rooms WHERE status = 'active' OR ? ORDER BY id", a.all === true ? 1 : 0) };
     }
-    return all(`SELECT coalesce(r.handle, r.id) AS id, r.name, r.status, r.visibility, r.public_description, r.self_join, coalesce(ra.role, 'visitor') AS access,
+    return { rooms: await all(`SELECT coalesce(r.handle, r.id) AS id, r.name, r.status, r.visibility, r.public_description, r.self_join, coalesce(ra.role, 'visitor') AS access,
       CASE WHEN ra.role IN ('owner','member') THEN r.goal END AS goal
       FROM rooms r LEFT JOIN room_access ra ON ra.room = r.id AND ra.github_id = ?
       WHERE (r.visibility = 'public' AND r.status = 'active') OR
         (ra.role IN ('owner', 'member', 'invited') AND (r.status = 'active' OR ?))
-      ORDER BY r.id`, account.githubId, a.all === true ? 1 : 0);
+      ORDER BY r.id`, account.githubId, a.all === true ? 1 : 0) };
   }
   if (method === "room_create") {
     const insert = sql(`INSERT INTO rooms (id, name, goal, product_requirement, expected_output, background, out_of_scope, done_looks_like, context, visibility, public_description, self_join)
@@ -697,16 +697,16 @@ export async function execute(
       return { ...currentRoom, id: canonicalHandle, members: members.results, recent_activity: recent.results };
     }
     case "room_journal":
-      return all("SELECT * FROM activity WHERE room = ? ORDER BY id", room);
+      return { entries: await all("SELECT * FROM activity WHERE room = ? ORDER BY id", room) };
     case "task_list": {
       if (a.archived === true && !can("content")) throw forbidden("The content permission is required to list archived tasks");
       const projectFilter = a.project ? (await resolveProject(a.project))?.id ?? a.project : null;
-      return all(`SELECT * FROM tasks WHERE room = ? AND (? = 1 OR archived = 0)
+      return { tasks: await all(`SELECT * FROM tasks WHERE room = ? AND (? = 1 OR archived = 0)
         AND (? IS NULL OR status = ?) AND (? IS NULL OR owner = ?) AND (? IS NULL OR project_id = ?)
         AND (? IS NULL OR instr(lower(title || ' ' || description), lower(?)) > 0)
         ORDER BY rowid LIMIT ? OFFSET ?`, room, (a.archived === true || (a.archived === undefined && can("content"))) ? 1 : 0, a.status ?? null, a.status ?? null,
         a.owner ?? null, a.owner ?? null, projectFilter, projectFilter, a.query ?? null, a.query ?? null,
-        Number(a.limit ?? 100), Number(a.offset ?? 0));
+        Number(a.limit ?? 100), Number(a.offset ?? 0)) };
     }
     case "task_show": {
       if (currentTask?.archived && !can("content")) throw missing(`Task ${task} was not found in ${room}`);

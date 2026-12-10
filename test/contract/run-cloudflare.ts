@@ -68,8 +68,8 @@ async function rooms() {
     body: JSON.stringify({ method: "room_list", args: { all: true } }),
   });
   const body = await res.json();
-  if (!res.ok || !Array.isArray(body.result)) throw new Error("Could not read D1 rooms");
-  return body.result.map(room => room.id).sort();
+  if (!res.ok || !Array.isArray(body.result?.rooms)) throw new Error("Could not read D1 rooms");
+  return body.result.rooms.map(room => room.id).sort();
 }
 
 let worker: ReturnType<typeof start> | undefined;
@@ -114,7 +114,7 @@ try {
   const created = await api("room_create", { room: "directory-test", name: "Directory test", goal: "Private working goal", "product-requirement": "Build the change together in one room", "expected-output": "A reviewed pull request merged to main", background: "The team needs one shared place", "out-of-scope": "none", "done-looks-like": "The change is merged and the room agrees" });
   if (!created.ok) throw new Error("Could not create a private D1 room");
   const owned = await (await api("room_list", {})).json();
-  if (!owned.result.some(room => room.id === "directory-test" && room.access === "owner")) {
+  if (!owned.result.rooms.some(room => room.id === "directory-test" && room.access === "owner")) {
     throw new Error("D1 did not grant the creator room membership");
   }
   const directory = async () => (await (await fetch(url + "/v1/public/rooms")).json()).rooms;
