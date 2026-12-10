@@ -315,11 +315,14 @@ export async function verifyWebRooms(origin: string) {
   assert.ok(openColumn.includes('href="/rooms/web-owned/tasks/'));
   assert.doesNotMatch(openColumn, /class="tag"|Assigned to/);
   assert.match(openColumn, /<button class="action" type="submit">Start task<\/button>/);
-  assert.match(allBoard, /<div class="board-columns">/);
+  assert.match(allBoard, /<div class="board-columns"( data-can-status="1")?>/);
   assert.match(allBoard, /<section class="board-column open" data-lane="open"/);
   assert.match(allBoard, /<li class="board-card" draggable="true" data-task="[^"]+" data-status="open" data-task-url="/);
   assert.match(allBoard, /board\.addEventListener\("drop"/);
   assert.match(allBoard, /board\.addEventListener\("dragenter"/);
+  assert.match(allBoard, /data-can-status="1"/);
+  assert.match(allBoard, /<dialog class="board-dialog" id="board-move-dialog"/);
+  assert.match(allBoard, /name="action" value="task_status"/);
   assert.doesNotMatch(allBoard, /Change project|data-action="|name="action" value="task_submit"|name="action" value="task_block"|name="action" value="task_unblock"/);
   assert.match(allBoard, /details class="card-move"/);
   assert.match(allBoard, /Move…<\/summary><div class="card-move-actions">/);
@@ -389,6 +392,41 @@ export async function verifyWebRooms(origin: string) {
   const updatedOverview = await (await callWith("/rooms/web-owned", cookie)).text();
   assert.match(updatedOverview, /Project created[\s\S]*source-web/);
   assert.match(updatedOverview, /Task project changed[\s\S]*Moved to Release planning/);
+
+  // Direct status control: the room owner sets any status from the board and the
+  // task page; notes stay required for review and blocked, and plain members
+  // keep the guarded workflow transitions only.
+  assert.equal((await boardPost({ action: "task_status", task: prepareId, status: "review" })).status, 400);
+  assert.equal((await boardPost({ action: "task_status", task: prepareId, status: "sideways" })).status, 400);
+  assert.equal((await boardPost({ action: "task_status", task: "missing-task", status: "open" })).status, 409);
+  assert.equal((await boardPost({ action: "task_status", task: prepareId, status: "complete" })).status, 303);
+  const directComplete = await loadBoard(release.location);
+  assert.match(directComplete, /id="column-complete"[\s\S]*Prepare release/);
+  const completedTaskPage = await (await callWith(`/rooms/web-owned/tasks/${prepareId}`, cookie)).text();
+  assert.match(completedTaskPage, /Change status/);
+  assert.match(completedTaskPage, /name="action" value="task_status"/);
+  assert.doesNotMatch(completedTaskPage, /name="action" value="task_submit"/);
+  assert.equal((await boardPost({ action: "task_status", task: prepareId, status: "open" })).status, 303);
+  assert.match(await loadBoard(release.location), /id="column-open"[\s\S]*Prepare release/);
+  const inviteePost = (details: Record<string, string>) => call(boardPath, {
+    method: "POST", headers: { Origin: origin, Cookie: invitee }, body: new URLSearchParams(details),
+  });
+  const inviteeTask = await inviteePost({ action: "create_task", title: "Invitee cleanup" });
+  assert.equal(inviteeTask.status, 303);
+  const inviteeView = await (await callWith(boardPath, invitee)).text();
+  assert.doesNotMatch(inviteeView, /data-can-status="1"/);
+  assert.doesNotMatch(inviteeView, /name="action" value="task_status"/);
+  assert.match(inviteeView, /<dialog class="board-dialog" id="board-move-dialog"/);
+  const inviteeId = /href="\/rooms\/web-owned\/tasks\/([^"?]+)\?from=board[^>]*>Invitee cleanup<\/a>/.exec(inviteeView)?.[1];
+  assert.ok(inviteeId);
+  assert.equal((await inviteePost({ action: "task_status", task: inviteeId, status: "complete" })).status, 403);
+  assert.equal((await inviteePost({ action: "task_claim", task: inviteeId })).status, 303);
+  assert.equal((await inviteePost({ action: "task_submit", task: inviteeId, description: "Cleanup verified locally" })).status, 303);
+  const inviteeTaskPage = await (await callWith(`/rooms/web-owned/tasks/${inviteeId}`, invitee)).text();
+  assert.doesNotMatch(inviteeTaskPage, /Change status/);
+  assert.doesNotMatch(inviteeTaskPage, /name="action" value="task_status"/);
+  assert.equal((await boardPost({ action: "task_status", task: inviteeId, status: "complete" })).status, 303);
+  assert.match(await loadBoard(boardPath), /id="column-complete"[\s\S]*Invitee cleanup/);
 
   // Archive flow: archived tasks leave the board and stay searchable in the archive view.
   assert.equal((await callWith("/rooms/web-created-public/archive", visitor)).status, 404);
