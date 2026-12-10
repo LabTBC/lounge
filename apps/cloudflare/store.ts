@@ -1,4 +1,5 @@
 import { LoungeError, validate } from "../../packages/protocol";
+import { missingBriefAnswers } from "../../packages/protocol/brief";
 import { InvitationError, type InvitationFailureReason } from "./observability";
 import { knowledgeFields, knowledgePageSize, knowledgeSearch, knowledgeTerms, normalizeKnowledgeText,
   type KnowledgeEntry, type KnowledgeSummary } from "../../packages/protocol/knowledge";
@@ -733,6 +734,25 @@ export async function execute(
     }
     if (currentRoom.status !== "active") {
       throw inviteError("conflict", `Room ${room} is closed`, "room_closed");
+    }
+    // The brief lives in the room's brief columns on current main (PR 32);
+    // older rooms carry it as `Label: value` sections in the context.
+    // Read both, columns last so they win when both are present.
+    const briefSections = [
+      ["Product requirement", currentRoom.product_requirement],
+      ["Expected output", currentRoom.expected_output],
+      ["Background", currentRoom.background],
+      ["Out of scope", currentRoom.out_of_scope],
+      ["Done looks like", currentRoom.done_looks_like],
+    ].filter(([, value]) => typeof value === "string" && (value as string).trim())
+      .map(([label, value]) => `${label}: ${value}`);
+    const briefContext = [((currentRoom.context as string | null) ?? ""), ...briefSections].join("\n");
+    const missing = missingBriefAnswers(currentRoom.goal as string, briefContext);
+    if (missing.length) {
+      throw inviteError("invalid_request",
+        `Complete the room brief before inviting colleagues. Missing: ${missing.join(", ")}. ` +
+        `Ask one targeted question at a time for each missing answer, read the whole brief back, ` +
+        `and wait for explicit confirmation before inviting anyone.`, "invalid_request");
     }
     const known = await localUser(a.github);
     const invitee = known

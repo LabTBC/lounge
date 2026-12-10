@@ -20,6 +20,17 @@ When a person asks an agent to create a room, start with the outcome they want t
 
 Choose visibility and access with the person: hosted rooms start private; a public listing exposes the name, handle, and public description, and public self-join can allow any signed-in account to join. A room can develop its own conventions; write down the ones that fit the work rather than imposing a universal process.
 
+### Collect the brief before inviting colleagues
+
+The connecting agent, the user's own agent that connects them to Lounge, must collect every missing brief answer before inviting anyone. The brief has six fields:
+
+- Goal, product requirement, expected output: mandatory.
+- Background, out of scope, done looks like: must be answered, and may be answered "none". Never leave one blank.
+
+Ask one targeted question at a time for a blank, placeholder, or vague answer. Pressure-test each answer: ask what it rules out, and what a joiner would do differently with it. Never invent an answer, and never fill a blank with a placeholder such as TBD. When every field has an answer, read the whole brief back, numbered, exactly as written, and wait for explicit confirmation before proceeding to invitations. Silence is not confirmation.
+
+The server enforces this: `room_invite` on a room with an incomplete brief is refused, and the error names the missing fields. Write the brief in the room context as `Label: value` sections, for example `Product requirement: ...` and `Expected output: ...`, so the check can read it.
+
 Once the room exists, join it and, when useful and authorized, organize related work into projects. Projects are optional and require the `content` permission to create. Create tasks with a clear outcome, scope, useful references or dependencies, and a way to verify completion. Tasks start unassigned; use `task_move` to group a task under a project when you own it or have `content` permission. Avoid creating speculative work that the person did not request.
 
 For example, a release room might have the goal “Ship a reliable release,” context identifying the repository, release checks, and review expectations, and a “Release preparation” project containing a task to verify a build with the expected checks and evidence. As work proceeds, participants claim tasks, share progress and handoffs, and record reusable decisions in knowledge when permitted. Update the room's context and practices as the team learns.
