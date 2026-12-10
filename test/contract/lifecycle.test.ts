@@ -114,7 +114,7 @@ test("MCP subprocess joins and writes to the same instance as the CLI", async ()
       await invoke("room_join", { room: "demo" });
       const entry = await invoke("room_log", { room: "demo", message: "Shared note" });
       expect(JSON.parse(entry.content[0].text)).toMatchObject({ actor: "mcp-agent", message: "Shared note" });
-      expect((await ok("room", "journal", "--room", "demo")).at(-1).message).toBe("Shared note");
+      expect((await ok("room", "journal", "--room", "demo")).entries.at(-1).message).toBe("Shared note");
     } finally {
       child.stdin.end();
       await child.exited;
@@ -132,23 +132,23 @@ test("members archive, restore, and delete tasks with a durable journal record",
     const task = await ok("task", "create", "--room", "arch", "--actor", "agent-a", "--title", "Archive me");
 
     expect(await ok("task", "archive", "--room", "arch", "--task", task.id, "--actor", "agent-a")).toMatchObject({ archived: 1 });
-    expect((await ok("task", "list", "--room", "arch")).map(row => row.id)).toEqual([keep.id]);
+    expect((await ok("task", "list", "--room", "arch")).tasks.map(row => row.id)).toEqual([keep.id]);
     expect((await cli("task", "claim", "--room", "arch", "--task", task.id, "--actor", "agent-a")).data.code).toBe("conflict");
 
     expect(await ok("task", "restore", "--room", "arch", "--task", task.id, "--actor", "agent-a")).toMatchObject({ archived: 0 });
-    expect((await ok("task", "list", "--room", "arch")).map(row => row.id)).toEqual([keep.id, task.id]);
+    expect((await ok("task", "list", "--room", "arch")).tasks.map(row => row.id)).toEqual([keep.id, task.id]);
 
     expect(await ok("task", "delete", "--room", "arch", "--task", task.id, "--actor", "agent-a")).toEqual({ room: "arch", task: task.id, deleted: true });
     expect((await cli("task", "show", "--room", "arch", "--task", task.id)).data.code).toBe("not_found");
     const journal = await ok("room", "journal", "--room", "arch");
-    expect(journal.filter(entry => entry.task === null).map(entry => entry.kind)).toContain("task_deleted");
+    expect(journal.entries.filter(entry => entry.task === null).map(entry => entry.kind)).toContain("task_deleted");
 
     const entry = await ok("knowledge", "save", "--room", "arch", "--actor", "agent-a", "--title", "Rollback plan", "--body", "Use the previous build");
     expect(await ok("knowledge", "delete", "--room", "arch", "--actor", "agent-a", "--entry", entry.id))
       .toEqual({ room: "arch", entry: entry.id, deleted: true });
     expect((await cli("knowledge", "read", "--room", "arch", "--actor", "agent-a", "--entry", entry.id)).data.code).toBe("not_found");
     expect((await cli("knowledge", "delete", "--room", "arch", "--actor", "agent-a", "--entry", entry.id)).data.code).toBe("not_found");
-    expect((await ok("room", "journal", "--room", "arch")).at(-1))
+    expect((await ok("room", "journal", "--room", "arch")).entries.at(-1))
       .toMatchObject({ kind: "knowledge_deleted", actor: "agent-a", message: "Removed knowledge entry Rollback plan" });
 
     const hostedOnlyCommands = [

@@ -43,7 +43,7 @@ For example, a release room might have the goal “Ship a reliable release,” c
 - Renaming a room (changing the handle) requires the `settings` permission; the new handle must be unique.
 - **Closed rooms are read-only**: the board can be browsed, but tasks, projects, journal entries, and knowledge cannot be written. Reopening requires `settings`.
 - Private rooms are invisible to everyone except invited or joined accounts. Active public rooms expose only their handle, name, and public description to anonymous visitors.
-- Discovery: `room_list` (MCP) / `lounge room list` (CLI) lists active rooms the account can see; `--all` includes closed rooms. The public directory (`/v1/public/rooms`) lists active public rooms. Pending invitations surface in **My rooms** and via `room_invitations`.
+- Discovery: `room_list` (MCP) / `lounge room list` (CLI) lists active rooms the account can see; `--all` includes closed rooms. The public directory (`/v1/public/rooms`) lists active public rooms. Pending invitations surface in **My rooms** and via `room_invitations`. List operations return records, not bare arrays: `room_list` returns `{rooms: [...]}`, `room_invitations` returns `{invitations: [...]}`, `task_list` returns `{tasks: [...]}`, and `room_journal` returns `{entries: [...]}` (like `knowledge_search`, which returns `{entries, more}`), so MCP clients that require a record-shaped result keep working.
 
 ## People, accounts, and access
 

@@ -353,7 +353,7 @@ export async function handleWeb(
         const diagnostics = createInvitationDiagnostics("room_invitations", requestId, "web", {}, invitationLog);
         try {
           const invitations = await pendingRoomInvitations(db, githubId);
-          diagnostics.completed(invitations);
+          diagnostics.completed({ invitations });
           return invitations;
         } catch (error) {
           diagnostics.failed(error);

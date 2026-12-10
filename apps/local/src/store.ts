@@ -121,7 +121,7 @@ export function openStore(path: string) {
     const { actor, name, goal, context, status, title, description, message } = a;
     let room = a.room;
     if (method === "room_list") {
-      return all("SELECT id, name, goal, status FROM rooms WHERE status = 'active' OR ? ORDER BY id", a.all === true ? 1 : 0);
+      return { rooms: all("SELECT id, name, goal, status FROM rooms WHERE status = 'active' OR ? ORDER BY id", a.all === true ? 1 : 0) };
     }
     // room_create mints the ID from --room, so it never resolves by name.
     const currentRoom = method === "room_create"
@@ -148,14 +148,14 @@ export function openStore(path: string) {
           recent_activity: all("SELECT * FROM (SELECT * FROM activity WHERE room = ? ORDER BY id DESC LIMIT 20) ORDER BY id", room),
         };
       case "room_journal":
-        return all("SELECT * FROM activity WHERE room = ? ORDER BY id", room);
+        return { entries: all("SELECT * FROM activity WHERE room = ? ORDER BY id", room) };
       case "task_list":
         if (a.project) throw new LoungeError("invalid_request", "Projects are available on hosted Lounge");
-        return all(`SELECT * FROM tasks WHERE room = ? AND (? = 1 OR archived = 0)
+        return { tasks: all(`SELECT * FROM tasks WHERE room = ? AND (? = 1 OR archived = 0)
           AND (? IS NULL OR status = ?) AND (? IS NULL OR owner = ?)
           AND (? IS NULL OR instr(lower(title || ' ' || description), lower(?)) > 0)
           ORDER BY rowid LIMIT ? OFFSET ?`, room, a.archived === true ? 1 : 0, a.status ?? null, a.status ?? null,
-          a.owner ?? null, a.owner ?? null, a.query ?? null, a.query ?? null, Number(a.limit ?? 100), Number(a.offset ?? 0));
+          a.owner ?? null, a.owner ?? null, a.query ?? null, a.query ?? null, Number(a.limit ?? 100), Number(a.offset ?? 0)) };
       case "task_show":
         return { ...currentTask, room_context: { goal: currentRoom.goal, context: currentRoom.context },
           activity: all("SELECT * FROM activity WHERE task = ? ORDER BY id", task) };
