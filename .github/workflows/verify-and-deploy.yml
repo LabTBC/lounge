@@ -1,0 +1,105 @@
+name: Validate and deploy Cloudflare
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# The workflow only needs to read the repository. Cloudflare credentials are
+# environment-scoped and are exposed only to the post-validation deploy job.
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    concurrency:
+      group: validate-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+      cancel-in-progress: true
+    steps:
+      - name: Check out commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Set up Node.js for the pinned Wrangler CLI
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "22"
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.1.42"
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Validate delivery workflow policy
+        run: bun run check:workflows
+      - name: Run SQLite and protocol tests
+        run: bun test
+      - name: Run Cloudflare Worker and D1 tests
+        run: bun run test:cloudflare
+      - name: Build CLI
+        run: bun run build
+
+  deploy:
+    name: Deploy production
+    needs: validate
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # Never cancel an in-flight migration or deployment. Later merges wait.
+    concurrency:
+      group: lounge-pilot-production
+      cancel-in-progress: false
+    # Configure this GitHub environment with deployment protection rules and
+    # environment-scoped credentials before merging this workflow.
+    environment:
+      name: production
+      url: https://lounge.hosts.mx
+    steps:
+      - name: Check out commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Set up Node.js for the pinned Wrangler CLI
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "22"
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.1.42"
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Confirm deployment credentials are available
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          test -n "$CLOUDFLARE_ACCOUNT_ID" || {
+            echo "Missing production environment variable CLOUDFLARE_ACCOUNT_ID" >&2
+            exit 1
+          }
+          test -n "$CLOUDFLARE_API_TOKEN" || {
+            echo "Missing production environment secret CLOUDFLARE_API_TOKEN" >&2
+            exit 1
+          }
+      - name: Package Worker deployment
+        working-directory: apps/cloudflare
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: npx --yes wrangler@4.170.0 deploy --env pilot --dry-run --keep-vars --strict
+      - name: Apply approved D1 migrations
+        working-directory: apps/cloudflare
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: npx --yes wrangler@4.170.0 d1 migrations apply lounge-pilot --remote --env pilot --force
+      - name: Deploy Worker
+        working-directory: apps/cloudflare
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: npx --yes wrangler@4.170.0 deploy --env pilot --keep-vars --strict --message "GitHub Actions ${GITHUB_SHA}"
+      - name: Run public production smoke checks
+        env:
+          LOUNGE_SMOKE_ORIGIN: https://lounge.hosts.mx
+        run: bash scripts/smoke-cloudflare-pilot.sh
