@@ -569,10 +569,10 @@ export async function execute(
     }
     return false;
   }
-  async function reopenAncestors(childRow: TaskRow, causeId: string) {
+  async function reopenAncestors(childRow: TaskRow, causeId: string, causeNote = "reopened") {
     const reopened: string[] = [];
     for (const ancestor of await ancestorsOf(childRow)) {
-      if (await reopenTicket(ancestor, causeId, "reopened")) reopened.push(ancestor.id);
+      if (await reopenTicket(ancestor, causeId, causeNote)) reopened.push(ancestor.id);
     }
     return reopened;
   }
@@ -1186,10 +1186,8 @@ export async function execute(
         const newParentId = rawParent === undefined ? ((currentTask as TaskRow)?.parent_id ?? null)
           : (rawParent === null || rawParent === "null" || rawParent === "root" ? null : rawParent as string);
         const oldParentId = (currentTask as TaskRow)?.parent_id ?? null;
-        let newParent: TaskRow | null = null;
         if (hasParent && newParentId !== oldParentId) {
-          newParent = await validateParent(newParentId, task);
-          if (newParent) await reopenTicket(newParent, task, "gained a child");
+          await validateParent(newParentId, task);
         }
         const setProject = hasProject || !hasParent;
         const [updated] = await db.batch([
@@ -1201,6 +1199,11 @@ export async function execute(
         const moved = updated.results[0] as TaskRow | undefined;
         if (!moved) throw conflict("The task is already in that project");
         if (oldParentId && oldParentId !== newParentId) await checkAutoSubmit(oldParentId);
+        if (hasParent && newParentId !== oldParentId) {
+          // Moving a child under a complete or in-review parent reopens that
+          // parent and every ancestor, as adding a child does.
+          await reopenAncestors(moved, task, "gained a child");
+        }
         return { ...(await enrichTask(moved)), room, task, project: moved.project_id ?? null };
       }
     }
@@ -1238,6 +1241,17 @@ export async function execute(
     case "task_review": {
       const submission = Number(a.submission);
       if (!Number.isSafeInteger(submission) || submission < 1) throw new LoungeError("invalid_request", "Supply a submission activity ID");
+      if (a.decision === "approve") {
+        // A child may have become open or archived after submission (for
+        // example archived while the parent waited in review). Approval is
+        // what marks the parent complete, so re-check here, not only at
+        // submission: a parent with a non-complete child cannot be approved.
+        const blockers = await childrenOf(task);
+        const blocking = blockers.filter(k => OPEN_STATUSES.includes(k.status as string) || k.archived);
+        if (blocking.length) {
+          throw new LoungeError("invalid_request", `Parent ${task} has ${blocking.length} open or archived child(ren): ${blocking.map(k => `${k.id} ${k.title}`).join(", ")}`);
+        }
+      }
       const [updated] = await db.batch([
         sql(`UPDATE tasks SET status = ?, owner = NULL WHERE room = ? AND id = ? AND status = 'review' AND archived = 0
           AND EXISTS (SELECT 1 FROM activity s WHERE s.id = ? AND s.room = tasks.room AND s.task = tasks.id AND s.kind = 'task_review' AND s.actor <> ?)
@@ -1285,7 +1299,12 @@ export async function execute(
       if (parentId) {
         parent = await validateParent(parentId, null);
         project = parent?.project_id ?? null;
-        if (parent) await reopenTicket(parent, id, "was added");
+        if (parent) {
+          // Adding a child reopens the parent and every ancestor: a complete
+          // grandparent must not keep hiding open work underneath it.
+          await reopenTicket(parent, id, "was added");
+          await reopenAncestors(parent, id, "was added");
+        }
       }
       const created = await insertTask(db, room, title, description ?? "", author, project, undefined, parentId, isContainer, id)
         ?? rejected("Room changed before the task could be created");

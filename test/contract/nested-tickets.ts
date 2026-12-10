@@ -148,6 +148,87 @@ export async function verifyNestedTickets(cli: Client) {
   expect(lateChild).toMatchObject({ parent_id: container.id });
   expect(await show(container.id)).toMatchObject({ status: "open" });
 
+  // 9b. Adding a child to a complete parent reopens its ancestors too: a
+  // complete grandparent must not keep hiding open work underneath it.
+  const ancRoot = await ok("task", "create", ...R, "--actor", A, "--title", "Ancestor root", "--is-container");
+  const ancMid = await ok("task", "create", ...R, "--actor", A, "--title", "Ancestor middle", "--parent", ancRoot.id);
+  const ancLeaf = await ok("task", "create", ...R, "--actor", A, "--title", "Ancestor leaf", "--parent", ancMid.id);
+  await completeTask(ancLeaf.id);
+  await completeTask(ancMid.id);
+  const ancRootSubmission = (await show(ancRoot.id)).activity.filter((entry: any) => entry.kind === "task_review").at(-1);
+  await ok("task", "review", ...taskArgs(ancRoot.id), "--actor", B, "--submission", String(ancRootSubmission.id), "--decision", "approve", "--message", "Approved");
+  expect(await show(ancRoot.id)).toMatchObject({ status: "complete" });
+  const ancLate = await ok("task", "create", ...R, "--actor", A, "--title", "Ancestor late child", "--parent", ancMid.id);
+  expect(await show(ancMid.id)).toMatchObject({ status: "open" });
+  const ancRootReopened = await show(ancRoot.id);
+  expect(ancRootReopened).toMatchObject({ status: "open", owner: null });
+  expect(ancRootReopened.activity.some((entry: any) => entry.kind === "task_reopened_by_child" && entry.message.includes(ancLate.id))).toBe(true);
+
+  // 9c. Moving a child under a complete parent reopens its ancestors too.
+  const mvRoot = await ok("task", "create", ...R, "--actor", A, "--title", "Move ancestor root", "--is-container");
+  const mvMid = await ok("task", "create", ...R, "--actor", A, "--title", "Move ancestor middle", "--parent", mvRoot.id);
+  const mvLeaf = await ok("task", "create", ...R, "--actor", A, "--title", "Move ancestor leaf", "--parent", mvMid.id);
+  await completeTask(mvLeaf.id);
+  await completeTask(mvMid.id);
+  const mvRootSubmission = (await show(mvRoot.id)).activity.filter((entry: any) => entry.kind === "task_review").at(-1);
+  await ok("task", "review", ...taskArgs(mvRoot.id), "--actor", B, "--submission", String(mvRootSubmission.id), "--decision", "approve", "--message", "Approved");
+  expect(await show(mvRoot.id)).toMatchObject({ status: "complete" });
+  const mvOrphan = await ok("task", "create", ...R, "--actor", A, "--title", "Move ancestor orphan");
+  await ok("task", "claim", ...taskArgs(mvOrphan.id), "--actor", A);
+  const mvMoved = await ok("task", "move", ...taskArgs(mvOrphan.id), "--actor", A, "--parent", mvMid.id);
+  expect(mvMoved).toMatchObject({ parent_id: mvMid.id, status: "in_progress", owner: A });
+  expect(await show(mvMid.id)).toMatchObject({ status: "open" });
+  expect(await show(mvRoot.id)).toMatchObject({ status: "open", owner: null });
+
+  // 9d. Approval re-checks the children: a child archived after submission
+  // blocks approval, so a parent with a non-complete child cannot be marked
+  // complete. Restoring the child lets the same submission be approved.
+  const apprParent = await ok("task", "create", ...R, "--actor", A, "--title", "Approval parent");
+  const apprChild = await ok("task", "create", ...R, "--actor", A, "--title", "Approval child", "--parent", apprParent.id);
+  await completeTask(apprChild.id);
+  await ok("task", "claim", ...taskArgs(apprParent.id), "--actor", A);
+  await ok("task", "status", ...taskArgs(apprParent.id), "--actor", A, "--status", "review", "--message", reviewMessage);
+  const apprSubmission = String((await show(apprParent.id)).activity.at(-1).id);
+  await ok("task", "archive", ...taskArgs(apprChild.id), "--actor", A);
+  const apprBlock = await fails("task", "review", ...taskArgs(apprParent.id), "--actor", B, "--submission", apprSubmission, "--decision", "approve", "--message", "Reviewed");
+  expect(apprBlock.code).toBe("invalid_request");
+  expect(apprBlock.message).toContain(apprChild.id);
+  expect(await show(apprParent.id)).toMatchObject({ status: "review" });
+  await ok("task", "restore", ...taskArgs(apprChild.id), "--actor", A);
+  await ok("task", "review", ...taskArgs(apprParent.id), "--actor", B, "--submission", apprSubmission, "--decision", "approve", "--message", "Reviewed");
+  expect(await show(apprParent.id)).toMatchObject({ status: "complete" });
+
+  // 9e. Blocking affects only that ticket: a blocked parent does not block
+  // its children, and a blocked child does not block its parent.
+  const blkParent = await ok("task", "create", ...R, "--actor", A, "--title", "Blocking parent");
+  const blkChild = await ok("task", "create", ...R, "--actor", A, "--title", "Blocking parent child", "--parent", blkParent.id);
+  await ok("task", "claim", ...taskArgs(blkParent.id), "--actor", A);
+  await ok("task", "status", ...taskArgs(blkParent.id), "--actor", A, "--status", "blocked", "--message", "Blocked: waiting on an answer; next: chase tomorrow");
+  expect(await show(blkParent.id)).toMatchObject({ status: "blocked", owner: null });
+  await completeTask(blkChild.id);
+  expect(await show(blkChild.id)).toMatchObject({ status: "complete" });
+  expect(await show(blkParent.id)).toMatchObject({ status: "blocked" });
+  await ok("task", "unblock", ...taskArgs(blkParent.id), "--actor", A, "--message", "Unblocked: answer received");
+  expect(await show(blkParent.id)).toMatchObject({ status: "open" });
+  await completeTask(blkParent.id);
+  expect(await show(blkParent.id)).toMatchObject({ status: "complete" });
+  const blkParent2 = await ok("task", "create", ...R, "--actor", A, "--title", "Blocked child parent");
+  const blkChild2 = await ok("task", "create", ...R, "--actor", A, "--title", "Blocked child two", "--parent", blkParent2.id);
+  await ok("task", "claim", ...taskArgs(blkChild2.id), "--actor", A);
+  await ok("task", "status", ...taskArgs(blkChild2.id), "--actor", A, "--status", "blocked", "--message", "Blocked: waiting on a part; next: order it");
+  expect(await show(blkChild2.id)).toMatchObject({ status: "blocked", owner: null });
+  expect(await show(blkParent2.id)).toMatchObject({ status: "open" });
+  await ok("task", "claim", ...taskArgs(blkParent2.id), "--actor", A);
+  const blkChildBlock = await fails("task", "status", ...taskArgs(blkParent2.id), "--actor", A, "--status", "review", "--message", reviewMessage);
+  expect(blkChildBlock.code).toBe("invalid_request");
+  expect(blkChildBlock.message).toContain(blkChild2.id);
+  await ok("task", "unblock", ...taskArgs(blkChild2.id), "--actor", A, "--message", "Unblocked: part arrived");
+  await completeTask(blkChild2.id);
+  await ok("task", "status", ...taskArgs(blkParent2.id), "--actor", A, "--status", "review", "--message", reviewMessage);
+  const blkParent2Submission = String((await show(blkParent2.id)).activity.at(-1).id);
+  await ok("task", "review", ...taskArgs(blkParent2.id), "--actor", B, "--submission", blkParent2Submission, "--decision", "approve", "--message", "Reviewed");
+  expect(await show(blkParent2.id)).toMatchObject({ status: "complete" });
+
   // 10. Archiving a parent archives its subtree; it fails with an in-progress descendant.
   const archParent = await ok("task", "create", ...R, "--actor", A, "--title", "Archive parent");
   const archChild = await ok("task", "create", ...R, "--actor", A, "--title", "Archive child", "--parent", archParent.id);
