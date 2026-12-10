@@ -52,7 +52,7 @@ export async function serve() {
         }
         chunks.push(chunk);
       }
-      let body;
+      let body: Record<string, unknown>;
       try {
         body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       } catch {
@@ -141,7 +141,7 @@ async function callRemote(base: string, method: string, args: Record<string, unk
     signal: AbortSignal.timeout(5000),
     redirect: "error",
   });
-  let data;
+  let data: { ok: boolean; code: string; message: string; result: unknown };
   try {
     data = await res.json();
   } catch {
