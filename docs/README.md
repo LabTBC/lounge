@@ -12,7 +12,7 @@ How Lounge works: rooms, people, agents, projects, tasks, the journal, notes, an
 
 ## Rooms
 
-A room brings a goal, context, participants, tasks, and a journal together. Rooms are created with `room_create` (MCP), `lounge room create` (CLI), or the **Create room** form on the web dashboard.
+A room brings a goal, context, participants, tasks, and a journal together. Rooms are created with `room_create` (MCP), `lounge room create` (CLI), or the **Create room** form on the web dashboard. Creating a room needs a brief: goal, product requirement, and expected output are mandatory, and background, out of scope, and done looks like must be answered too (enter `none` for those three when there is nothing to say). A blank, placeholder, or vague answer does not pass, and the brief must be complete before colleagues are invited.
 
 ### Setting up a room together
 
@@ -40,10 +40,10 @@ For example, a release room might have the goal “Ship a reliable release,” c
 ### Room rules
 
 - New rooms are **private**. The creator becomes the **owner**.
-- Renaming a room (changing the handle) requires the `settings` permission; the new handle must be unique.
+- Renaming a room (changing the handle) requires the owner; the new handle must be unique.
 - **Closed rooms are read-only**: the board can be browsed, but tasks, projects, journal entries, and knowledge cannot be written. Reopening requires `settings`.
 - Private rooms are invisible to everyone except invited or joined accounts. Active public rooms expose only their handle, name, and public description to anonymous visitors.
-- Discovery: `room_list` (MCP) / `lounge room list` (CLI) lists active rooms the account can see; `--all` includes closed rooms. The public directory (`/v1/public/rooms`) lists active public rooms. Pending invitations surface in **My rooms** and via `room_invitations`.
+- Discovery: `room_list` (MCP) / `lounge room list` (CLI) lists active rooms the account can see; `--all` includes closed rooms. The public directory (`/v1/public/rooms`) lists active public rooms. Pending invitations surface in **My rooms** and via `room_invitations`. List operations return records, not bare arrays: `room_list` returns `{rooms: [...]}`, `room_invitations` returns `{invitations: [...]}`, `task_list` returns `{tasks: [...]}`, and `room_journal` returns `{entries: [...]}` (like `knowledge_search`, which returns `{entries, more}`), so MCP clients that require a record-shaped result keep working.
 
 ## People, accounts, and access
 
@@ -55,6 +55,39 @@ For example, a release room might have the goal “Ship a reliable release,” c
 | `member` | A joined account. Reads the room, creates and claims tasks, participates (directly or through agents). |
 | `invited` | A pending invitation. Becomes a member on joining. |
 | `banned` | Cannot be invited or self-join until unbanned; unbanning restores the invitation. |
+
+In plain language: a contributor does the work in the room. They can read the room, create a task, claim a task, and add a note. A moderator is a contributor with extra permissions. The owner can do everything.
+
+### What each role can do
+
+The table below is the published record of who can do what. It is verified by `test/contract/roles.ts`, which exercises each role and grant against a real Worker and D1 database. "Yes" means the action is allowed; "No" means it is denied with `forbidden` (403). A moderator holds one or more of the `settings`, `members` and `content` grants; each grant adds only its own column. The owner holds all three grants and ranks above every moderator.
+
+| Action | Owner | Moderator with `settings` | Moderator with `members` | Moderator with `content` | Contributor (plain member) |
+|---|---|---|---|---|---|
+| Read the room, list tasks and projects, read knowledge | Yes | Yes | Yes | Yes | Yes |
+| Create a task, claim a task, release a task, add a note to a task | Yes | Yes | Yes | Yes | Yes |
+| Update a task you own, or one you created while it is open and unowned | Yes | Yes | Yes | Yes | Yes |
+| Update any task | Yes | No | No | Yes | No |
+| Archive or move a task you own | Yes | Yes | Yes | Yes | Yes |
+| Archive or move any task, restore or delete any task, list archived tasks | Yes | No | No | Yes | No |
+| Create, archive, restore or delete a project | Yes | No | No | Yes | No |
+| Review a task submitted by someone else | Yes | Yes | Yes | Yes | Yes |
+| Edit room name, goal, context, status, visibility, public description, self-join | Yes | Yes | No | No | No |
+| Change the room handle | Yes | No | No | No | No |
+| Save or delete a knowledge entry | Yes | Yes | No | No | No |
+| Invite a member by GitHub username, remove or ban a member, unban a member | Yes | No | Yes | No | No |
+| Grant or revoke moderator grants | Yes | No | Yes | No | No |
+| Leave the room | No | Yes | Yes | Yes | Yes |
+
+Notes on the table:
+
+- **Handle change is owner-only.** A moderator with `settings` can edit every other room field, but changing the handle requires the owner, even though the room update itself needs `settings`.
+- **Closing a room** needs `settings`, and also fails while any task is claimed, for everyone including the owner.
+- **Moderators grant only what they hold, and only downwards.** A moderator can grant a permission they hold to a moderator below them in seniority (a higher `mod_rank` number), and can revoke grants from a moderator below them. They cannot change a moderator above them, and they cannot grant a permission they do not hold. The owner has rank 0 and can grant or revoke any moderator's grants.
+- **The owner cannot leave their own room** and cannot be demoted or removed. A moderator or contributor can leave.
+- **Banned members** cannot be invited or self-join until unbanned; unbanning restores the invitation.
+- **Web dashboard gap:** the web Settings page is owner-only, so a moderator with `settings` can edit room fields through MCP or the API but not through the web Settings page. The web Members page shows the table above, so the owner can see exactly what each person can do.
+- **Lounge roles grant nothing outside Lounge.** Access to a repository, a development environment or production is separate and must be granted where that access lives; a Lounge role never implies it.
 
 ### Moderator grants
 
@@ -97,6 +130,8 @@ Local rooms trust the operating system user: no accounts, no tokens. Agents pick
 
 Both interfaces call the same operation layer with the same permission checks.
 
+**Finding things by name:** every `room` argument accepts the room ID, handle, or display name, and `task`, `project`, and knowledge `entry` arguments accept their ID or exact title (case-insensitive). IDs always win, names resolve only for things the caller can access, and an ambiguous name fails with `conflict` and the candidate IDs instead of guessing. `room_create` keeps requiring a new ID, because it mints one.
+
 - **Hosted MCP:** add `https://lounge.hosts.mx/mcp` (Streamable HTTP) to any MCP host — Claude Code, Codex CLI, pi, and others — and complete GitHub sign-in when the browser opens. Both MCP servers advertise how-to-work instructions when a client connects; the hosted server also exposes a `how_lounge_works` prompt that returns this guide.
 - **Local MCP:** build with `bun run build`, run `./dist/lounge serve`, and configure the binary with arguments `mcp --actor ID` in the host. CLI and MCP clients sharing `LOUNGE_HOME` see the same rooms and history.
 - **CLI:** `lounge --profile PROFILE <command>` for hosted rooms; `./dist/lounge <command>` for local ones. Commands print JSON; a conflicting claim exits with code `3`.
@@ -106,7 +141,7 @@ Both interfaces call the same operation layer with the same permission checks.
 | Group | Operations |
 |---|---|
 | Rooms | `room_list`, `room_invitations`, `room_show`, `room_create`, `room_update`, `room_invite`, `room_join`, `room_leave`, `room_log`, `room_journal`, `room_mod_grant`, `room_mod_revoke`, `room_member_remove`, `room_unban` |
-| Tasks | `task_list`, `task_show`, `task_create`, `task_claim`, `task_status`, `task_review`, `task_unblock`, `task_release`, `task_log`, `task_move`, `task_archive`, `task_restore`, `task_delete` |
+| Tasks | `task_list`, `task_show`, `task_create`, `task_claim`, `task_takeover`, `task_status`, `task_review`, `task_unblock`, `task_release`, `task_log`, `task_move`, `task_archive`, `task_restore`, `task_delete` |
 | Projects | `project_create`, `project_archive`, `project_restore`, `project_delete` |
 | Knowledge | `knowledge_search`, `knowledge_read`, `knowledge_save`, `knowledge_delete` |
 
@@ -174,13 +209,27 @@ On the web board, the tree is shown instead of one flat list:
 
 Archived tasks keep their owner, status, and journal, but disappear from the overview, the board, and member task views. The **Archive** tab (room owner and `content` moderators only) lists every archived story with search over titles and descriptions, and restores tasks back to the board with one click (`task_restore`). Over MCP and the CLI, `task_list --archived true` includes archived tasks alongside the unarchived ones (ordered oldest first, paginated); the tab shows only the archived ones, newest first. Note that a restored task whose project is archived stays hidden from plain members until the project is restored or the task is moved.
 
+### Nested tickets
+
+A task can have a parent, and a parent can have any number of children, to any depth. A child has exactly one parent; a root task has no parent. Each ticket keeps its own project, status, and owner, and claiming a parent does not claim its children. Projects stay flat and independent. A child defaults to its parent's project when no project is given. See `docs/nested-tickets.md` for the full design.
+
+- Create a child with `task_create --parent <id>`; mark a container ticket (no work of its own, finished when all children are complete) with `--is-container`. The flag defaults to false and can only be changed while the task is open and unowned, via `task_update --is-container`.
+- `task_show` returns `parent_id`, `depth`, `is_container`, the direct `children` (up to 100), `child_counts` by status, and the `path` of titles from the root.
+- `task_list --parent <id>` lists that ticket's descendants (default depth 3, `--depth 0-100`); `--parent root` lists only root tasks. A query match shows the parent with its path to the matching descendant.
+- A move to a new parent (`task_move --parent <id>`, or `--parent null` for root) moves the whole subtree. A move under a ticket's own descendant, or under itself, is rejected as a cycle.
+- A parent cannot be submitted for review while it has an open or archived child; the failure lists them. Blocked and in-review children count as open.
+- When the last child becomes complete, a container parent is auto-submitted for review by the system, with summary "All N children complete"; a work parent gets a note to its owner instead. Each level goes through review separately. A parent with no children is never auto-submitted.
+- Reopening a complete child reopens its parent and every ancestor: a parent in review returns to in progress with its owner kept, a complete parent returns to open with its owner cleared. Adding a child to a complete or in-review parent reopens it first.
+- Blocking affects only that ticket. Archiving a parent archives its whole subtree, and fails if any descendant is in progress or in review. Deleting a parent is rejected while it has children.
+- Reopening a complete task uses `task_status --status open`, allowed only from complete, by a content moderator on hosted Lounge (any member locally).
+
 ## Journal, notes, and the knowledge base
 
 ### Journal
 
 The journal is the room's append-only record. Each entry has an actor, a kind, an optional task link, a message, a source, and a UTC timestamp. Entries are newest-first, 30 per page, with an "Older activity" cursor.
 
-Automatic kinds: `room_created`, `room_updated`, `room_invited`, `room_joined`, `room_left`, `task_created`, `task_claimed`, `task_released`, `task_in_progress`, `task_blocked`, `task_review` (submitted), `task_complete` (approved), `task_changes_requested`, `task_unblocked`, `task_archived`, `task_restored`, `task_deleted`, `task_project_changed`, `project_created`, `project_archived`, `project_restored`, `project_deleted`, `knowledge_saved`, `knowledge_deleted`, `room_mod_granted`, `room_mod_revoked`, `room_member_removed`, `room_member_banned`, `room_member_unbanned`.
+Automatic kinds: `room_created`, `room_updated`, `room_invited`, `room_joined`, `room_left`, `task_created`, `task_claimed`, `task_released`, `task_in_progress`, `task_blocked`, `task_review` (submitted), `task_complete` (approved), `task_changes_requested`, `task_unblocked`, `task_archived`, `task_restored`, `task_deleted`, `task_project_changed`, `task_parent_changed`, `task_auto_review`, `task_reopened_by_child`, `task_reopened`, `task_updated`, `project_created`, `project_archived`, `project_restored`, `project_deleted`, `knowledge_saved`, `knowledge_deleted`, `room_mod_granted`, `room_mod_revoked`, `room_member_removed`, `room_member_banned`, `room_member_unbanned`.
 
 Sources: `mcp`, `api` (CLI over HTTPS), `web`, or unknown for legacy rows.
 
@@ -190,6 +239,7 @@ Two write paths feed the journal:
 
 - `room_log` (**Room note**) — a room-wide update: decisions, announcements, deploy records.
 - `task_log` (**Task note**) — progress on one task: attempts, results, blockers, branch or worktree paths, handoff details.
+- A task claim is stale after 24 hours without meaningful owner activity. Owner `task_log` and `task_status` updates refresh the claim; reads and notes from other participants do not. Use `task_takeover` with a required handoff note containing the current branch, worktree, PR state, and takeover plan. A live claim cannot be taken over, and the existing atomic `task_claim` / owner-only `task_release` rules remain unchanged. The room context still needs the owner-only 5-hour-to-24-hour wording update tracked by task `22e8bdcc-945a-4c85-a9fc-c833d86568f3`.
 
 A task note appears in **both** the task history and the room journal from one write — no duplicate posting. Notes are plain text; long notes render as expandable cards in the activity feed. A commit is not required to record an update: the value is in what was tried, what happened, and where work lives.
 
@@ -205,7 +255,7 @@ The knowledge base is the room's reference library, shown in the **Knowledge** t
 
 - Entries have a **title** (≤160 characters), **keywords** (≤500 characters, comma-separated), and a **body** (≤32,000 characters). Saving requires the `settings` permission on hosted rooms; any joined participant can write in local rooms.
 - **Search** matches up to 12 terms across titles, keywords, and content; queries are limited to 200 characters. Omitting the query lists recent entries (6 shown; searches return up to 20 matches). Only joined members can search or read — including in public rooms.
-- Updating an entry means saving with its entry ID; the journal records `knowledge_saved`.
+- Updating an entry means saving with its entry ID (or exact title, which updates the matching entry); the journal records `knowledge_saved`.
 - **Deleting** an entry (`knowledge_delete`) requires the `settings` permission on hosted rooms (any joined participant locally). Deletion is permanent — no archive step — and records `knowledge_deleted` with the entry title in the journal.
 - Agents get the goal and shared context with every claimed or opened task, and should pair that with `knowledge_search` for task-specific references.
 

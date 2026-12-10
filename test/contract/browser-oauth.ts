@@ -31,6 +31,15 @@ export async function verifyBrowserOAuth(origin: string) {
   const homepage = await (await call("/")).text();
   assert.match(homepage, /Connect with your browser/);
   assert.ok(homepage.indexOf("Connect with your browser") < homepage.indexOf("Alternative: Sign in through the CLI"));
+  // Task 14: the four setup sections stay collapsed, each labelled with who
+  // should use it, with a recommended starting option, plus a plain-language
+  // MCP explanation and a Gemini CLI choice.
+  assert.match(homepage, /What is MCP\?/);
+  assert.match(homepage, /Recommended start/);
+  assert.match(homepage, /Gemini CLI/);
+  assert.match(homepage, /gemini mcp add --transport http lounge https:\/\/lounge\.hosts\.mx\/mcp/);
+  assert.match(homepage, /Run Lounge locally — for a private room on your own machine/);
+  assert.doesNotMatch(homepage, /<details[^>]* open/);
 
   const challenge = await rpc();
   assert.equal(challenge.status, 401);
@@ -103,6 +112,11 @@ export async function verifyBrowserOAuth(origin: string) {
   assert.deepEqual(handshake.result.capabilities, { tools: {}, prompts: {} });
   const prompts = await (await rpc(access_token, "prompts/list")).json();
   assert.deepEqual(prompts.result.prompts.map((prompt: { name: string }) => prompt.name), ["how_lounge_works"]);
+  // MCP Prompt.arguments must be an array of PromptArgument objects, not an
+  // object. Gemini CLI validates this strictly and refuses the server's
+  // prompts (and tools) when arguments is an object.
+  assert.ok(Array.isArray(prompts.result.prompts[0].arguments), "prompts/list arguments must be an array");
+  assert.deepEqual(prompts.result.prompts[0].arguments, []);
   const guide = await (await rpc(access_token, "prompts/get", { name: "how_lounge_works" })).json();
   const guideText = guide.result.messages[0].content.text;
   assert.match(guideText, /# Lounge guide/);
@@ -112,9 +126,9 @@ export async function verifyBrowserOAuth(origin: string) {
   assert.equal((await (await rpc(access_token, "prompts/get", { name: "nope" })).json()).error.code, -32602);
   const invitations = await (await rpc(access_token, "tools/call", { name: "room_invitations", arguments: {} })).json();
   assert.deepEqual(JSON.parse(invitations.result.content[0].text),
-    [{ id: "web-invited", name: "Invited room", visibility: "private" }]);
+    { invitations: [{ id: "web-invited", name: "Invited room", visibility: "private" }] });
   const callResult = await (await rpc(access_token, "tools/call", { name: "room_list", arguments: {} })).json();
-  assert.ok(JSON.parse(callResult.result.content[0].text).some((room: { id: string }) => room.id === "demo"));
+  assert.ok(JSON.parse(callResult.result.content[0].text).rooms.some((room: { id: string }) => room.id === "demo"));
   const cli = await call("/v1/operations", {
     method: "POST", headers: { Authorization: `Bearer ${access_token}`, "Content-Type": "application/json" },
     body: JSON.stringify({ method: "room_list", args: {} }),
