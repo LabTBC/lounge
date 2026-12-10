@@ -4,7 +4,8 @@ import { knowledgeFields, knowledgePageSize, knowledgeSearch, knowledgeTerms, no
 
 type Value = string | number | null;
 type Room = { id: string; goal: string; context: string; status: "active" | "closed" };
-type Task = { id: string; title: string; status: string; owner: string | null; archived: number };
+type Task = { id: string; title: string; status: string; owner: string | null; archived: number; claimed_at: string | null; last_activity_at: string | null };
+const staleClaimTimeoutMs = 24 * 60 * 60 * 1000;
 
 export function openStore(path: string) {
   const db = new Database(path);
@@ -27,7 +28,7 @@ export function openStore(path: string) {
       CREATE TABLE IF NOT EXISTS tasks (
         id TEXT PRIMARY KEY, room TEXT NOT NULL REFERENCES rooms(id),
         title TEXT NOT NULL, description TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open',
-        owner TEXT, archived INTEGER NOT NULL DEFAULT 0,
+        owner TEXT, archived INTEGER NOT NULL DEFAULT 0, claimed_at TEXT, last_activity_at TEXT,
         FOREIGN KEY (room, owner) REFERENCES members(room, actor)
       );
       CREATE TABLE IF NOT EXISTS activity (
@@ -52,6 +53,14 @@ export function openStore(path: string) {
   if (!db.query("PRAGMA table_info(tasks)").all().some(column => column.name === "archived")) {
     db.exec("ALTER TABLE tasks ADD COLUMN archived INTEGER NOT NULL DEFAULT 0");
   }
+  for (const column of ["claimed_at", "last_activity_at"]) {
+    if (!db.query("PRAGMA table_info(tasks)").all().some(item => item.name === column)) {
+      db.exec(`ALTER TABLE tasks ADD COLUMN ${column} TEXT`);
+    }
+  }
+  db.exec(`UPDATE tasks SET claimed_at = (SELECT created_at FROM activity WHERE activity.task = tasks.id AND activity.kind = 'task_claimed' ORDER BY activity.id DESC LIMIT 1),
+    last_activity_at = (SELECT created_at FROM activity WHERE activity.task = tasks.id AND activity.kind = 'task_claimed' ORDER BY activity.id DESC LIMIT 1)
+    WHERE owner IS NOT NULL AND claimed_at IS NULL`);
   for (const column of ["product_requirement", "expected_output", "background", "out_of_scope", "done_looks_like"]) {
     if (!db.query("PRAGMA table_info(rooms)").all().some(item => item.name === column)) {
       db.exec(`ALTER TABLE rooms ADD COLUMN ${column} TEXT NOT NULL DEFAULT ''`);
@@ -264,7 +273,11 @@ export function openStore(path: string) {
         return { room, task, deleted: true };
       }
       case "task_log":
-        return event(room, task, actor, "task_note", message);
+        {
+          const logged = event(room, task, actor, "task_note", message);
+          if (currentTask?.owner === actor) run("UPDATE tasks SET last_activity_at = ? WHERE id = ? AND owner = ?", logged.created_at, task, actor);
+          return logged;
+        }
       case "task_review": {
         const submission = get<{ id: number; actor: string }>("SELECT id, actor FROM activity WHERE room = ? AND task = ? AND kind = 'task_review' ORDER BY id DESC LIMIT 1", room, task);
         if (currentTask?.status !== "review" || !submission || String(submission.id) !== a.submission) throw new LoungeError("conflict", "Submission changed; reload the task");
@@ -281,11 +294,24 @@ export function openStore(path: string) {
         return get("SELECT * FROM tasks WHERE id = ?", task);
       }
       case "task_claim": {
-        const result = run("UPDATE tasks SET owner = ?, status = 'in_progress' WHERE id = ? AND owner IS NULL AND status = 'open' AND archived = 0", actor, task);
+        const claimedAt = new Date().toISOString();
+        const result = run("UPDATE tasks SET owner = ?, status = 'in_progress', claimed_at = ?, last_activity_at = ? WHERE id = ? AND owner IS NULL AND status = 'open' AND archived = 0", actor, claimedAt, claimedAt, task);
         if (!result.changes) throw new LoungeError("conflict", "Task is already claimed or complete");
         event(room, task, actor, "task_claimed");
         return { ...get("SELECT * FROM tasks WHERE id = ?", task),
           room_context: { goal: currentRoom.goal, context: currentRoom.context } };
+      }
+      case "task_takeover": {
+        if (!message?.trim()) throw new LoungeError("invalid_request", "Taking over a stale task requires a handoff note with the current branch, worktree, PR state, and takeover plan");
+        if (!currentTask?.owner) throw new LoungeError("conflict", "Task is not currently claimed");
+        if (currentTask.owner === actor) throw new LoungeError("conflict", "A task must be taken over by another participant");
+        const staleAt = currentTask.last_activity_at ?? currentTask.claimed_at;
+        if (!staleAt || Date.now() - Date.parse(staleAt) < staleClaimTimeoutMs) throw new LoungeError("conflict", "Task claim is still active");
+        const claimedAt = new Date().toISOString();
+        const result = run("UPDATE tasks SET owner = ?, status = 'in_progress', claimed_at = ?, last_activity_at = ? WHERE id = ? AND owner = ? AND status = 'in_progress' AND archived = 0", actor, claimedAt, claimedAt, task, currentTask.owner);
+        if (!result.changes) throw new LoungeError("conflict", "Task claim changed; retry after reloading");
+        event(room, task, actor, "task_taken_over", message);
+        return { ...get("SELECT * FROM tasks WHERE id = ?", task), room_context: { goal: currentRoom.goal, context: currentRoom.context } };
       }
       case "task_release":
       case "task_status": {
@@ -296,7 +322,8 @@ export function openStore(path: string) {
         if (status === "review" && !message?.trim()) throw new LoungeError("invalid_request", "Submitting for review requires a summary and validation evidence");
         const next = method === "task_release" ? (currentTask.status === "blocked" ? "blocked" : "open") : status;
         const owner = method === "task_release" || next === "blocked" || next === "review" || next === "complete" ? null : actor;
-        run("UPDATE tasks SET status = ?, owner = ? WHERE id = ?", next, owner, task);
+        const updatedAt = new Date().toISOString();
+        run("UPDATE tasks SET status = ?, owner = ?, last_activity_at = CASE WHEN ? IS NOT NULL THEN ? ELSE NULL END WHERE id = ?", next, owner, owner, updatedAt, task);
         event(room, task, actor, method === "task_release" ? "task_released" : `task_${next}`, message ?? null);
         break;
       }

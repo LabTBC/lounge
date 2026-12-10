@@ -20,6 +20,7 @@ type Account = { githubId: string; login?: string; actor?: string };
 type GitHubUser = { id: string; login: string };
 type ActivitySource = "web" | "mcp" | "api";
 type EventAuthor = { actor: string; source: ActivitySource; login: string | null };
+const staleClaimTimeoutMs = 24 * 60 * 60 * 1000;
 export type PublicRoom = { id: string; name: string; description: string };
 export type MemberRoom = { id: string; handle: string; name: string; goal: string; context: string; status: string; visibility: string; role: string; grants: string | null; "product-requirement": string; "expected-output": string; background: string; "out-of-scope": string; "done-looks-like": string };
 export type RoomTask = { title: string; description: string; status: string; owner: string | null; archived: number };
@@ -989,18 +990,23 @@ export async function execute(
     }
     case "room_log":
     case "task_log": {
+      const createdAt = new Date().toISOString();
       const entry = await sql(`INSERT INTO activity (room, task, actor, kind, message, source, actor_login)
         SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${active} AND ${member} RETURNING *`,
         room, task ?? null, actor, task ? "task_note" : "room_note", message, source, eventLogin, room, room, actor).first();
+      if (entry && method === "task_log" && currentTask?.owner === actor) {
+        await sql("UPDATE tasks SET last_activity_at = ? WHERE room = ? AND id = ? AND owner = ?", createdAt, room, task, actor).all();
+      }
       return entry ?? rejected("Room changed before the log could be written");
     }
     case "task_create": {
       return await insertTask(db, room, title, description ?? "", author) ?? rejected("Room changed before the task could be created");
     }
     case "task_claim": {
+      const claimedAt = new Date().toISOString();
       const [updated] = await db.batch([sql(`UPDATE tasks SET owner = ?, status = 'in_progress'
-        WHERE room = ? AND id = ? AND owner IS NULL AND status = 'open' AND archived = 0
-        AND ${active} AND ${member} RETURNING *`, actor, room, task, room, room, actor),
+        , claimed_at = ?, last_activity_at = ? WHERE room = ? AND id = ? AND owner IS NULL AND status = 'open' AND archived = 0
+        AND ${active} AND ${member} RETURNING *`, actor, claimedAt, claimedAt, room, task, room, room, actor),
         // The existing trigger records the claim. Tag that entry in the same transaction.
         sql(`UPDATE activity SET source = ?, actor_login = ? WHERE changes() > 0 AND id = (
           SELECT id FROM activity WHERE room = ? AND task = ? AND kind = 'task_claimed' ORDER BY id DESC LIMIT 1
@@ -1008,6 +1014,22 @@ export async function execute(
       ]);
       if (!updated.results[0]) return rejected("Task is already claimed or complete");
       return { ...updated.results[0], room_context: { goal: currentRoom.goal, context: currentRoom.context } };
+    }
+    case "task_takeover": {
+      if (!message?.trim()) throw new LoungeError("invalid_request", "Taking over a stale task requires a handoff note with the current branch, worktree, PR state, and takeover plan");
+      const owner = currentTask?.owner as string | null | undefined;
+      if (!owner) return rejected("Task is not currently claimed");
+      if (owner === actor) return rejected("A task must be taken over by another participant");
+      const staleAt = (currentTask?.last_activity_at ?? currentTask?.claimed_at) as string | null | undefined;
+      if (!staleAt || Date.now() - Date.parse(staleAt) < staleClaimTimeoutMs) return rejected("Task claim is still active");
+      const claimedAt = new Date().toISOString();
+      const [updated] = await db.batch([
+        sql(`UPDATE tasks SET owner = ?, status = 'in_progress', claimed_at = ?, last_activity_at = ?
+          WHERE room = ? AND id = ? AND owner = ? AND status = 'in_progress' AND archived = 0 AND ${active} AND ${member} RETURNING *`,
+          actor, claimedAt, claimedAt, room, task, owner, room, room, actor),
+        eventSql("task_taken_over", task, message),
+      ]);
+      return updated.results[0] ?? rejected("Task claim changed; retry after reloading");
     }
     case "task_unblock": {
       const [updated] = await db.batch([
@@ -1026,11 +1048,13 @@ export async function execute(
       if (!release && status === "blocked" && !message?.trim()) throw new LoungeError("invalid_request", "Blocking requires a reason and next action");
       if (!release && status === "review" && !message?.trim()) throw new LoungeError("invalid_request", "Submitting for review requires a summary and validation evidence");
       if (!release && status === "complete") throw new LoungeError("forbidden", "Another participant must review the submission");
+      const activityAt = new Date().toISOString();
       const [updated] = await db.batch([
         sql(`UPDATE tasks SET status = CASE WHEN ? THEN CASE WHEN status = 'blocked' THEN 'blocked' ELSE 'open' END ELSE ? END,
-          owner = CASE WHEN ? OR ? IN ('review', 'blocked', 'complete') THEN NULL ELSE owner END
+          owner = CASE WHEN ? OR ? IN ('review', 'blocked', 'complete') THEN NULL ELSE owner END,
+          last_activity_at = CASE WHEN ? OR ? IN ('review', 'blocked', 'complete') THEN NULL ELSE ? END
           WHERE room = ? AND id = ? AND owner = ? AND archived = 0 AND ${active} RETURNING *`,
-          Number(release), status ?? null, Number(release), status ?? null, room, task, actor, room),
+          Number(release), status ?? null, Number(release), status ?? null, Number(release), status ?? null, activityAt, room, task, actor, room),
         eventSql(release ? "task_released" : `task_${status}`, task, message ?? null),
       ]);
       return updated.results[0] ?? rejected("You must own the task");
