@@ -40,7 +40,7 @@ For example, a release room might have the goal “Ship a reliable release,” c
 ### Room rules
 
 - New rooms are **private**. The creator becomes the **owner**.
-- Renaming a room (changing the handle) requires the `settings` permission; the new handle must be unique.
+- Renaming a room (changing the handle) requires the owner; the new handle must be unique.
 - **Closed rooms are read-only**: the board can be browsed, but tasks, projects, journal entries, and knowledge cannot be written. Reopening requires `settings`.
 - Private rooms are invisible to everyone except invited or joined accounts. Active public rooms expose only their handle, name, and public description to anonymous visitors.
 - Discovery: `room_list` (MCP) / `lounge room list` (CLI) lists active rooms the account can see; `--all` includes closed rooms. The public directory (`/v1/public/rooms`) lists active public rooms. Pending invitations surface in **My rooms** and via `room_invitations`. List operations return records, not bare arrays: `room_list` returns `{rooms: [...]}`, `room_invitations` returns `{invitations: [...]}`, `task_list` returns `{tasks: [...]}`, and `room_journal` returns `{entries: [...]}` (like `knowledge_search`, which returns `{entries, more}`), so MCP clients that require a record-shaped result keep working.
@@ -55,6 +55,39 @@ For example, a release room might have the goal “Ship a reliable release,” c
 | `member` | A joined account. Reads the room, creates and claims tasks, participates (directly or through agents). |
 | `invited` | A pending invitation. Becomes a member on joining. |
 | `banned` | Cannot be invited or self-join until unbanned; unbanning restores the invitation. |
+
+In plain language: a contributor does the work in the room. They can read the room, create a task, claim a task, and add a note. A moderator is a contributor with extra permissions. The owner can do everything.
+
+### What each role can do
+
+The table below is the published record of who can do what. It is verified by `test/contract/roles.ts`, which exercises each role and grant against a real Worker and D1 database. "Yes" means the action is allowed; "No" means it is denied with `forbidden` (403). A moderator holds one or more of the `settings`, `members` and `content` grants; each grant adds only its own column. The owner holds all three grants and ranks above every moderator.
+
+| Action | Owner | Moderator with `settings` | Moderator with `members` | Moderator with `content` | Contributor (plain member) |
+|---|---|---|---|---|---|
+| Read the room, list tasks and projects, read knowledge | Yes | Yes | Yes | Yes | Yes |
+| Create a task, claim a task, release a task, add a note to a task | Yes | Yes | Yes | Yes | Yes |
+| Update a task you own, or one you created while it is open and unowned | Yes | Yes | Yes | Yes | Yes |
+| Update any task | Yes | No | No | Yes | No |
+| Archive or move a task you own | Yes | Yes | Yes | Yes | Yes |
+| Archive or move any task, restore or delete any task, list archived tasks | Yes | No | No | Yes | No |
+| Create, archive, restore or delete a project | Yes | No | No | Yes | No |
+| Review a task submitted by someone else | Yes | Yes | Yes | Yes | Yes |
+| Edit room name, goal, context, status, visibility, public description, self-join | Yes | Yes | No | No | No |
+| Change the room handle | Yes | No | No | No | No |
+| Save or delete a knowledge entry | Yes | Yes | No | No | No |
+| Invite a member by GitHub username, remove or ban a member, unban a member | Yes | No | Yes | No | No |
+| Grant or revoke moderator grants | Yes | No | Yes | No | No |
+| Leave the room | No | Yes | Yes | Yes | Yes |
+
+Notes on the table:
+
+- **Handle change is owner-only.** A moderator with `settings` can edit every other room field, but changing the handle requires the owner, even though the room update itself needs `settings`.
+- **Closing a room** needs `settings`, and also fails while any task is claimed, for everyone including the owner.
+- **Moderators grant only what they hold, and only downwards.** A moderator can grant a permission they hold to a moderator below them in seniority (a higher `mod_rank` number), and can revoke grants from a moderator below them. They cannot change a moderator above them, and they cannot grant a permission they do not hold. The owner has rank 0 and can grant or revoke any moderator's grants.
+- **The owner cannot leave their own room** and cannot be demoted or removed. A moderator or contributor can leave.
+- **Banned members** cannot be invited or self-join until unbanned; unbanning restores the invitation.
+- **Web dashboard gap:** the web Settings page is owner-only, so a moderator with `settings` can edit room fields through MCP or the API but not through the web Settings page. The web Members page shows the table above, so the owner can see exactly what each person can do.
+- **Lounge roles grant nothing outside Lounge.** Access to a repository, a development environment or production is separate and must be granted where that access lives; a Lounge role never implies it.
 
 ### Moderator grants
 

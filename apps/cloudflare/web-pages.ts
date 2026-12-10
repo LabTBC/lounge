@@ -649,6 +649,25 @@ export function roomMembersPage(login: string, { room, members, invitations }: R
   return page(`${room.name} members`, `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
     <h1>${esc(room.name)}</h1>${roomTabs(room.handle, "members", room)}
     <div class="roster">
+      <section class="room-group private" aria-labelledby="roles-permissions">
+        <div class="group-heading"><h2 class="group-title" id="roles-permissions">Roles and permissions</h2></div>
+        <p>Each person below shows their role. A moderator holds one or more grants; each grant adds only its own column. The owner holds all three grants and ranks above every moderator. A moderator can grant only a permission they hold, and only to a moderator below them. A Lounge role grants nothing outside Lounge.</p>
+        <table>
+          <thead><tr><th>Action</th><th>Owner</th><th>Settings</th><th>Members</th><th>Content</th><th>Contributor</th></tr></thead>
+          <tbody>
+            <tr><td>Read the room, create and claim tasks, add a note</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+            <tr><td>Update any task</td><td>Yes</td><td>No</td><td>No</td><td>Yes</td><td>No</td></tr>
+            <tr><td>Archive or move any task, restore or delete a task, list archived tasks</td><td>Yes</td><td>No</td><td>No</td><td>Yes</td><td>No</td></tr>
+            <tr><td>Create, archive, restore or delete a project</td><td>Yes</td><td>No</td><td>No</td><td>Yes</td><td>No</td></tr>
+            <tr><td>Edit room name, goal, context, status, visibility, public description, self-join</td><td>Yes</td><td>Yes</td><td>No</td><td>No</td><td>No</td></tr>
+            <tr><td>Change the room handle</td><td>Yes</td><td>No</td><td>No</td><td>No</td><td>No</td></tr>
+            <tr><td>Save or delete a knowledge entry</td><td>Yes</td><td>Yes</td><td>No</td><td>No</td><td>No</td></tr>
+            <tr><td>Invite a member, remove or ban a member, unban a member</td><td>Yes</td><td>No</td><td>Yes</td><td>No</td><td>No</td></tr>
+            <tr><td>Grant or revoke moderator grants</td><td>Yes</td><td>No</td><td>Yes</td><td>No</td><td>No</td></tr>
+          </tbody>
+        </table>
+        <p>Anyone can archive or move a task they own, and update a task they own or created while it is open and unowned. The web Settings page is owner-only; a settings moderator edits room fields through MCP or the API instead.</p>
+      </section>
       <section class="room-group private" aria-labelledby="joined-members">
         <div class="group-heading"><h2 class="group-title" id="joined-members">Joined members</h2>
           <span class="group-count">${members.length} joined</span></div>
