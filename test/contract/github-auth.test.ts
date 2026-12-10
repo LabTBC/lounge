@@ -208,6 +208,29 @@ test("hosted invitations authenticate GitHub lookups and report rate limits with
     expect(success.status).toBe(200);
     expect(await success.json()).toMatchObject({ result: { github: "Test-invitee", access: "invited" } });
     expect(pending()).toEqual([["202"]]);
+    const operate = (method: string, github: string) =>
+      f.request("/v1/operations", { method, args: { room: "demo", github } }, token);
+    const resent = await operate("room_invite_resend", "test-invitee");
+    expect(resent.status).toBe(200);
+    expect(await resent.json()).toMatchObject({ result: { github: "Test-invitee", access: "invited", resent: true } });
+    expect(pending()).toEqual([["202"]]);
+    const revoked = await operate("room_invite_revoke", "test-invitee");
+    expect(revoked.status).toBe(200);
+    expect(await revoked.json()).toMatchObject({ result: { github: "Test-invitee", access: "revoked" } });
+    expect(pending()).toEqual([]);
+    expect((await operate("room_invite_resend", "test-invitee")).status).toBe(404);
+    expect((await operate("room_invite_revoke", "test-invitee")).status).toBe(404);
+    const invitedAgain = await invite("test-invitee");
+    expect(invitedAgain.status).toBe(200);
+    expect(await invitedAgain.json()).toMatchObject({ result: { github: "Test-invitee", access: "invited" } });
+    expect(pending()).toEqual([["202"]]);
+    const history = f.db.query("SELECT kind, message FROM activity WHERE room = 'demo' AND kind LIKE 'room_invite%' ORDER BY rowid").all();
+    expect(history).toEqual([
+      { kind: "room_invited", message: "Invited @Test-invitee" },
+      { kind: "room_invited", message: "Invited @Test-invitee" },
+      { kind: "room_invite_revoked", message: "Revoked invitation for @Test-invitee" },
+      { kind: "room_invited", message: "Invited @Test-invitee" },
+    ]);
   } finally {
     f.db.close();
   }

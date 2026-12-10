@@ -92,6 +92,10 @@ function page(title: string, content: string, login: string | null, status = 200
     .roster-account { min-width:0; overflow-wrap:anywhere; }
     .roster-account p { margin-top:.15rem; color:var(--muted); font-size:.88rem; }
     .roster .pending { background:#f9efdb; color:#624713; }
+    .invite-form { display:flex; flex-wrap:wrap; gap:.5rem; align-items:end; padding:.9rem 1rem; }
+    .invite-form .field { flex:1; min-width:12rem; }
+    .invite-actions { display:flex; flex-wrap:wrap; gap:.4rem; align-items:center; justify-content:flex-end; }
+    .invite-actions form { margin:0; }
     @media(max-width:760px) { .roster { grid-template-columns:1fr; } }
     .room-group.invitations { --group-ink:#624713; --group-wash:#f9efdb; }
     .room-group.private { --group-ink:#245543; --group-wash:#e4f1e9; }
@@ -683,7 +687,7 @@ function eventNote(message: string) {
 function activityEvent(event: MemberRoomDetail["history"][number]) {
   const titles: Record<string, string> = {
     room_created: "Room created", room_updated: "Room settings updated", room_invited: "Invitation sent",
-    room_joined: "Joined the room", room_left: "Left the room", room_note: "Room note",
+    room_invite_revoked: "Invitation revoked", room_joined: "Joined the room", room_left: "Left the room", room_note: "Room note",
     task_created: "Task created", task_claimed: "Task claimed", task_released: "Task released", task_status_changed: "Task status changed",
     task_in_progress: "Task moved to in progress", task_blocked: "Task blocked", task_complete: "Task completed", task_note: "Task note",
     task_review: "Task submitted for review", task_changes_requested: "Changes requested", task_unblocked: "Task unblocked",
@@ -737,9 +741,14 @@ function roomTabs(room: string, view: "overview" | "board" | "knowledge" | "arch
   </nav>`;
 }
 
-export function roomMembersPage(login: string, { room, members, invitations }: RoomMembershipRoster) {
+export function roomMembersPage(login: string, { room, members, invitations }: RoomMembershipRoster,
+  error?: { message: string; status: number; github?: string }) {
   const accountName = (person: (typeof members)[number]) =>
     person.github_login ? `@${esc(person.github_login)}` : `GitHub user ${esc(person.github_id)}`;
+  const canInvite = room.role === "owner" || room.grants?.split(",").includes("members") === true;
+  const inviteeName = (person: (typeof invitations)[number]) =>
+    person.github_login ? person.github_login : person.github_id;
+  const membersUrl = `/rooms/${encodeURIComponent(room.handle)}/members`;
   return page(`${room.name} members`, `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
     <h1>${esc(room.name)}</h1>${roomTabs(room.handle, "members", room)}
     <div class="roster">
@@ -775,11 +784,27 @@ export function roomMembersPage(login: string, { room, members, invitations }: R
       <section class="room-group invitations" aria-labelledby="room-invitations">
         <div class="group-heading"><h2 class="group-title" id="room-invitations">Open invitations</h2>
           <span class="group-count">${invitations.length} pending</span></div>
+        ${error ? `<p class="form-error" role="alert">${esc(error.message)}</p>` : ""}
+        ${canInvite ? `<form class="invite-form" method="post" action="${membersUrl}">
+          <div class="field"><label for="github">GitHub username</label>
+            <input id="github" name="github" required maxlength="39" autocapitalize="none" spellcheck="false" value="${esc(error?.github ?? "")}">
+            <p class="hint">The invitee signs in with GitHub and accepts the invitation from My rooms.</p></div>
+          <input type="hidden" name="action" value="invite">
+          <button class="action" type="submit">Invite</button></form>` : ""}
         ${invitations.length ? `<ul class="list" role="list">${invitations.map(person => `<li class="row">
-          <strong class="roster-account">${accountName(person)}</strong><span class="tag pending">Pending</span></li>`).join("")}</ul>`
+          <strong class="roster-account">${accountName(person)}</strong>
+          <div class="invite-actions"><span class="tag pending">Pending</span>
+          ${canInvite ? `<form method="post" action="${membersUrl}">
+            <input type="hidden" name="github" value="${esc(inviteeName(person))}">
+            <input type="hidden" name="action" value="resend">
+            <button class="action" type="submit">Resend</button></form>
+          <form method="post" action="${membersUrl}">
+            <input type="hidden" name="github" value="${esc(inviteeName(person))}">
+            <input type="hidden" name="action" value="revoke">
+            <button class="action" type="submit">Revoke</button></form>` : ""}</div></li>`).join("")}</ul>`
           : '<p class="group-empty">No pending invitations.</p>'}
       </section>
-    </div>`, login);
+    </div>`, login, error?.status);
 }
 
 export function roomSettingsPage(login: string, room: Pick<MemberRoom, "name" | "handle" | "goal" | "context" | "product-requirement" | "expected-output" | "background" | "out-of-scope" | "done-looks-like">, draft = room,

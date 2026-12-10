@@ -144,6 +144,17 @@ export async function verifyRoomRoles(origin: string, credentials: RolesCredenti
   await succeeds("full", "room_unban", { room, github: "plain-member" });
   const invited = await succeeds("full", "room_invite", { room, github: "plain-member" });
   assert.equal(invited.access, "invited");
+  await fails("content", "room_invite_resend", { room, github: "plain-member" }, "forbidden", 403);
+  await fails("content", "room_invite_revoke", { room, github: "plain-member" }, "forbidden", 403);
+  const resent = await succeeds("full", "room_invite_resend", { room, github: "plain-member" });
+  assert.equal(resent.access, "invited");
+  assert.equal(resent.resent, true);
+  const resentMember = await succeeds("full", "room_invite_resend", { room, github: "mod-full" });
+  assert.equal(resentMember.access, "member");
+  await fails("full", "room_invite_revoke", { room, github: "mod-full" }, "conflict", 409);
+  const revoked = await succeeds("full", "room_invite_revoke", { room, github: "plain-member" });
+  assert.equal(revoked.access, "revoked");
+  await fails("member", "room_join", { room, actor: "github:603:api" }, "not_found", 404);
   await fails("full", "room_invite", { room, github: "banned-user" }, "conflict", 409);
   await fails("content", "room_member_remove", { room, github: "mod-full" }, "forbidden", 403);
   await fails("content", "room_invite", { room, github: "another-user" }, "forbidden", 403);
@@ -151,6 +162,7 @@ export async function verifyRoomRoles(origin: string, credentials: RolesCredenti
   const journal = await succeeds("owner", "room_journal", { room });
   const kinds = new Set(journal.entries.map((entry: any) => entry.kind));
   for (const kind of ["room_mod_granted", "room_mod_revoked", "room_member_banned", "room_member_unbanned",
+    "room_invited", "room_invite_revoked",
     "task_archived", "task_restored", "task_deleted", "task_project_changed",
     "project_created", "project_archived", "project_deleted"]) {
     assert.ok(kinds.has(kind), `The journal should record ${kind}`);

@@ -776,6 +776,44 @@ export async function execute(
     }
     return { room, github: invitee.login, access: invited.role as string };
   }
+  if (method === "room_invite_resend" || method === "room_invite_revoke") {
+    if (!account) {
+      throw inviteError("invalid_request", "Invitations require hosted GitHub sign-in", "invalid_request");
+    }
+    if (!can("members")) {
+      throw inviteError("forbidden", "Inviting requires the members permission", "permission_denied");
+    }
+    if (currentRoom.status !== "active") {
+      throw inviteError("conflict", `Room ${room} is closed`, "room_closed");
+    }
+    const target = await localUser(a.github)
+      ?? (findGitHubUser ? await userById((await findGitHubUser(a.github)).id) : null);
+    const login = (target?.github_login as string | null) ?? a.github;
+    if (target?.role === "banned") {
+      throw inviteError("conflict", `@${login} is banned from ${room}. Unban the account first`, "account_banned");
+    }
+    if (target?.role === "owner" || target?.role === "member") {
+      if (method === "room_invite_resend") return { room, github: login, access: target.role };
+      throw conflict(`@${login} is already a member of ${room}`);
+    }
+    if (!target || target.role !== "invited") throw missing(`@${a.github} is not invited to ${room}`);
+    if (method === "room_invite_resend") {
+      const [resent] = await db.batch([
+        sql(`UPDATE room_access SET github_login = ? WHERE room = ? AND github_id = ? AND role = 'invited' AND ${active}
+          RETURNING github_id`, login, room, target.github_id, room),
+        eventSql("room_invited", null, `Invited @${login}`),
+      ]);
+      if (!resent.results[0]) throw conflict("Room access changed. Refresh and try again.");
+      return { room, github: login, access: "invited", resent: true };
+    }
+    const [revoked] = await db.batch([
+      sql(`DELETE FROM room_access WHERE room = ? AND github_id = ? AND role = 'invited' AND ${active}
+        RETURNING github_id`, room, target.github_id, room),
+      eventSql("room_invite_revoked", null, `Revoked invitation for @${login}`),
+    ]);
+    if (!revoked.results[0]) throw conflict("Room access changed. Refresh and try again.");
+    return { room, github: login, access: "revoked" };
+  }
   if (["room_mod_grant", "room_mod_revoke", "room_member_remove", "room_unban"].includes(method)) {
     if (currentRoom.status !== "active") throw conflict(`Room ${room} is closed`);
     if (!moderatorGrants) throw forbidden("Moderator permissions are required");

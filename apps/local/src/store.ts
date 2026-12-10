@@ -117,7 +117,7 @@ export function openStore(path: string) {
 
   function execute(method: string, input: unknown) {
     const a = validate(method, input);
-    const hostedOnly = ["room_invite", "room_invitations", "room_mod_grant", "room_mod_revoke", "room_member_remove", "room_unban",
+    const hostedOnly = ["room_invite", "room_invite_resend", "room_invite_revoke", "room_invitations", "room_mod_grant", "room_mod_revoke", "room_member_remove", "room_unban",
       "project_create", "project_archive", "project_restore", "project_delete"];
     if (a.handle !== undefined) throw new LoungeError("invalid_request", "Renaming a room handle is available on hosted Lounge");
     // task_move is hosted-only for projects, but a parent-only move works locally.
