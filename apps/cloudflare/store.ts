@@ -886,7 +886,6 @@ export async function execute(
         }
         const parentRow = await taskById(a.parent);
         if (!parentRow) throw missing(`Parent task ${a.parent} was not found in ${room}`);
-        const parentDepth = depthFor(parentRow.id);
         const relativeDepth = (row: TaskRow) => {
           // Steps from the row up to the requested parent, or null if not a descendant.
           let steps = 0;
@@ -1178,7 +1177,7 @@ export async function execute(
         // by ID or exact name inside the room.
         const requestedProject = hasProject ? (a.project ?? null) : (!hasParent ? null : (currentTask as TaskRow)?.project_id ?? null);
         const projectRow = requestedProject !== null ? await resolveProject(requestedProject) : null;
-        if (requestedProject !== null && (!projectRow || projectRow.status !== "active")) {
+        if (requestedProject !== null && projectRow?.status !== "active") {
           throw missing(`Project ${requestedProject} was not found in ${room}`);
         }
         const project = projectRow?.id ?? null;
