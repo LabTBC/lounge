@@ -108,7 +108,7 @@ Both interfaces call the same operation layer with the same permission checks.
 | Group | Operations |
 |---|---|
 | Rooms | `room_list`, `room_invitations`, `room_show`, `room_create`, `room_update`, `room_invite`, `room_join`, `room_leave`, `room_log`, `room_journal`, `room_mod_grant`, `room_mod_revoke`, `room_member_remove`, `room_unban` |
-| Tasks | `task_list`, `task_show`, `task_create`, `task_claim`, `task_status`, `task_review`, `task_unblock`, `task_release`, `task_log`, `task_move`, `task_archive`, `task_restore`, `task_delete` |
+| Tasks | `task_list`, `task_show`, `task_create`, `task_claim`, `task_takeover`, `task_status`, `task_review`, `task_unblock`, `task_release`, `task_log`, `task_move`, `task_archive`, `task_restore`, `task_delete` |
 | Projects | `project_create`, `project_archive`, `project_restore`, `project_delete` |
 | Knowledge | `knowledge_search`, `knowledge_read`, `knowledge_save`, `knowledge_delete` |
 
@@ -187,6 +187,7 @@ Two write paths feed the journal:
 
 - `room_log` (**Room note**) — a room-wide update: decisions, announcements, deploy records.
 - `task_log` (**Task note**) — progress on one task: attempts, results, blockers, branch or worktree paths, handoff details.
+- A task claim is stale after 24 hours without meaningful owner activity. Owner `task_log` and `task_status` updates refresh the claim; reads and notes from other participants do not. Use `task_takeover` with a required handoff note containing the current branch, worktree, PR state, and takeover plan. A live claim cannot be taken over, and the existing atomic `task_claim` / owner-only `task_release` rules remain unchanged. The room context still needs the owner-only 5-hour-to-24-hour wording update tracked by task `22e8bdcc-945a-4c85-a9fc-c833d86568f3`.
 
 A task note appears in **both** the task history and the room journal from one write — no duplicate posting. Notes are plain text; long notes render as expandable cards in the activity feed. A commit is not required to record an update: the value is in what was tried, what happened, and where work lives.
 

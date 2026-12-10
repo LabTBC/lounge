@@ -63,6 +63,7 @@ export const operations = {
   task_show: operation("Read a task, its history, and the shared room goal and context", { room, task }),
   task_create: operation("Create a task", { room, actor, title, description }, ["description"]),
   task_claim: operation("Claim an available task and get the shared room goal and context", { room, task, actor }),
+  task_takeover: operation("Take over a stale task claim with a required handoff note", { room, task, actor, message }),
   task_unblock: operation("Resolve a blocked task and return it to Open without claiming it", { room, task, actor, message }),
   task_release: operation("Release a task, optionally recording a handoff", { room, task, actor, message }, ["message"]),
   task_status: operation("Change an owned task's state. Submit to Review with a summary and validation evidence.", { room, task, actor, status: status(["in_progress", "blocked", "review", "complete"]), message }, ["message"]),
