@@ -24,7 +24,8 @@ function start(github = false, browser = false) {
   return spawn(wrangler[0], [...wrangler.slice(1), "dev", "--config", "wrangler.jsonc", ...(browser ? ["../../test/fixtures/oauth-worker.ts"] : []), "--ip", "127.0.0.1", "--port", String(port),
     "--persist-to", dir, "--var", `LOUNGE_TOKEN:${token}`,
     ...(github ? ["--var", "GITHUB_CLIENT_ID:integration-app"] : []),
-    ...(browser ? ["--var", "GITHUB_CLIENT_SECRET:test-secret", "--var", `MCP_OAUTH_ORIGIN:${url}`] : [])], {
+    ...(browser ? ["--var", "GITHUB_CLIENT_SECRET:test-secret", "--var", "GOOGLE_CLIENT_ID:integration-google",
+      "--var", "GOOGLE_CLIENT_SECRET:test-google-secret", "--var", `MCP_OAUTH_ORIGIN:${url}`] : [])], {
     cwd, env: localEnv, detached: true, stdio: browser ? ["ignore", "ignore", "inherit"] : "ignore",
   });
 }

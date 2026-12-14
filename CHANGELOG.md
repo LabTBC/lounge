@@ -1,5 +1,9 @@
 # Lounge progress
 
+## 2026-12-14
+
+- Added Google browser OAuth for the hosted web dashboard and OAuth-capable MCP clients. The provider picker uses authorization code flow with PKCE and Google OpenID Connect (`openid`, `email`, `profile`); Lounge accepts only verified-email profiles and identifies them by their provider-scoped Google subject. Google and GitHub accounts are deliberately not auto-linked by email. Google users can create rooms and self-join public rooms; private invitations and the CLI Device Flow remain GitHub based. Migration `0016` records the selected provider for web sign-in requests.
+
 ## 2026-12-10
 
 - The taskboard now supports full status control from the web. Room owners and content moderators can drag a card to any lane — Open, In progress, In review, Blocked, or Complete — or pick any status on the task page; moving to Review or Blocked always asks for a note so the room keeps its evidence. Drops that need a note open a small dialog on the board, valid target lanes are highlighted while dragging, and the touch Move… menu gained direct Move-to forms. Members keep the guarded workflow: claim, submit for review, block with a reason, and unblock with a resolution, now with the same drop dialog instead of leaving the board. The task page note composer is redesigned (card layout, placeholder, Markdown hint) and applies to the review form's panel styling too.

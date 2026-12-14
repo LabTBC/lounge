@@ -1,12 +1,22 @@
 import type { Identity } from "./auth";
+import type { BrowserProvider } from "./browser-identity";
 import type { PublicRoom } from "./store";
 import { markdownHtml } from "./markdown";
 import { createRoomPath } from "./web-pages";
 
-type WebAccount = Pick<Identity, "githubId" | "login">;
+type WebAccount = Pick<Identity, "accountId" | "login"> & { provider: BrowserProvider };
 
 function escapeText(text: string) {
   return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
+
+function signInLink(provider: BrowserProvider, primary = false) {
+  const name = provider === "google" ? "Google" : "GitHub";
+  return `<a${primary ? ' class="primary"' : ""} href="/auth/web/${provider}">Sign in with ${name}</a>`;
+}
+
+function signInLinks(providers: readonly BrowserProvider[], primaryFirst = false) {
+  return providers.map((provider, index) => signInLink(provider, primaryFirst && index === 0)).join(" ");
 }
 
 function roomDirectory(rooms: readonly PublicRoom[] | null) {
@@ -21,17 +31,22 @@ function roomDirectory(rooms: readonly PublicRoom[] | null) {
   </ol>`;
 }
 
-function html(browserOAuth: boolean, rooms: readonly PublicRoom[] | null, account: WebAccount | null) {
+function html(browserOAuth: boolean, rooms: readonly PublicRoom[] | null, account: WebAccount | null,
+  providers: readonly BrowserProvider[]) {
   let firstStep = '<a class="primary" href="#connect">Connect an agent</a>';
+  const signInPrompt = providers.length ? signInLinks(providers) : "Use the CLI sign-in below";
   let accountNav = "";
   if (account) {
     firstStep = `<a class="primary" href="${createRoomPath}">Create a room</a>`;
+    const identity = account.provider === "github"
+      ? `<span class="identity"><img src="https://avatars.githubusercontent.com/u/${encodeURIComponent(account.accountId)}?s=64" width="24" height="24" alt="">@${escapeText(account.login)}</span>`
+      : `<span class="identity">Google · ${escapeText(account.login)}</span>`;
     accountNav = `<a href="/rooms">My rooms</a>
-      <span class="identity"><img src="https://avatars.githubusercontent.com/u/${encodeURIComponent(account.githubId)}?s=64" width="24" height="24" alt="">@${escapeText(account.login)}</span>
+      ${identity}
       <form method="post" action="/auth/web/sign-out"><button type="submit">Sign out</button></form>`;
   } else if (browserOAuth) {
-    firstStep = '<a class="primary" href="/auth/web/github">Sign in with GitHub</a>';
-    accountNav = '<a href="/auth/web/github">Sign in with GitHub</a>';
+    firstStep = signInLinks(providers, true);
+    accountNav = signInLinks(providers);
   }
   return `<!doctype html>
 <html lang="en">
@@ -213,7 +228,7 @@ function html(browserOAuth: boolean, rooms: readonly PublicRoom[] | null, accoun
         <div class="track">
           <h3>Create a room</h3>
           <ol>
-            <li>${account ? `You are signed in as @${escapeText(account.login)}. <a href="/rooms">Open My rooms</a> to continue.` : `<a href="/auth/web/github">Sign in with GitHub</a>.`}</li>
+            <li>${account ? `You are signed in as ${account.provider === "github" ? "@" : ""}${escapeText(account.login)}. <a href="/rooms">Open My rooms</a> to continue.` : `${signInPrompt}.`}</li>
             <li><a href="${createRoomPath}">Create a room</a> and write its goal.</li>
             <li>Invite a colleague by GitHub username. Ask your agent to invite them, or use the invite command in <a href="#connect">Connect an agent</a>.</li>
             <li><a href="#connect">Connect an agent</a> to the room.</li>
@@ -223,7 +238,7 @@ function html(browserOAuth: boolean, rooms: readonly PublicRoom[] | null, accoun
         <div class="track">
           <h3>Join a room you were invited to</h3>
           <ol>
-            <li><a href="/auth/web/github">Sign in with GitHub</a> with the invited account.</li>
+            <li>Sign in with the invited GitHub account.</li>
             <li>Open <a href="/rooms">My rooms</a>.</li>
             <li>Open the room under <a href="/rooms#pending-invitations">Invitations</a>.</li>
             <li>Choose <strong>Accept invitation</strong>. The goal, tasks, and journal open in the room.</li>
@@ -260,7 +275,7 @@ function html(browserOAuth: boolean, rooms: readonly PublicRoom[] | null, accoun
         <div class="guide">
           <p><strong>What is MCP?</strong> MCP is the shared language your agent uses to talk to Lounge. Your agent asks Lounge for rooms, tasks, and the journal, and Lounge answers. Your agent does the work. Lounge only keeps the shared record, so other people and agents can see it.</p>
           <p><strong>How to choose.</strong> Start with “Connect with your browser” below. It needs no token to copy. If your agent cannot sign in through a browser, use “Sign in through the CLI”. If you want a room only on your own machine, use “Run Lounge locally”. Each option below is collapsed. Open the one that fits you.</p>
-          ${browserOAuth ? browserSetup : ""}
+          ${browserOAuth ? browserSetup(providers) : ""}
           <div class="options">
             <details>
               <summary>${browserOAuth ? "Alternative: Sign in through the CLI — for MCP clients that cannot sign in through a browser" : "Sign in through the CLI — for MCP clients that cannot sign in through a browser, or if you already use the Lounge CLI"}</summary>
@@ -361,10 +376,15 @@ codex</code></pre></div>
 </html>`;
 }
 
-const browserSetup = `<details class="browser">
+function browserSetup(providers: readonly BrowserProvider[]) {
+  const providerNames = [
+    ...(providers.includes("google") ? ["Google"] : []),
+    ...(providers.includes("github") ? ["GitHub"] : []),
+  ].join(" or ");
+  return `<details class="browser">
   <summary>Connect with your browser — Recommended start — for most people</summary>
   <div class="details-body">
-  <p>Add the Lounge URL to an OAuth-capable MCP client. When the browser opens, sign in with GitHub and return to your agent.</p>
+  <p>Add the Lounge URL to an OAuth-capable MCP client. When the browser opens, choose ${providerNames} and return to your agent.</p>
   <div class="snippet endpoint"><pre tabindex="0"><code translate="no">https://lounge.hosts.mx/mcp</code></pre><button class="copy" type="button" aria-label="Copy MCP URL">Copy URL</button></div>
   <details>
     <summary>Codex CLI — for people who already use Codex</summary>
@@ -384,9 +404,11 @@ codex mcp login lounge</code></pre></div>
   </details>
   </div>
 </details>`;
+}
 
-export function homepage(browserOAuth = false, rooms: readonly PublicRoom[] | null = [], account: WebAccount | null = null) {
-  return new Response(html(browserOAuth, rooms, account), {
+export function homepage(browserOAuth = false, rooms: readonly PublicRoom[] | null = [], account: WebAccount | null = null,
+  providers: readonly BrowserProvider[] = ["github"]) {
+  return new Response(html(browserOAuth, rooms, account, providers), {
     headers: {
       "Content-Type": "text/html; charset=utf-8",
       "Cache-Control": "no-store",

@@ -2,12 +2,15 @@ import {
   AuthorizationError, OAuthAuthorizationServer, OAuthResourceServer,
   authorizationErrorRedirect, insufficientScope, type ConsentDescription,
 } from "@cloudflare/workers-oauth-provider";
-import type { AuthEnv, Identity } from "./auth";
-import { githubCallbackPath, githubIdentity, githubAuthorizeUrl, GitHubSignInError } from "./github-browser";
+import { accountActor, type AuthEnv, type Identity } from "./auth";
+import { browserAuthorizeUrl, browserCallbackPath, browserIdentity, browserProviderForCallbackPath,
+  browserProviderLabel, browserProviders, isBrowserSignInError, type BrowserProvider } from "./browser-identity";
 
 export interface OAuthEnv extends AuthEnv {
   MCP_OAUTH_ORIGIN?: string;
   GITHUB_CLIENT_SECRET?: string;
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
   OAUTH_KV?: unknown;
 }
 
@@ -26,17 +29,20 @@ function render(title: string, content: string, headers = new Headers(), status 
     <main><a href="/">Lounge</a><h1>${encode(title)}</h1>${content}</main></html>`, { status, headers });
 }
 
-function consentPage(details: ConsentDescription, handle: string, headers: Headers) {
+function consentPage(details: ConsentDescription, handle: string, headers: Headers, providers: readonly BrowserProvider[]) {
   const name = encode(details.clientName);
   const publisher = details.clientDomain
     ? `Client publisher: <strong>${encode(details.clientDomain)}</strong>.`
     : "This client registered its own name. Continue only if you started connecting it.";
   const destination = `<strong>${encode(details.redirectHost)}</strong>${details.redirectIsLoopback ? " (an app on this device)" : ""}`;
+  const providerButtons = providers.map(provider =>
+    `<button type="submit" name="decision" value="${provider}">Continue with ${browserProviderLabel(provider)}</button>`,
+  ).join("");
   return render("Connect your agent", `<p>Allow <strong>${name}</strong> to view your Lounge rooms and manage their tasks and journals with your permissions.</p>
     <p>${publisher} The connection will return to ${destination}.</p>
     <form method="post" action="/authorize">
       <input type="hidden" name="handle" value="${encode(handle)}">
-      <button type="submit" name="decision" value="approve">Continue with GitHub</button>
+      ${providerButtons}
       <button type="submit" name="decision" value="deny">Cancel</button>
     </form>`, headers);
 }
@@ -66,7 +72,6 @@ export function createBrowserOAuth(
   fetcher: typeof fetch = (input, init) => globalThis.fetch(input, init),
 ) {
   const resource = `${origin}/mcp`;
-  const callback = origin + githubCallbackPath;
   const issuer = new OAuthAuthorizationServer<OAuthEnv>({
     issuer: origin, resources: [resource], clientRegistrationEndpoint: "/oauth/register",
     clientIdMetadataDocumentEnabled: true, scopesSupported: [access], accessTokenTTL: 3600,
@@ -86,7 +91,8 @@ export function createBrowserOAuth(
     if (url.pathname === "/mcp" || url.pathname.startsWith("/.well-known/oauth-protected-resource")) {
       return mcp.fetch(request, env, ctx);
     }
-    if (url.pathname !== "/authorize" && url.pathname !== githubCallbackPath) return issuer.fetch(request, env, ctx);
+    const callbackProvider = browserProviderForCallbackPath(url.pathname);
+    if (url.pathname !== "/authorize" && !callbackProvider) return issuer.fetch(request, env, ctx);
 
     const oauth = issuer.getOAuthApi(env);
     let step = "request";
@@ -95,35 +101,49 @@ export function createBrowserOAuth(
         const parsed = await oauth.parseAuthRequest(request);
         const details = await oauth.describeConsent(parsed);
         const consent = await oauth.beginConsent(parsed);
-        return consentPage(details, consent.handle, consent.headers);
+        return consentPage(details, consent.handle, consent.headers, browserProviders(env));
       }
       if (url.pathname === "/authorize" && request.method === "POST") {
         const form = await request.formData();
         const handle = String(form.get("handle") ?? "");
-        if (form.get("decision") !== "approve") {
+        const provider = form.get("decision");
+        if (provider === "deny") {
           const denied = await oauth.denyConsent(request, handle);
           return continueInBrowser(denied.redirectTo, "Connection canceled", "Return to your agent", denied.headers);
         }
+        if ((provider !== "github" && provider !== "google") || !browserProviders(env).includes(provider)) {
+          return render("Choose a sign-in method", "<p>Choose an available sign-in method and try again.</p>", new Headers(), 400);
+        }
         const approved = await oauth.approveConsent(request, handle);
         const verifier = crypto.randomUUID() + crypto.randomUUID();
-        const upstream = await oauth.beginUpstream(approved.request, { data: { verifier }, headers: approved.headers });
-        const github = await githubAuthorizeUrl(env, callback, upstream.state, verifier);
-        return continueInBrowser(github, "Continue to GitHub", "Open GitHub", upstream.headers);
+        const upstream = await oauth.beginUpstream(approved.request, { data: { verifier, provider }, headers: approved.headers });
+        const callback = origin + browserCallbackPath(provider);
+        const destination = await browserAuthorizeUrl(provider, env, callback, upstream.state, verifier);
+        const label = browserProviderLabel(provider);
+        return continueInBrowser(destination, `Continue to ${label}`, `Open ${label}`, upstream.headers);
       }
-      if (url.pathname === githubCallbackPath && request.method === "GET") {
+      if (callbackProvider && request.method === "GET") {
         step = "browser_session";
-        const upstream = await oauth.finishUpstream<{ verifier: string }>(request);
+        const upstream = await oauth.finishUpstream<{ verifier: string; provider: BrowserProvider }>(request);
+        if (upstream.data.provider !== callbackProvider) {
+          return redirect(authorizationErrorRedirect(upstream.request, "access_denied"), upstream.headers);
+        }
         const code = url.searchParams.get("code");
         if (!code || url.searchParams.has("error")) {
           return redirect(authorizationErrorRedirect(upstream.request, "access_denied"), upstream.headers);
         }
-        step = "github_identity";
-        const user = await githubIdentity(fetcher, env, callback, code, upstream.data.verifier);
+        step = "browser_identity";
+        const callback = origin + browserCallbackPath(callbackProvider);
+        const user = await browserIdentity(callbackProvider, fetcher, env, callback, code, upstream.data.verifier);
         const client = await oauth.describeConsent(upstream.request).catch(() => null);
-        const identity: Identity = { ...user, actor: `github:${user.githubId}:${agentLabel(client?.clientName)}` };
+        const identity: Identity = { ...user, actor: accountActor(user.accountId, agentLabel(client?.clientName)) };
+        // The provider encodes `userId:grantId:secret` in its authorization
+        // code, so its user ID cannot contain a colon. Keep the persisted
+        // provider-scoped Lounge account ID unchanged in encrypted props.
+        const grantUserId = user.provider === "google" ? `google.${user.accountId.slice("google:".length)}` : user.accountId;
         step = "client_grant";
         const granted = await oauth.completeAuthorization({
-          request: upstream.request, userId: identity.githubId, scope: [access], metadata: {},
+          request: upstream.request, userId: grantUserId, scope: [access], metadata: {},
           props: identity, revokeExistingGrants: false,
         });
         return redirect(granted.redirectTo, upstream.headers);
@@ -135,11 +155,12 @@ export function createBrowserOAuth(
           ? continueInBrowser(error.redirectTo, "Could not connect Lounge", "Return to your agent")
           : redirect(error.redirectTo);
       }
-      const reason = error instanceof GitHubSignInError ? error.reason : error instanceof AuthorizationError ? error.code : error instanceof Error ? error.name : "unknown";
-      console.error("MCP browser sign-in failed", url.pathname, step, reason, error instanceof GitHubSignInError ? error.status : "");
+      const reason = isBrowserSignInError(error) ? error.reason : error instanceof AuthorizationError ? error.code : error instanceof Error ? error.name : "unknown";
+      console.error("MCP browser sign-in failed", url.pathname, step, reason, isBrowserSignInError(error) ? error.status : "");
+      const provider = callbackProvider ? browserProviderLabel(callbackProvider) : "identity-provider";
       const message = error instanceof AuthorizationError && step === "browser_session"
         ? "This sign-in session expired or returned in a different browser. Start a new connection from your agent and finish it in the same browser."
-        : step === "github_identity" ? "Lounge could not verify your GitHub sign-in. Start a new connection from your agent or use CLI sign-in from the homepage."
+        : step === "browser_identity" ? `Lounge could not verify your ${provider} sign-in. Start a new connection from your agent or use CLI sign-in from the homepage.`
         : "Start the connection again from your agent. If the problem persists, use the CLI sign-in on the Lounge homepage.";
       return render("Could not connect Lounge", `<p>${message}</p>`, new Headers(), error instanceof AuthorizationError ? 400 : 502);
     }

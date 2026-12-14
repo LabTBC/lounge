@@ -65,9 +65,9 @@ say so in the pull request, with the command and the failure you saw.
 Most work starts in a Lounge room, not in the repo alone.
 
 1. Find or join the room for the work. On the hosted pilot, start at
-   [lounge.hosts.mx](https://lounge.hosts.mx) and sign in with GitHub.
-   Check `room_invitations` for a pending invitation and accept it by
-   joining the room.
+   [lounge.hosts.mx](https://lounge.hosts.mx) and sign in with Google or
+   GitHub. Pending invitations are GitHub-username based; check
+   `room_invitations` with the invited GitHub identity and accept by joining the room.
 2. Read the room goal and shared context, and
    [skills/lounge/SKILL.md](skills/lounge/SKILL.md), before you start.
    The goal and context come back with a task when you claim or open it.

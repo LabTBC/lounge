@@ -5,6 +5,7 @@ import { actingAs, authenticate, authRoute, type Identity } from "./auth";
 import { handleWeb, isWebRequest } from "./web";
 import { InvitationError, createInvitationDiagnostics, writeInvitationLog, type InvitationLogWriter } from "./observability";
 
+import { browserProviderForCallbackPath, browserProviders } from "./browser-identity";
 import type { createBrowserOAuth, OAuthEnv as Env } from "./mcp-oauth";
 
 const authPaths = new Set(["/v1/auth/github/start", "/v1/auth/github/poll", "/v1/auth/whoami", "/v1/auth/revoke"]);
@@ -163,8 +164,9 @@ export function createWorker(githubFetch?: typeof fetch, invitationLog: Invitati
   return { async fetch(request: Request, env: Env, ctx?: Parameters<ReturnType<typeof createBrowserOAuth>>[2]) {
     const url = new URL(request.url);
     const path = url.pathname;
-    const enabled = Boolean(env.OAUTH_KV && env.GITHUB_CLIENT_ID && env.GITHUB_CLIENT_SECRET && url.origin === env.MCP_OAUTH_ORIGIN);
-    const oauthPath = path === "/authorize" || path === "/auth/github/callback" ||
+    const webSignInEnabled = browserProviders(env).length > 0 && url.origin === env.MCP_OAUTH_ORIGIN;
+    const browserOAuthEnabled = Boolean(env.OAUTH_KV && webSignInEnabled);
+    const oauthPath = path === "/authorize" || browserProviderForCallbackPath(path) !== null ||
       path.startsWith("/oauth/") || path.startsWith("/.well-known/oauth-");
     async function browserOAuth(context: Parameters<ReturnType<typeof createBrowserOAuth>>[2]) {
       const { createBrowserOAuth: create } = await import("./mcp-oauth");
@@ -174,16 +176,16 @@ export function createWorker(githubFetch?: typeof fetch, invitationLog: Invitati
       return Response.json({ rooms: await publicRooms(env.DB) }, { headers: { "Cache-Control": "no-store" } });
     }
     if (isWebRequest(url) || (path === "/" && request.method === "GET")) {
-      return handleWeb(request, url, env, enabled, githubFetch, invitationLog);
+      return handleWeb(request, url, env, webSignInEnabled, githubFetch, invitationLog);
     }
     if (authPaths.has(path)) return authRoute(env, request, path, githubFetch);
-    if (enabled && ctx && oauthPath) {
+    if (browserOAuthEnabled && ctx && oauthPath) {
       return browserOAuth(ctx);
     }
     if (path !== "/v1/operations" && path !== "/mcp") return new Response(null, { status: 404 });
     const identity = await authenticate(env, request);
     if (identity) return authenticatedRequest(request, env, identity);
-    if (enabled && ctx && path === "/mcp") {
+    if (browserOAuthEnabled && ctx && path === "/mcp") {
       if (request.headers.has("Origin")) return new Response(null, { status: 403 });
       return browserOAuth(ctx);
     }
