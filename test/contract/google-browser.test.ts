@@ -20,10 +20,17 @@ function fetcher(profile: object): typeof fetch {
   }) as typeof fetch;
 }
 
-test("Google browser identity uses verified email and a provider-scoped subject", async () => {
-  const identity = await googleIdentity(fetcher({ sub: "user/with?reserved*", email: "person@example.test", email_verified: true }),
+test("Google browser identity uses a name-derived login and keeps the email private", async () => {
+  const identity = await googleIdentity(fetcher({ sub: "user/with?reserved*", email: "person@example.test", email_verified: true, name: "Maria Garcia" }),
     env, "https://lounge.example/auth/google/callback", "test-code", "test-verifier");
-  expect(identity).toEqual({ accountId: "google:user%2Fwith%3Freserved%2A", login: "person@example.test" });
+  expect(identity).toEqual({ accountId: "google:user%2Fwith%3Freserved%2A", login: "maria-garcia" });
+  expect(JSON.stringify(identity)).not.toContain("person@example.test");
+});
+
+test("Google browser identity falls back to a stable label without a name", async () => {
+  const identity = await googleIdentity(fetcher({ sub: "We:ird*Subject", email: "person@example.test", email_verified: true }),
+    env, "https://lounge.example/auth/google/callback", "test-code", "test-verifier");
+  expect(identity).toEqual({ accountId: "google:We%3Aird%2ASubject", login: "google-user-weirdsubject" });
 });
 
 test("Google browser identity rejects an unverified email profile", async () => {

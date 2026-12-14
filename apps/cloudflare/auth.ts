@@ -5,6 +5,8 @@ export interface AuthEnv {
   DB: D1;
   LOUNGE_TOKEN?: string;
   GITHUB_CLIENT_ID?: string;
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
 }
 export type Identity = { actor: string; accountId: string; login: string };
 type Fetcher = typeof fetch;
@@ -44,7 +46,9 @@ function bearer(request: Request) {
 export async function authenticate(env: AuthEnv, request: Request): Promise<Identity | "demo" | null> {
   const token = bearer(request);
   if (!token) return null;
-  if (!env.GITHUB_CLIENT_ID) return env.LOUNGE_TOKEN && token === env.LOUNGE_TOKEN ? "demo" : null;
+  // Any configured browser provider replaces shared demo credentials.
+  const browserProviderConfigured = Boolean(env.GITHUB_CLIENT_ID || (env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET));
+  if (!browserProviderConfigured) return env.LOUNGE_TOKEN && token === env.LOUNGE_TOKEN ? "demo" : null;
   if (!/^lounge_[0-9a-f]{64}$/.test(token)) return null;
   const row = await env.DB.prepare("SELECT github_id, github_login, actor FROM lounge_tokens WHERE token_hash = ? AND expires_at > ?")
     .bind(await hash(token), now()).first();

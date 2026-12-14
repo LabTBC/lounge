@@ -175,6 +175,18 @@ test("GitHub device sign-in issues scoped participant tokens and enforces revoca
   }
 });
 
+test("a Google-only configuration rejects the shared demo token", async () => {
+  const f = fixtures();
+  try {
+    Object.assign(f.env, { GITHUB_CLIENT_ID: undefined, GOOGLE_CLIENT_ID: "google-app", GOOGLE_CLIENT_SECRET: "google-secret" });
+    const response = await f.request("/v1/operations", { method: "ping", args: {} }, "legacy-demo");
+    expect(response.status).toBe(401);
+    expect(await response.json()).toMatchObject({ code: "unauthorized" });
+  } finally {
+    f.db.close();
+  }
+});
+
 test("hosted invitations authenticate GitHub lookups and report rate limits without writing invitations", async () => {
   const f = fixtures();
   try {

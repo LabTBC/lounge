@@ -733,10 +733,26 @@ export async function execute(
         : new LoungeError("membership_required", "You need a room invitation and must join before accessing its work");
     }
   }
-  const localUser = (username: string) =>
-    sql("SELECT github_id, github_login, role, grants, mod_rank FROM room_access WHERE room = ? AND github_login = ? COLLATE NOCASE", room, username).first();
+  const localGitHubUser = (username: string) => sql(`SELECT github_id, github_login, role, grants, mod_rank
+    FROM room_access WHERE room = ? AND github_login = ? COLLATE NOCASE AND github_id NOT GLOB 'google:*'`, room, username).first();
   const userById = (id: string) =>
     sql("SELECT github_id, github_login, role, grants, mod_rank FROM room_access WHERE room = ? AND github_id = ?", room, id).first();
+  // Invitations resolve GitHub accounts only, so a Google member's display
+  // login can never shadow the GitHub username of the same text.
+  // Moderation may target any hosted account: a GitHub username, a local
+  // display login, or an account/actor reference like github:850541,
+  // google:SUBJECT, or google:SUBJECT:agent, as shown in the member list.
+  const resolveModerationTarget = async (value: string) => {
+    const reference = /^(github|google):([^:\s]+)(?::\S+)?$/.exec(value);
+    if (reference) {
+      return userById(reference[1] === "github" ? reference[2] : `${reference[1]}:${reference[2]}`);
+    }
+    const matches = await all("SELECT github_id, github_login, role, grants, mod_rank FROM room_access WHERE room = ? AND github_login = ? COLLATE NOCASE", room, value);
+    if (matches.length > 1) {
+      throw conflict(`Several members match "${value}" in ${room}; use the account ID: ${matches.map(row => row.github_id).join(", ")}`);
+    }
+    return matches[0] ?? (findGitHubUser ? await userById((await findGitHubUser(value)).id) : null);
+  };
   if (method === "room_invite") {
     if (!account || !findGitHubUser) {
       throw inviteError("invalid_request", "Invitations require hosted account sign-in", "invalid_request");
@@ -766,7 +782,7 @@ export async function execute(
         `Ask one targeted question at a time for each missing answer, read the whole brief back, ` +
         `and wait for explicit confirmation before inviting anyone.`, "invalid_request");
     }
-    const known = await localUser(a.github);
+    const known = await localGitHubUser(a.github);
     const invitee = known
       ? { id: known.github_id as string, login: (known.github_login as string | null) ?? a.github, role: known.role as string | undefined }
       : await findGitHubUser(a.github);
@@ -798,7 +814,7 @@ export async function execute(
     if (currentRoom.status !== "active") {
       throw inviteError("conflict", `Room ${room} is closed`, "room_closed");
     }
-    const target = await localUser(a.github)
+    const target = await localGitHubUser(a.github)
       ?? (findGitHubUser ? await userById((await findGitHubUser(a.github)).id) : null);
     const login = (target?.github_login as string | null) ?? a.github;
     if (target?.role === "banned") {
@@ -830,10 +846,7 @@ export async function execute(
     if (currentRoom.status !== "active") throw conflict(`Room ${room} is closed`);
     if (!moderatorGrants) throw forbidden("Moderator permissions are required");
     if (!can("members")) throw forbidden("The members permission is required");
-    const target = await localUser(a.github)
-      ?? (findGitHubUser
-        ? await userById((await findGitHubUser(a.github)).id)
-        : null);
+    const target = await resolveModerationTarget(a.github);
     const login = (target?.github_login as string | null) ?? a.github;
     switch (method) {
       case "room_mod_grant": {

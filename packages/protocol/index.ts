@@ -59,11 +59,11 @@ export const operations = {
   room_log: operation("Append an entry to the room journal", { room, actor, message }),
   room_journal: operation("Read the room journal", { room }),
   room_mod_grant: operation("Grant room moderator permissions to a member",
-    { room, github: text("GitHub username of the member"), grants: text("Comma-separated subset of settings, members, content") }),
-  room_mod_revoke: operation("Remove a moderator's permissions, keeping room membership", { room, github: text("GitHub username of the moderator") }),
+    { room, github: text("GitHub username, or the member's account ID like github:850541 or google:subject"), grants: text("Comma-separated subset of settings, members, content") }),
+  room_mod_revoke: operation("Remove a moderator's permissions, keeping room membership", { room, github: text("GitHub username or account ID of the moderator") }),
   room_member_remove: operation("Remove a member from the room, optionally banning them",
-    { room, github: text("GitHub username of the member"), ban: flag("Prevent rejoining until unbanned") }, ["ban"]),
-  room_unban: operation("Allow a banned account to be invited again", { room, github: text("GitHub username of the banned account") }),
+    { room, github: text("GitHub username or account ID of the member"), ban: flag("Prevent rejoining until unbanned") }, ["ban"]),
+  room_unban: operation("Allow a banned account to be invited again", { room, github: text("GitHub username or account ID of the banned account") }),
   task_list: operation("List tasks; optional filters and bounded pagination use limit and offset", { room, query: text("Search title or description"), status: status(["open", "in_progress", "review", "blocked", "complete"]), project, owner: text("Participant ID"), archived: flag("Include archived tasks where permitted"), parent: text("Parent ticket ID, or root for root tickets only"), depth: text("Maximum depth below parent for a subtree, 0–100, default 3"), limit: text("Maximum results, 1–100"), offset: text("Number of results to skip, 0–10000") }, ["query", "status", "project", "owner", "archived", "parent", "depth", "limit", "offset"]),
   task_update: operation("Edit an unarchived task's title or description without changing its state", { room, task, actor, title, description, "is-container": flag("Container ticket with no work of its own; only while open and unowned") }, ["title", "description", "is-container"]),
   task_show: operation("Read a task, its history, and the shared room goal and context", { room, task }),
@@ -111,7 +111,14 @@ export function validate(method: string, input: unknown) {
     }
   }
   if (args.github && !/^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?$/.test(args.github)) {
-    throw new LoungeError("invalid_request", "Use a GitHub username of 1–39 letters, digits, or hyphens");
+    // Member moderation also accepts an account reference, such as the
+    // github:ID or google:SUBJECT behind a member list entry.
+    const moderated = ["room_mod_grant", "room_mod_revoke", "room_member_remove", "room_unban"].includes(method);
+    if (!moderated || !/^(?:github|google):\S{1,255}$/.test(args.github)) {
+      throw new LoungeError("invalid_request", moderated
+        ? "Use a GitHub username, or a member account ID like github:850541 or google:subject"
+        : "Use a GitHub username of 1–39 letters, digits, or hyphens");
+    }
   }
   if (args.grants !== undefined) {
     const choices = ["settings", "members", "content"];

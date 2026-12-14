@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 
-export type RolesCredentials = Record<"owner" | "full" | "content" | "settings" | "members" | "member" | "joiner", string>;
+export type RolesCredentials = Record<"owner" | "full" | "content" | "settings" | "members" | "member" | "joiner" | "google", string>;
 
 type Attempt = { status: number; ok: boolean; code?: string; result?: any };
 
@@ -154,6 +154,25 @@ export async function verifyRoomRoles(origin: string, credentials: RolesCredenti
   await fails("full", "room_invite_revoke", { room, github: "mod-full" }, "conflict", 409);
   const revoked = await succeeds("full", "room_invite_revoke", { room, github: "plain-member" });
   assert.equal(revoked.access, "revoked");
+
+  // Google members are moderated through their Lounge account reference,
+  // and their claims are released when they lose access, like anyone else.
+  await succeeds("google", "room_join", { room });
+  const googleTask = await succeeds("google", "task_create", { room, title: "Google member task" });
+  await succeeds("google", "task_claim", { room, task: googleTask.id });
+  await fails("settings", "room_mod_grant", { room, github: "google:9001", grants: "settings" }, "forbidden", 403);
+  const googleGranted = await succeeds("full", "room_mod_grant", { room, github: "google:9001", grants: "content" });
+  assert.equal(googleGranted.grants, "content");
+  await succeeds("full", "room_mod_revoke", { room, github: "google:9001" });
+  await fails("full", "room_mod_grant", { room, github: "google:9002", grants: "content" }, "not_found", 404);
+  const googleRemoved = await succeeds("full", "room_member_remove", { room, github: "google:9001", ban: true });
+  assert.equal(googleRemoved.banned, true);
+  const googleFreed = await succeeds("owner", "task_show", { room, task: googleTask.id });
+  assert.equal(googleFreed.owner, null);
+  assert.equal(googleFreed.status, "open");
+  await fails("google", "room_join", { room }, "not_found", 404);
+  await succeeds("full", "room_unban", { room, github: "google:9001" });
+
   await fails("member", "room_join", { room, actor: "github:603:api" }, "not_found", 404);
   await fails("full", "room_invite", { room, github: "banned-user" }, "conflict", 409);
   await fails("content", "room_member_remove", { room, github: "mod-full" }, "forbidden", 403);

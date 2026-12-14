@@ -63,7 +63,9 @@ export async function verifyWebRooms(origin: string) {
   const googleCookie = sessionCookie(googleSignedIn, "__Host-lounge-session");
   const googleDashboard = await callWith("/rooms", googleCookie);
   assert.equal(googleDashboard.status, 200);
-  assert.match(await googleDashboard.text(), /google-oauth@example\.test/);
+  const googleDashboardText = await googleDashboard.text();
+  assert.match(googleDashboardText, /google-test/);
+  assert.doesNotMatch(googleDashboardText, /google-oauth@example\.test/);
 
   const dashboard = await callWith("/rooms", cookie);
   const rooms = await dashboard.text();

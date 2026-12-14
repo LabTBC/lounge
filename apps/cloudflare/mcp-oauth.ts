@@ -9,8 +9,6 @@ import { browserAuthorizeUrl, browserCallbackPath, browserIdentity, browserProvi
 export interface OAuthEnv extends AuthEnv {
   MCP_OAUTH_ORIGIN?: string;
   GITHUB_CLIENT_SECRET?: string;
-  GOOGLE_CLIENT_ID?: string;
-  GOOGLE_CLIENT_SECRET?: string;
   OAUTH_KV?: unknown;
 }
 

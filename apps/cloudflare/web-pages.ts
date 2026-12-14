@@ -5,6 +5,13 @@ import type { BrowserProvider } from "./browser-identity";
 
 const esc = (value: string) => value.replace(/[&<>"']/g, char => `&#${char.charCodeAt(0)};`);
 export const createRoomPath = "/rooms/new/";
+
+// GitHub accounts render as @username. Google accounts show their display
+// login plus the Lounge account ID moderators can target.
+const accountLabel = (person: { github_id: string; github_login: string | null }) =>
+  person.github_login
+    ? `@${esc(person.github_login)}${person.github_id.startsWith("google:") ? ` <code class="participant-id">${esc(person.github_id)}</code>` : ""}`
+    : `Account ${esc(person.github_id)}`;
 export type RoomDraft = {
   name: string; room: string; goal: string; "product-requirement": string; "expected-output": string;
   background: string; "out-of-scope": string; "done-looks-like": string;
@@ -751,8 +758,7 @@ function roomTabs(room: string, view: "overview" | "board" | "knowledge" | "arch
 
 export function roomMembersPage(login: string, { room, members, invitations }: RoomMembershipRoster,
   error?: { message: string; status: number; github?: string }) {
-  const accountName = (person: (typeof members)[number]) =>
-    person.github_login ? `@${esc(person.github_login)}` : `Account ${esc(person.github_id)}`;
+  const accountName = (person: (typeof members)[number]) => accountLabel(person);
   const canInvite = room.role === "owner" || room.grants?.split(",").includes("members") === true;
   const inviteeName = (person: (typeof invitations)[number]) =>
     person.github_login ? person.github_login : person.github_id;
@@ -1377,7 +1383,7 @@ export function roomPage(login: string, detail: MemberRoomDetail, before: number
     ${joined ? "" : briefCheckSection(room, briefCheck)}
     <section class="people-section" aria-labelledby="people"><h2 id="people">People</h2>
       <ul class="people-list" role="list">${people.map(person => `<li>
-        <strong>${person.github_login ? `@${esc(person.github_login)}` : `Account ${esc(person.github_id)}`}</strong>
+        <strong>${accountLabel(person)}</strong>
         ${roleTag(person.role, person.grants)}${person.grants ? ` <span class="tag">${esc(plainGrants(person.grants).join(", "))}</span>` : ""}</li>`).join("")}</ul>
       ${participants.length ? `<details class="participants"><summary>Agent and CLI participants (${participants.length})</summary>
         <ul class="people-list" role="list">${participants.map(participant => `<li><strong>${esc(participant.name)}</strong>

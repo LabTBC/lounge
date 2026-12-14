@@ -22,7 +22,7 @@ export default createWorker(async (input, init) => {
   }
   if (url === "https://openidconnect.googleapis.com/v1/userinfo" &&
       new Headers(init?.headers).get("Authorization") === "Bearer test-google-access-token") {
-    return Response.json({ sub: "google-test-subject", email: "google-oauth@example.test", email_verified: true });
+    return Response.json({ sub: "google-test-subject", email: "google-oauth@example.test", email_verified: true, name: "Google Test" });
   }
   return Response.json({ error: "unmocked" }, { status: 502 });
 });

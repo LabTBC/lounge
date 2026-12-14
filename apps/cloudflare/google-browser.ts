@@ -14,6 +14,17 @@ async function pkceChallenge(verifier: string) {
   return btoa(String.fromCharCode(...digest)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
 }
 
+// The room-visible login is a stable label derived from the profile name.
+// The verified email is only a sign-in gate: it is never persisted or shown.
+function googleLogin(name: unknown, subject: string) {
+  const slug = typeof name === "string"
+    ? name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 39).replace(/-+$/g, "")
+    : "";
+  if (slug) return slug;
+  const seed = subject.replace(/[^a-zA-Z0-9]/g, "").slice(0, 12).toLowerCase();
+  return seed ? `google-user-${seed}` : "google-user";
+}
+
 export async function googleIdentity(fetcher: typeof fetch, env: GoogleConfig, redirect_uri: string, code: string, code_verifier: string) {
   const response = await fetcher("https://oauth2.googleapis.com/token", {
     method: "POST",
@@ -40,9 +51,11 @@ export async function googleIdentity(fetcher: typeof fetch, env: GoogleConfig, r
       typeof user.email !== "string" || !user.email || user.email.length > 320 || user.email_verified !== true) {
     throw new GoogleSignInError("google_profile_invalid", profile.status);
   }
-  // encodeURIComponent intentionally leaves `*` unescaped, but account IDs
-  // are later used in SQLite GLOB prefixes for actor ownership checks.
-  return { accountId: `google:${encodeURIComponent(user.sub).replaceAll("*", "%2A")}`, login: user.email as string };
+  // encodeURIComponent leaves `*` unescaped, but account IDs are later used
+  // in SQLite GLOB prefixes for actor ownership checks. `:` is already
+  // percent-encoded, so the ID stays a single segment in actor IDs.
+  const accountId = `google:${encodeURIComponent(user.sub).replaceAll("*", "%2A")}`;
+  return { accountId, login: googleLogin(user.name, user.sub) };
 }
 
 export async function googleAuthorizeUrl(env: GoogleConfig, callback: string, state: string, verifier: string) {
