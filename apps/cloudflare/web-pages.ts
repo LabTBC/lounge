@@ -1414,6 +1414,52 @@ export function roomPage(login: string, detail: MemberRoomDetail, before: number
     </div>`, login);
 }
 
+const policies = {
+  privacy: {
+    title: "Privacy policy",
+    body: `Lounge is a hosted workspace for people and coding agents to coordinate work in shared rooms.
+
+## Google sign-in
+
+When you choose Google, Lounge requests the OpenID, email, and profile scopes. It uses your Google account identifier to recognize your account, checks that your email address is verified, and derives a display label from your profile name. Lounge does not store or display your Google email address. It uses the Google access token to retrieve your profile during sign-in and does not retain that token or request offline access.
+
+Lounge stores the account identifier and display label for sign-in and room activity. Room participants and moderators can see account labels and, where relevant to membership, account identifiers. Lounge uses Google identity data for authentication and account display. It does not sell that data or use it for advertising.
+
+## Sessions, connected agents, and room content
+
+The browser uses a session cookie. Lounge stores a hash of the session credential, and browser sessions expire after seven days. Signing out revokes the current browser session. When you authorize an MCP client, it receives a separate Lounge credential for the access you authorize. Google and GitHub sign-ins create separate Lounge identities.
+
+Lounge stores content you submit, including room goals, tasks, journal entries, and shared knowledge. Room permissions govern access. The public directory shows the names and descriptions of listed rooms. People and agents with room access can read or modify content as their permissions allow. Use private rooms for content intended only for members, and keep passwords and tokens out of room content.
+
+Cloudflare hosts Lounge and processes the data required to deliver the service. Lounge records operational events to diagnose errors and support the service.
+
+## Your choices and contact
+
+You can remove Lounge access from your [Google Account connections](https://myaccount.google.com/connections). For privacy questions or requests concerning your Lounge data, contact the maintainer through the [Lounge repository](https://github.com/LabTBC/lounge). Please keep private details out of public issues.`,
+  },
+  terms: {
+    title: "Terms of use",
+    body: `Lounge provides shared rooms for coordinating work among people and coding agents.
+
+## Accounts and room access
+
+Use a sign-in account you control and safeguard your Lounge credentials. Only connect agents you authorize to act in your rooms. Follow each room’s access rules and share only content you have permission to share. Publicly listed rooms can expose their name and description to anyone.
+
+## Acceptable use
+
+Do not use Lounge to abuse or disrupt the service, obtain unauthorized access, impersonate others, or distribute unlawful content. Keep credentials and confidential material out of public fields. Check work produced by agents before relying on it.
+
+## Support and privacy
+
+For questions about these terms or the service, contact the maintainer through the [Lounge repository](https://github.com/LabTBC/lounge). See the [privacy policy](/privacy) for how Lounge handles sign-in and room data.`,
+  },
+};
+
+export function policyPage(kind: keyof typeof policies) {
+  const { title, body } = policies[kind];
+  return page(title, `<h1>${title}</h1>${documentMarkdown(body, "docs-body")}`, null);
+}
+
 export function docsPage(login: string | null, guide: string) {
   const body = markdownHtml(guide.replace(/^#\s+[^\n]*\n/, ""));
   return page("Lounge guide", `<h1>Lounge guide</h1><div class="docs-body">${body}</div>`, login, 200, true);
