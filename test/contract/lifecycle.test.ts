@@ -66,6 +66,8 @@ function instanceAt(directory: string) {
   };
 }
 
+// Cold GitHub runners can take longer than Bun's five-second default while
+// this test starts a server twice and launches several separate CLI processes.
 test("separate CLI processes discover rooms, claim concurrently, hand off and persist work", async () => {
   await withInstance(async ({ cli, ok, start, stop }) => {
     expect((await cli("status")).data.code).toBe("server_unavailable");
@@ -78,7 +80,7 @@ test("separate CLI processes discover rooms, claim concurrently, hand off and pe
     expect(await ok("knowledge", "read", ...kb, "--entry", entry.id)).toEqual(entry);
     await stop();
   });
-});
+}, 30_000);
 
 test("MCP subprocess joins and writes to the same instance as the CLI", async () => {
   await withInstance(async ({ env, ok, start, stop }) => {

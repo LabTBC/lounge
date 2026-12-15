@@ -6,7 +6,7 @@ import { homepage } from "./homepage";
 import type { OAuthEnv } from "./mcp-oauth";
 import { createInvitationDiagnostics, writeInvitationLog, type InvitationLogWriter } from "./observability";
 import { archiveBoardTask, createBoardTask, createRoomProject, claimBoardTask, execute, findRoomHandle, joinableRoom, memberRooms, memberRoomArchive, memberRoomBoard, memberRoomDetail, memberRoomKnowledge, memberRoomTask, moveBoardTask, noteRoomTask, ownerRoomSettings, pendingRoomInvitations, publicRooms, restoreBoardTask, reviewRoomTask, roomMembershipRoster, setBoardTaskStatus, statusBoardTask, unblockBoardTask, type BoardStatus, type D1 } from "./store";
-import { createRoomPage, createRoomPath, docsPage, roomArchivePage, roomArchiveUrl, roomJoinPage, roomMembersPage, roomBoardPage, roomBoardUrl, roomKnowledgePage, roomKnowledgeUrl, roomPage, roomSettingsPage, roomTaskPage, roomsPage, webMessage, type RoomDraft } from "./web-pages";
+import { createRoomPage, createRoomPath, docsPage, policyPage, roomArchivePage, roomArchiveUrl, roomJoinPage, roomMembersPage, roomBoardPage, roomBoardUrl, roomKnowledgePage, roomKnowledgeUrl, roomPage, roomSettingsPage, roomTaskPage, roomsPage, webMessage, type RoomDraft } from "./web-pages";
 
 // Loaded lazily so unit tests that import the web graph never parse markdown;
 // the wrangler Text rule bundles docs/README.md into the Worker as text.
@@ -333,8 +333,10 @@ async function handleRoomKnowledge(request: Request, url: URL, db: D1, room: str
   }
 }
 
+const publicPolicyPaths = new Set(["/privacy", "/terms"]);
+
 export function isWebRequest(url: URL) {
-  return url.pathname === "/rooms" || url.pathname === "/docs" || url.pathname.startsWith("/rooms/") ||
+  return publicPolicyPaths.has(url.pathname) || url.pathname === "/rooms" || url.pathname === "/docs" || url.pathname.startsWith("/rooms/") ||
     url.pathname === "/auth/web/github" || url.pathname === "/auth/web/google" || url.pathname === "/auth/web/sign-out" ||
     (browserProviderForCallbackPath(url.pathname) !== null && url.searchParams.get("state")?.startsWith(statePrefix));
 }
@@ -355,6 +357,7 @@ export async function handleWeb(
   const [, slug, view, taskId] = roomPath.exec(path) ?? [];
   const methods = signOut ? ["POST"] : newRoom || slug ? ["GET", "POST"] : ["GET"];
   if (!methods.includes(request.method)) return new Response(null, { status: 405, headers: { Allow: methods.join(", ") } });
+  if (publicPolicyPaths.has(path)) return policyPage(path === "/privacy" ? "privacy" : "terms");
   if (!enabled && path !== "/") return webMessage("Web sign-in is unavailable", "Try again later or return to the Lounge homepage.", 503);
   if (request.method === "POST" && request.headers.get("Origin") !== url.origin) {
     return new Response(null, { status: 403 });
