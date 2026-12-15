@@ -5,9 +5,28 @@ export interface AuthEnv {
   DB: D1;
   LOUNGE_TOKEN?: string;
   GITHUB_CLIENT_ID?: string;
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
 }
-export type Identity = { actor: string; githubId: string; login: string };
+export type Identity = { actor: string; accountId: string; login: string };
 type Fetcher = typeof fetch;
+
+export function accountActorPrefix(accountId: string) {
+  return /^(?:github|google):/.test(accountId) ? accountId : `github:${accountId}`;
+}
+
+export function accountActor(accountId: string, label: string) {
+  return `${accountActorPrefix(accountId)}:${label}`;
+}
+
+export function accountActorGlob(accountId: string) {
+  const literal = accountActorPrefix(accountId).replaceAll("[", "[[]").replaceAll("*", "[*]").replaceAll("?", "[?]");
+  return `${literal}:*`;
+}
+
+export function accountProvider(accountId: string) {
+  return accountId.startsWith("google:") ? "google" : "github";
+}
 
 const lifetime = 7 * 24 * 3600;
 const now = () => Math.floor(Date.now() / 1000);
@@ -27,12 +46,14 @@ function bearer(request: Request) {
 export async function authenticate(env: AuthEnv, request: Request): Promise<Identity | "demo" | null> {
   const token = bearer(request);
   if (!token) return null;
-  if (!env.GITHUB_CLIENT_ID) return env.LOUNGE_TOKEN && token === env.LOUNGE_TOKEN ? "demo" : null;
+  // Any configured browser provider replaces shared demo credentials.
+  const browserProviderConfigured = Boolean(env.GITHUB_CLIENT_ID || (env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET));
+  if (!browserProviderConfigured) return env.LOUNGE_TOKEN && token === env.LOUNGE_TOKEN ? "demo" : null;
   if (!/^lounge_[0-9a-f]{64}$/.test(token)) return null;
   const row = await env.DB.prepare("SELECT github_id, github_login, actor FROM lounge_tokens WHERE token_hash = ? AND expires_at > ?")
     .bind(await hash(token), now()).first();
   if (typeof row?.github_id !== "string") return null;
-  return { githubId: row.github_id, login: String(row.github_login), actor: String(row.actor) };
+  return { accountId: row.github_id, login: String(row.github_login), actor: String(row.actor) };
 }
 
 export function actingAs(identity: Identity | "demo", input: unknown) {
@@ -145,7 +166,7 @@ export async function authRoute(
       return fail(502, "github_unavailable", "GitHub did not return a valid account identity");
     }
     const token = "lounge_" + hex(crypto.getRandomValues(new Uint8Array(32)));
-    const actor = `github:${user.id}:${consumed.label}`;
+    const actor = accountActor(String(user.id), String(consumed.label));
     const expires_at = now() + lifetime;
     await env.DB.batch([
       env.DB.prepare("DELETE FROM lounge_tokens WHERE expires_at <= ?").bind(now()),

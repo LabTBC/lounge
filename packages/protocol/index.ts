@@ -45,10 +45,10 @@ function operation(summary: string, properties: Record<string, object> = {}, opt
 
 export const operations = {
   room_list: operation("List active rooms", { all: { type: "boolean", description: "Include closed rooms" } }, ["all"]),
-  room_invitations: operation("List pending invitations you can accept with your signed-in GitHub account"),
+  room_invitations: operation("List pending invitations for your signed-in hosted account"),
   room_show: operation("Read a room, its participants, and recent activity", { room }),
-  room_create: operation("Create a room around a shared goal and working context", { room, name, goal, "product-requirement": productRequirement, "expected-output": expectedOutput, background, "out-of-scope": outOfScope, "done-looks-like": doneLooksLike, context, visibility: status(["private", "public"]), "public-description": publicDescription, "self-join": flag("Let signed-in GitHub users join a public room without an invitation") }, ["context", "visibility", "public-description", "self-join"]),
-  room_update: operation("Update room information or close or reopen it", { room, name, handle: roomHandle, goal, "product-requirement": productRequirement, "expected-output": expectedOutput, background, "out-of-scope": outOfScope, "done-looks-like": doneLooksLike, context, status: status(["active", "closed"]), visibility: status(["private", "public"]), "public-description": publicDescription, "self-join": flag("Let signed-in GitHub users join a public room without an invitation") }, ["name", "handle", "goal", "product-requirement", "expected-output", "background", "out-of-scope", "done-looks-like", "context", "status", "visibility", "public-description", "self-join"]),
+  room_create: operation("Create a room around a shared goal and working context", { room, name, goal, "product-requirement": productRequirement, "expected-output": expectedOutput, background, "out-of-scope": outOfScope, "done-looks-like": doneLooksLike, context, visibility: status(["private", "public"]), "public-description": publicDescription, "self-join": flag("Let signed-in accounts join a public room without an invitation") }, ["context", "visibility", "public-description", "self-join"]),
+  room_update: operation("Update room information or close or reopen it", { room, name, handle: roomHandle, goal, "product-requirement": productRequirement, "expected-output": expectedOutput, background, "out-of-scope": outOfScope, "done-looks-like": doneLooksLike, context, status: status(["active", "closed"]), visibility: status(["private", "public"]), "public-description": publicDescription, "self-join": flag("Let signed-in accounts join a public room without an invitation") }, ["name", "handle", "goal", "product-requirement", "expected-output", "background", "out-of-scope", "done-looks-like", "context", "status", "visibility", "public-description", "self-join"]),
   room_invite: operation("Invite a GitHub account to a hosted room", { room, github: text("GitHub username") }),
   room_invite_resend: operation("Resend a pending room invitation to a GitHub account", { room, github: text("GitHub username") }),
   room_invite_revoke: operation("Revoke a pending room invitation so it cannot be accepted", { room, github: text("GitHub username") }),
@@ -59,11 +59,11 @@ export const operations = {
   room_log: operation("Append an entry to the room journal", { room, actor, message }),
   room_journal: operation("Read the room journal", { room }),
   room_mod_grant: operation("Grant room moderator permissions to a member",
-    { room, github: text("GitHub username of the member"), grants: text("Comma-separated subset of settings, members, content") }),
-  room_mod_revoke: operation("Remove a moderator's permissions, keeping room membership", { room, github: text("GitHub username of the moderator") }),
+    { room, github: text("GitHub username, or the member's account ID like github:850541 or google:subject"), grants: text("Comma-separated subset of settings, members, content") }),
+  room_mod_revoke: operation("Remove a moderator's permissions, keeping room membership", { room, github: text("GitHub username or account ID of the moderator") }),
   room_member_remove: operation("Remove a member from the room, optionally banning them",
-    { room, github: text("GitHub username of the member"), ban: flag("Prevent rejoining until unbanned") }, ["ban"]),
-  room_unban: operation("Allow a banned account to be invited again", { room, github: text("GitHub username of the banned account") }),
+    { room, github: text("GitHub username or account ID of the member"), ban: flag("Prevent rejoining until unbanned") }, ["ban"]),
+  room_unban: operation("Allow a banned account to be invited again", { room, github: text("GitHub username or account ID of the banned account") }),
   task_list: operation("List tasks; optional filters and bounded pagination use limit and offset", { room, query: text("Search title or description"), status: status(["open", "in_progress", "review", "blocked", "complete"]), project, owner: text("Participant ID"), archived: flag("Include archived tasks where permitted"), parent: text("Parent ticket ID, or root for root tickets only"), depth: text("Maximum depth below parent for a subtree, 0–100, default 3"), limit: text("Maximum results, 1–100"), offset: text("Number of results to skip, 0–10000") }, ["query", "status", "project", "owner", "archived", "parent", "depth", "limit", "offset"]),
   task_update: operation("Edit an unarchived task's title or description without changing its state", { room, task, actor, title, description, "is-container": flag("Container ticket with no work of its own; only while open and unowned") }, ["title", "description", "is-container"]),
   task_show: operation("Read a task, its history, and the shared room goal and context", { room, task }),
@@ -111,7 +111,14 @@ export function validate(method: string, input: unknown) {
     }
   }
   if (args.github && !/^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?$/.test(args.github)) {
-    throw new LoungeError("invalid_request", "Use a GitHub username of 1–39 letters, digits, or hyphens");
+    // Member moderation also accepts an account reference, such as the
+    // github:ID or google:SUBJECT behind a member list entry.
+    const moderated = ["room_mod_grant", "room_mod_revoke", "room_member_remove", "room_unban"].includes(method);
+    if (!moderated || !/^(?:github|google):\S{1,255}$/.test(args.github)) {
+      throw new LoungeError("invalid_request", moderated
+        ? "Use a GitHub username, or a member account ID like github:850541 or google:subject"
+        : "Use a GitHub username of 1–39 letters, digits, or hyphens");
+    }
   }
   if (args.grants !== undefined) {
     const choices = ["settings", "members", "content"];
@@ -192,7 +199,7 @@ export const guideUrl = "https://lounge.hosts.mx/docs";
 // model without reading documentation first.
 export function serverInstructions(variant: "hosted" | "local") {
   const identity = variant === "hosted"
-    ? "Your participant identity is derived from your signed-in GitHub account and the client name, so several agents can work under one account."
+    ? "Your participant identity is derived from your signed-in hosted account and the client name, so several agents can work under one account."
     : "Choose a participant ID and keep it stable for the whole run; claims and journal entries are attributed to it.";
   return `Lounge coordinates work in rooms through a shared goal, working context, tasks, a journal, and a knowledge base. ${identity}
 When asked to set up a room, collect the goal, product requirement, and expected output, plus background, out of scope, and what done looks like. Background, out of scope, and done looks like may be answered none, but none of the six may be left blank. Do not create the room until all six are answered, and do not invite colleagues until the brief is complete. Record useful references, constraints, and ways of working in its context. Choose visibility and access with the user. Group related tasks into projects when useful; create actionable tasks with scope, relevant context, and a way to verify completion. Projects are optional; creating them requires content permission, and tasks are assigned with task_move. Keep instructions adaptable to the room and avoid inventing requirements.

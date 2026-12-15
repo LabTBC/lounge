@@ -24,7 +24,8 @@ function start(github = false, browser = false) {
   return spawn(wrangler[0], [...wrangler.slice(1), "dev", "--config", "wrangler.jsonc", ...(browser ? ["../../test/fixtures/oauth-worker.ts"] : []), "--ip", "127.0.0.1", "--port", String(port),
     "--persist-to", dir, "--var", `LOUNGE_TOKEN:${token}`,
     ...(github ? ["--var", "GITHUB_CLIENT_ID:integration-app"] : []),
-    ...(browser ? ["--var", "GITHUB_CLIENT_SECRET:test-secret", "--var", `MCP_OAUTH_ORIGIN:${url}`] : [])], {
+    ...(browser ? ["--var", "GITHUB_CLIENT_SECRET:test-secret", "--var", "GOOGLE_CLIENT_ID:integration-google",
+      "--var", "GOOGLE_CLIENT_SECRET:test-google-secret", "--var", `MCP_OAUTH_ORIGIN:${url}`] : [])], {
     cwd, env: localEnv, detached: true, stdio: browser ? ["ignore", "ignore", "inherit"] : "ignore",
   });
 }
@@ -182,7 +183,7 @@ try {
 
   await stop(worker);
   const roleToken = () => "lounge_" + crypto.randomUUID().replaceAll("-", "") + crypto.randomUUID().replaceAll("-", "");
-  const rolesTokens = { owner: roleToken(), full: roleToken(), content: roleToken(), settings: roleToken(), members: roleToken(), member: roleToken(), joiner: roleToken() };
+  const rolesTokens = { owner: roleToken(), full: roleToken(), content: roleToken(), settings: roleToken(), members: roleToken(), member: roleToken(), joiner: roleToken(), google: roleToken() };
   const tokenDigest = (token: string) => new Bun.CryptoHasher("sha256").update(token).digest("hex");
   const rolesExpiry = Math.floor(Date.now() / 1000) + 600;
   await checked([...wrangler, "d1", "execute", "lounge-prototype", "--local", "--persist-to", dir, "--command", `
@@ -195,7 +196,8 @@ try {
       ('roles-test','606','member','settings',3,'mod-settings'),
       ('roles-test','607','member','members',4,'mod-members'),
       ('roles-test','603','member',NULL,NULL,'plain-member'),
-      ('roles-test','604','banned',NULL,NULL,'banned-user');
+      ('roles-test','604','banned',NULL,NULL,'banned-user'),
+      ('roles-test','google:9001','member',NULL,NULL,'google-member');
     INSERT INTO lounge_tokens (token_hash, github_id, github_login, actor, expires_at) VALUES
       ('${tokenDigest(rolesTokens.owner)}','101','room-owner','github:101:api',${rolesExpiry}),
       ('${tokenDigest(rolesTokens.full)}','601','mod-full','github:601:api',${rolesExpiry}),
@@ -203,7 +205,8 @@ try {
       ('${tokenDigest(rolesTokens.settings)}','606','mod-settings','github:606:api',${rolesExpiry}),
       ('${tokenDigest(rolesTokens.members)}','607','mod-members','github:607:api',${rolesExpiry}),
       ('${tokenDigest(rolesTokens.member)}','603','plain-member','github:603:api',${rolesExpiry}),
-      ('${tokenDigest(rolesTokens.joiner)}','605','self-joiner','github:605:api',${rolesExpiry});
+      ('${tokenDigest(rolesTokens.joiner)}','605','self-joiner','github:605:api',${rolesExpiry}),
+      ('${tokenDigest(rolesTokens.google)}','google:9001','google-member','google:9001:api',${rolesExpiry});
   `], { cwd, env: localEnv });
   worker = start(true);
   await ready(worker, rolesTokens.owner);

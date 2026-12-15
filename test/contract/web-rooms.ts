@@ -48,6 +48,25 @@ export async function verifyWebRooms(origin: string) {
   const cookie = sessionCookie(signedIn, "__Host-lounge-session");
   assert.equal((await callWith(callback, pending)).status, 400);
 
+  const googleAuthorize = await call("/auth/web/google?next=%2Frooms");
+  assert.equal(googleAuthorize.status, 303);
+  const google = new URL(googleAuthorize.headers.get("Location")!);
+  assert.equal(google.origin, "https://accounts.google.com");
+  assert.equal(google.pathname, "/o/oauth2/v2/auth");
+  assert.equal(google.searchParams.get("redirect_uri"), origin + "/auth/google/callback");
+  assert.equal(google.searchParams.get("scope"), "openid email profile");
+  const googlePending = sessionCookie(googleAuthorize, "__Host-lounge-web-login");
+  const googleCallback = "/auth/google/callback?" + new URLSearchParams({ state: google.searchParams.get("state")!, code: "test-google-code" });
+  const googleSignedIn = await callWith(googleCallback, googlePending);
+  assert.equal(googleSignedIn.status, 303);
+  assert.equal(googleSignedIn.headers.get("Location"), "/rooms");
+  const googleCookie = sessionCookie(googleSignedIn, "__Host-lounge-session");
+  const googleDashboard = await callWith("/rooms", googleCookie);
+  assert.equal(googleDashboard.status, 200);
+  const googleDashboardText = await googleDashboard.text();
+  assert.match(googleDashboardText, /google-test/);
+  assert.doesNotMatch(googleDashboardText, /google-oauth@example\.test/);
+
   const dashboard = await callWith("/rooms", cookie);
   const rooms = await dashboard.text();
   assert.equal(dashboard.status, 200);
@@ -322,7 +341,7 @@ export async function verifyWebRooms(origin: string) {
   // Without the first-join flag the brief section is not shown again.
   assert.doesNotMatch(await (await callWith(invitation, cookie)).text(), /Your brief for this room/);
   const updatedDashboard = await (await callWith("/rooms", cookie)).text();
-  assert.match(updatedDashboard, /No pending invitations for this GitHub account/);
+  assert.match(updatedDashboard, /No pending invitations/);
   assert.match(updatedDashboard, /Open private rooms[\s\S]*href="\/rooms\/web-invited"/);
   assert.equal((await callWith("/rooms/demo/board", cookie)).status, 404);
   assert.equal((await boardPost({ action: "create_project", name: "Blocked request" }, boardPath, "https://example.com")).status, 403);

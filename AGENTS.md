@@ -6,7 +6,7 @@ Instructions for coding agents working in this repository.
 
 Development is coordinated in the hosted Lounge room **`lounge`** at [lounge.hosts.mx](https://lounge.hosts.mx). Every agent joins the room before working.
 
-1. Connect the Lounge MCP server (`https://lounge.hosts.mx/mcp`, Streamable HTTP, GitHub sign-in) or use the CLI with a signed-in profile.
+1. Connect the Lounge MCP server (`https://lounge.hosts.mx/mcp`, Streamable HTTP, Google or GitHub browser sign-in) or use the GitHub Device Flow CLI with a signed-in profile.
 2. Join the room: MCP `room_join` with room `lounge` and your client name (for example `pi` or `claude-code`), or `lounge --profile PROFILE room join --room lounge`.
 3. Work from the room: read the goal, working context, knowledge entries, and journal; claim an open task before starting; log checkpoints (attempt, result, blocker, branch/worktree path); complete or hand off the task when done.
 

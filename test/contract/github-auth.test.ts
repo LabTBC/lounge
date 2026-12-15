@@ -13,7 +13,7 @@ function fixtures(includeJoinDates = true, invitationLog?: InvitationLogWriter) 
   db.exec("PRAGMA foreign_keys = ON");
   for (const migration of ["0001_demo.sql", "0002_workflow.sql", "0003_auth.sql", "0004_room_access.sql",
     "0005_web_sessions.sql", "0006_room_activity_attribution.sql", "0007_room_projects.sql", "0008_room_roles.sql",
-    "0009_public_self_join.sql", "0010_room_handles.sql", "0011_room_knowledge.sql", "0013_room_brief.sql", "0014_task_parent.sql", "0015_task_claim_timestamps.sql", ...(includeJoinDates ? [joinDatesMigration] : [])]) {
+    "0009_public_self_join.sql", "0010_room_handles.sql", "0011_room_knowledge.sql", "0013_room_brief.sql", "0014_task_parent.sql", "0015_task_claim_timestamps.sql", "0016_google_oauth.sql", ...(includeJoinDates ? [joinDatesMigration] : [])]) {
     db.exec(readFileSync(join("apps/cloudflare/migrations", migration), "utf8"));
   }
   // The demo room needs a complete brief: room_invite now refuses
@@ -170,6 +170,18 @@ test("GitHub device sign-in issues scoped participant tokens and enforces revoca
     expect((await api(a.token, "room_list")).status).toBe(401);
     f.db.exec("UPDATE lounge_tokens SET expires_at = 0");
     expect((await api(b.token, "room_list")).status).toBe(401);
+  } finally {
+    f.db.close();
+  }
+});
+
+test("a Google-only configuration rejects the shared demo token", async () => {
+  const f = fixtures();
+  try {
+    Object.assign(f.env, { GITHUB_CLIENT_ID: undefined, GOOGLE_CLIENT_ID: "google-app", GOOGLE_CLIENT_SECRET: "google-secret" });
+    const response = await f.request("/v1/operations", { method: "ping", args: {} }, "legacy-demo");
+    expect(response.status).toBe(401);
+    expect(await response.json()).toMatchObject({ code: "unauthorized" });
   } finally {
     f.db.close();
   }

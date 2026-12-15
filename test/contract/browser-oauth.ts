@@ -76,7 +76,7 @@ export async function verifyBrowserOAuth(origin: string) {
   assert.ok(handle);
   const approved = await call("/authorize", {
     method: "POST", headers: { Cookie: cookie(consent, "__Host-oauth-consent-") },
-    body: new URLSearchParams({ handle, decision: "approve" }),
+    body: new URLSearchParams({ handle, decision: "github" }),
   });
   const upstream = await browserDestination(approved);
   assert.equal(upstream.origin, "https://github.com");
@@ -99,6 +99,54 @@ export async function verifyBrowserOAuth(origin: string) {
   const { access_token, refresh_token } = await tokens.json();
   assert.ok(access_token);
   assert.ok(refresh_token);
+
+  const googleConsent = await call("/authorize?" + params);
+  assert.equal(googleConsent.status, 200);
+  const googleConsentBody = await googleConsent.text();
+  assert.match(googleConsentBody, /Continue with Google/);
+  const googleHandle = /name="handle" value="([^"]+)"/.exec(googleConsentBody)?.[1];
+  assert.ok(googleHandle);
+  const googleApproved = await call("/authorize", {
+    method: "POST", headers: { Cookie: cookie(googleConsent, "__Host-oauth-consent-") },
+    body: new URLSearchParams({ handle: googleHandle, decision: "google" }),
+  });
+  const googleUpstream = await browserDestination(googleApproved);
+  assert.equal(googleUpstream.origin, "https://accounts.google.com");
+  assert.equal(googleUpstream.pathname, "/o/oauth2/v2/auth");
+  assert.equal(googleUpstream.searchParams.get("redirect_uri"), origin + "/auth/google/callback");
+  assert.equal(googleUpstream.searchParams.get("response_type"), "code");
+  assert.equal(googleUpstream.searchParams.get("scope"), "openid email profile");
+  assert.equal(googleUpstream.searchParams.get("code_challenge_method"), "S256");
+  const googleCallback = "/auth/google/callback?" + new URLSearchParams({ code: "test-google-code", state: googleUpstream.searchParams.get("state")! });
+  assert.equal((await call(googleCallback)).status, 400);
+  const googleReturned = await call(googleCallback, { headers: { Cookie: cookie(googleApproved, "__Host-oauth-upstream-") } });
+  assert.equal(googleReturned.status, 302);
+  const googleClient = new URL(googleReturned.headers.get("Location")!);
+  assert.equal(googleClient.origin + googleClient.pathname, redirect_uri);
+  const googleCode = googleClient.searchParams.get("code");
+  assert.ok(googleCode);
+  const googleTokens = await call("/oauth/token", {
+    method: "POST", body: new URLSearchParams({ grant_type: "authorization_code", code: googleCode, client_id, redirect_uri, code_verifier, resource: mcp }),
+  });
+  assert.equal(googleTokens.status, 200);
+  const { access_token: googleAccessToken } = await googleTokens.json();
+  assert.ok(googleAccessToken);
+  assert.equal((await rpc(googleAccessToken)).status, 200);
+  const googleCreated = await (await rpc(googleAccessToken, "tools/call", {
+    name: "room_create", arguments: {
+      room: "google-oauth", name: "Google OAuth", goal: "Use Google sign-in",
+      "product-requirement": "Authenticate with Google", "expected-output": "A Google-backed room",
+      background: "Browser OAuth verification", "out-of-scope": "Automatic account linking",
+      "done-looks-like": "The Google account owns and joins the room",
+    },
+  })).json();
+  assert.equal(googleCreated.result.isError, undefined, JSON.stringify(googleCreated));
+  const googleJoined = await (await rpc(googleAccessToken, "tools/call", {
+    name: "room_join", arguments: { room: "google-oauth", name: "Google verification agent" },
+  })).json();
+  const googleMember = JSON.parse(googleJoined.result.content[0].text);
+  assert.equal(googleMember.actor, "google:google-test-subject:test-agent");
+
   const tools = await rpc(access_token);
   assert.equal(tools.status, 200);
   const { result } = await tools.json();
@@ -194,5 +242,5 @@ export async function verifyBrowserOAuth(origin: string) {
   assert.equal(deniedClient.origin + deniedClient.pathname, redirect_uri);
   assert.equal(deniedClient.searchParams.get("error"), "access_denied");
   assert.equal(deniedClient.searchParams.get("state"), "agent-state");
-  console.log("Browser OAuth passed: discovery, registration, consent, GitHub callback, client return, token audience, MCP access, and refresh.");
+  console.log("Browser OAuth passed: discovery, registration, GitHub and Google consent callbacks, client return, token audience, MCP access, and refresh.");
 }

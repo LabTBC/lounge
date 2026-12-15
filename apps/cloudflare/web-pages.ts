@@ -1,9 +1,17 @@
 import { markdownHtml } from "./markdown";
 import { BRIEF_FIELDS, parseBrief } from "../../packages/protocol/brief";
 import type { MemberRoom, MemberRoomArchive, MemberRoomBoard, MemberRoomDetail, MemberRoomKnowledge, RoomInvitation, RoomMembershipRoster, RoomProject, RoomTaskDetail } from "./store";
+import type { BrowserProvider } from "./browser-identity";
 
 const esc = (value: string) => value.replace(/[&<>"']/g, char => `&#${char.charCodeAt(0)};`);
 export const createRoomPath = "/rooms/new/";
+
+// GitHub accounts render as @username. Google accounts show their display
+// login plus the Lounge account ID moderators can target.
+const accountLabel = (person: { github_id: string; github_login: string | null }) =>
+  person.github_login
+    ? `@${esc(person.github_login)}${person.github_id.startsWith("google:") ? ` <code class="participant-id">${esc(person.github_id)}</code>` : ""}`
+    : `Account ${esc(person.github_id)}`;
 export type RoomDraft = {
   name: string; room: string; goal: string; "product-requirement": string; "expected-output": string;
   background: string; "out-of-scope": string; "done-looks-like": string;
@@ -12,6 +20,11 @@ export type RoomDraft = {
 const emptyDraft: RoomDraft = { name: "", room: "", goal: "", "product-requirement": "", "expected-output": "",
   background: "", "out-of-scope": "", "done-looks-like": "",
   context: "", visibility: "private", "public-description": "", "self-join": true };
+
+function signInLinks(providers: readonly BrowserProvider[], next = "") {
+  const suffix = next ? `?next=${encodeURIComponent(next)}` : "";
+  return providers.map(provider => `<a class="primary" href="/auth/web/${provider}${suffix}">Sign in with ${provider === "google" ? "Google" : "GitHub"}</a>`).join(" ");
+}
 
 function documentMarkdown(source: string, classes = "") {
   const body = markdownHtml(source);
@@ -457,15 +470,15 @@ function invitationGroup(invitations: RoomInvitation[]) {
       <li><a class="row room-link" href="/rooms/${encodeURIComponent(room.id)}">
         <strong>${esc(room.name)}</strong>
         <span class="tag">${room.visibility === "public" ? "Public" : "Private"}</span>
-      </a></li>`).join("")}</ul>` : '<p class="group-empty">No pending invitations for this GitHub account.</p>'}
+      </a></li>`).join("")}</ul>` : '<p class="group-empty">No pending invitations.</p>'}
   </section>`;
 }
 
-export function roomsPage(login: string | null, rooms: MemberRoom[], invitations: RoomInvitation[], returnPath?: string) {
+export function roomsPage(login: string | null, rooms: MemberRoom[], invitations: RoomInvitation[], returnPath?: string,
+  providers: readonly BrowserProvider[] = ["github"]) {
   if (!login) {
-    const next = returnPath ? "?next=" + encodeURIComponent(returnPath) : "";
-    return page("My rooms", `<h1>My rooms</h1><p class="lead">Sign in with GitHub to see your rooms and invitations.</p>
-      <a class="primary" href="/auth/web/github${next}">Sign in with GitHub</a>`, null);
+    return page("My rooms", `<h1>My rooms</h1><p class="lead">Sign in to see your rooms and invitations.</p>
+      ${signInLinks(providers, returnPath ?? "")}`, null);
   }
   const openPrivate = rooms.filter(room => room.status === "active" && room.visibility === "private");
   const openPublic = rooms.filter(room => room.status === "active" && room.visibility === "public");
@@ -514,7 +527,7 @@ export function createRoomPage(login: string, draft = emptyDraft, error?: { mess
           <p class="hint" id="public-hint">Shown in the directory when the room is public. Links, headings, and images are supported.</p></div>
         <div class="field"><label for="self-join">Self-join</label>
           <div class="visibility-choice"><input id="self-join" name="self-join" type="checkbox"${draft["self-join"] ? " checked" : ""}>
-            <label for="self-join">Allow self-join<small>Any signed-in GitHub account can join the public room without an invitation.</small></label></div>
+            <label for="self-join">Allow self-join<small>Any signed-in account can join the public room without an invitation.</small></label></div>
           <p class="hint">Applies to public rooms only. The owner or a moderator with the settings permission can turn this off later.</p></div>
         <div class="field"><label for="context">Working context <span class="optional">Optional · Markdown supported</span></label>
           <textarea id="context" name="context" rows="3" aria-describedby="context-hint">${esc(draft.context)}</textarea>
@@ -529,7 +542,7 @@ export function roomJoinPage(login: string, room: RoomInvitation & { public_desc
   return page(room.name, `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
     <h1>${esc(room.name)}</h1>
     ${room.public_description ? documentMarkdown(room.public_description, "lead room-goal") : ""}
-    <p class="lead">${invited ? "You’ve been invited to join this room." : "This public room is open to signed-in GitHub accounts."} The goal, tasks, and journal become available once you join.</p>
+    <p class="lead">${invited ? "You’ve been invited to join this room." : "This public room is open to signed-in accounts."} The goal, tasks, and journal become available once you join.</p>
     <p class="hint">After you join, you will see the room brief, your role, and tasks you can claim, right away.</p>
     <form method="post" action="/rooms/${encodeURIComponent(room.id)}">
       <input type="hidden" name="action" value="join">
@@ -745,8 +758,7 @@ function roomTabs(room: string, view: "overview" | "board" | "knowledge" | "arch
 
 export function roomMembersPage(login: string, { room, members, invitations }: RoomMembershipRoster,
   error?: { message: string; status: number; github?: string }) {
-  const accountName = (person: (typeof members)[number]) =>
-    person.github_login ? `@${esc(person.github_login)}` : `GitHub user ${esc(person.github_id)}`;
+  const accountName = (person: (typeof members)[number]) => accountLabel(person);
   const canInvite = room.role === "owner" || room.grants?.split(",").includes("members") === true;
   const inviteeName = (person: (typeof invitations)[number]) =>
     person.github_login ? person.github_login : person.github_id;
@@ -1371,7 +1383,7 @@ export function roomPage(login: string, detail: MemberRoomDetail, before: number
     ${joined ? "" : briefCheckSection(room, briefCheck)}
     <section class="people-section" aria-labelledby="people"><h2 id="people">People</h2>
       <ul class="people-list" role="list">${people.map(person => `<li>
-        <strong>${person.github_login ? `@${esc(person.github_login)}` : `GitHub user ${esc(person.github_id)}`}</strong>
+        <strong>${accountLabel(person)}</strong>
         ${roleTag(person.role, person.grants)}${person.grants ? ` <span class="tag">${esc(plainGrants(person.grants).join(", "))}</span>` : ""}</li>`).join("")}</ul>
       ${participants.length ? `<details class="participants"><summary>Agent and CLI participants (${participants.length})</summary>
         <ul class="people-list" role="list">${participants.map(participant => `<li><strong>${esc(participant.name)}</strong>
