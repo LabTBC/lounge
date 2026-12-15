@@ -11,7 +11,7 @@ export async function verifyWebRooms(origin: string) {
   const call = (path: string, init?: RequestInit) => fetch(origin + path, { ...init, redirect: "manual" });
   const callWith = (path: string, cookie: string) => call(path, { headers: { Cookie: cookie } });
   const locked = await call("/rooms/web-owned");
-  assert.match(await locked.text(), /Sign in with GitHub/);
+  assert.match(await locked.text(), /href="\/auth\/web\/sign-in[^"]*">Sign in<\/a>/);
   assert.equal(locked.headers.get("Cache-Control"), "no-store");
   const docsPageResponse = await call("/docs");
   assert.equal(docsPageResponse.status, 200);
@@ -67,6 +67,22 @@ export async function verifyWebRooms(origin: string) {
   assert.match(googleDashboardText, /google-test/);
   assert.doesNotMatch(googleDashboardText, /google-oauth@example\.test/);
 
+  // One Sign in control opens the provider choice and preserves the return
+  // path; a signed-in visitor is sent straight to My rooms.
+  const chooser = await call("/auth/web/sign-in");
+  assert.equal(chooser.status, 200);
+  const chooserBody = await chooser.text();
+  assert.match(chooserBody, /Choose how you want to sign in\./);
+  assert.match(chooserBody, /href="\/auth\/web\/google">Continue with Google<\/a>/);
+  assert.match(chooserBody, /href="\/auth\/web\/github">Continue with GitHub<\/a>/);
+  const chooserNext = await (await call("/auth/web/sign-in?next=%2Frooms%2Fnew%2F")).text();
+  assert.ok(chooserNext.includes('href="/auth/web/google?next=%2Frooms%2Fnew%2F"'));
+  assert.ok(chooserNext.includes('href="/auth/web/github?next=%2Frooms%2Fnew%2F"'));
+  assert.equal((await call("/auth/web/sign-in", { method: "POST" })).status, 405);
+  const chooserSignedIn = await callWith("/auth/web/sign-in", cookie);
+  assert.equal(chooserSignedIn.status, 303);
+  assert.equal(chooserSignedIn.headers.get("Location"), "/rooms");
+
   const dashboard = await callWith("/rooms", cookie);
   const rooms = await dashboard.text();
   assert.equal(dashboard.status, 200);
@@ -113,7 +129,7 @@ export async function verifyWebRooms(origin: string) {
   assert.match(roomHtml, /Your role in this room[\s\S]*Owner[\s\S]*You own this room/);
   assert.match(roomHtml, /@teammate[\s\S]*Contributor/);
   assert.match(await (await callWith("/rooms/web-member", cookie)).text(), /Your role in this room[\s\S]*Moderator[\s\S]*manage tasks and projects/);
-  assert.match(await (await call("/rooms/web-owned/tasks/web-task")).text(), /Sign in with GitHub/);
+  assert.match(await (await call("/rooms/web-owned/tasks/web-task")).text(), /href="\/auth\/web\/sign-in\?next=[^"]*">Sign in<\/a>/);
   const taskResponse = await callWith("/rooms/web-owned/tasks/web-task", cookie);
   assert.equal(taskResponse.status, 200);
   const taskHtml = await taskResponse.text();
@@ -649,6 +665,6 @@ export async function verifyWebRooms(origin: string) {
   assert.equal(foreign.status, 403);
   const signedOut = await call("/auth/web/sign-out", { method: "POST", headers: { Cookie: cookie, Origin: origin } });
   assert.equal(signedOut.status, 303);
-  assert.match(await (await callWith("/rooms", cookie)).text(), /Sign in with GitHub/);
+  assert.match(await (await callWith("/rooms", cookie)).text(), /href="\/auth\/web\/sign-in">Sign in<\/a>/);
   console.log("Web rooms passed: sign-in, invitations, membership roster, room creation and renaming, board projects and tasks, nested ticket tree, and sign-out.");
 }

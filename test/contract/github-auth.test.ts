@@ -476,6 +476,10 @@ test("homepage selects the first action from a current web session", async () =>
     const anonymous = await (await worker.fetch(new Request(url), env)).text();
     expect(anonymous).toMatch(/<header>[\s\S]*?href="\/auth\/web\/github">Sign in with GitHub<\/a>[\s\S]*?<\/header>/);
     expect(anonymous).toContain('<a class="primary" href="/auth/web/github">Sign in with GitHub</a>');
+    const choice = await worker.fetch(new Request(new URL("/auth/web/sign-in", url)), env);
+    expect(choice.status).toBe(303);
+    expect(choice.headers.get("Location")).toBe("/auth/web/github");
+    expect((await worker.fetch(new Request(new URL("/auth/web/sign-in", url), { method: "POST" }), env)).status).toBe(405);
 
     db.query("INSERT INTO web_sessions VALUES (?, ?, ?, ?)").run(
       await hash(token), "103", "teammate", Math.floor(Date.now() / 1000) + 600,

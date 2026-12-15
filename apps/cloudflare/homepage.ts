@@ -10,13 +10,14 @@ function escapeText(text: string) {
   return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 
-function signInLink(provider: BrowserProvider, primary = false) {
-  const name = provider === "google" ? "Google" : "GitHub";
-  return `<a${primary ? ' class="primary"' : ""} href="/auth/web/${provider}">Sign in with ${name}</a>`;
-}
-
-function signInLinks(providers: readonly BrowserProvider[], primaryFirst = false) {
-  return providers.map((provider, index) => signInLink(provider, primaryFirst && index === 0)).join(" ");
+// One sign-in control: with several providers it opens the chooser; with a
+// single provider it links straight through.
+function signInLink(providers: readonly BrowserProvider[], primary = false) {
+  if (providers.length === 1) {
+    const name = providers[0] === "google" ? "Google" : "GitHub";
+    return `<a${primary ? ' class="primary"' : ""} href="/auth/web/${providers[0]}">Sign in with ${name}</a>`;
+  }
+  return `<a${primary ? ' class="primary"' : ""} href="/auth/web/sign-in">Sign in</a>`;
 }
 
 function roomDirectory(rooms: readonly PublicRoom[] | null) {
@@ -34,7 +35,7 @@ function roomDirectory(rooms: readonly PublicRoom[] | null) {
 function html(browserOAuth: boolean, rooms: readonly PublicRoom[] | null, account: WebAccount | null,
   providers: readonly BrowserProvider[]) {
   let firstStep = '<a class="primary" href="#connect">Connect an agent</a>';
-  const signInPrompt = providers.length ? signInLinks(providers) : "Use the CLI sign-in below";
+  const signInPrompt = providers.length ? signInLink(providers) : "Use the CLI sign-in below";
   let accountNav = "";
   if (account) {
     firstStep = `<a class="primary" href="${createRoomPath}">Create a room</a>`;
@@ -45,8 +46,8 @@ function html(browserOAuth: boolean, rooms: readonly PublicRoom[] | null, accoun
       ${identity}
       <form method="post" action="/auth/web/sign-out"><button type="submit">Sign out</button></form>`;
   } else if (browserOAuth) {
-    firstStep = signInLinks(providers, true);
-    accountNav = signInLinks(providers);
+    firstStep = signInLink(providers, true);
+    accountNav = signInLink(providers);
   }
   return `<!doctype html>
 <html lang="en">

@@ -21,9 +21,23 @@ const emptyDraft: RoomDraft = { name: "", room: "", goal: "", "product-requireme
   background: "", "out-of-scope": "", "done-looks-like": "",
   context: "", visibility: "private", "public-description": "", "self-join": true };
 
-function signInLinks(providers: readonly BrowserProvider[], next = "") {
+// One sign-in control: with several providers it opens the chooser.
+function signInLink(providers: readonly BrowserProvider[], next = "") {
   const suffix = next ? `?next=${encodeURIComponent(next)}` : "";
-  return providers.map(provider => `<a class="primary" href="/auth/web/${provider}${suffix}">Sign in with ${provider === "google" ? "Google" : "GitHub"}</a>`).join(" ");
+  if (providers.length === 1) {
+    return `<a class="primary" href="/auth/web/${providers[0]}${suffix}">Sign in with ${providers[0] === "google" ? "Google" : "GitHub"}</a>`;
+  }
+  return `<a class="primary" href="/auth/web/sign-in${suffix}">Sign in</a>`;
+}
+
+export function signInChoicePage(providers: readonly BrowserProvider[], returnPath = "") {
+  const suffix = returnPath ? `?next=${encodeURIComponent(returnPath)}` : "";
+  const options = providers.map(provider =>
+    `<a class="primary" href="/auth/web/${provider}${suffix}">Continue with ${provider === "google" ? "Google" : "GitHub"}</a>`).join("");
+  return page("Sign in", `<h1>Sign in to Lounge</h1>
+    <p class="lead">Choose how you want to sign in.</p>
+    <div class="form-actions">${options}</div>
+    <p class="hint">Room invitations go to GitHub accounts. To accept one, sign in with the invited GitHub account.</p>`, null);
 }
 
 function documentMarkdown(source: string, classes = "") {
@@ -478,7 +492,7 @@ export function roomsPage(login: string | null, rooms: MemberRoom[], invitations
   providers: readonly BrowserProvider[] = ["github"]) {
   if (!login) {
     return page("My rooms", `<h1>My rooms</h1><p class="lead">Sign in to see your rooms and invitations.</p>
-      ${signInLinks(providers, returnPath ?? "")}`, null);
+      ${signInLink(providers, returnPath ?? "")}`, null);
   }
   const openPrivate = rooms.filter(room => room.status === "active" && room.visibility === "private");
   const openPublic = rooms.filter(room => room.status === "active" && room.visibility === "public");
