@@ -1,5 +1,9 @@
 # Lounge progress
 
+## 2026-12-15
+
+- Consolidated web sign-in into one control. The homepage and My rooms now show a single **Sign in** button that opens a provider choice (`/auth/web/sign-in`) between Google and GitHub, preserving the return path; signed-in visitors are sent straight to My rooms. Deployments with a single configured provider keep linking directly to that provider, and the MCP consent screen is unchanged.
+
 ## 2026-12-14
 
 - Added Google browser OAuth for the hosted web dashboard and OAuth-capable MCP clients. The provider picker uses authorization code flow with PKCE and Google OpenID Connect (`openid`, `email`, `profile`). Lounge verifies the Google email but never stores or displays it: the account ID is the provider-scoped Google subject and the room-visible login is a stable label derived from the profile name. Google and GitHub accounts are deliberately not auto-linked by email. Google users can create rooms and self-join public rooms; private invitations and the CLI Device Flow remain GitHub based. Member moderation (`room_mod_grant`, `room_mod_revoke`, `room_member_remove`, `room_unban`) now accepts a Lounge account ID like `github:850541` or `google:SUBJECT` so Google members can be moderated exactly like GitHub members, and a Google-only configuration no longer keeps the shared demo token. Migration `0016` records the selected provider for web sign-in requests.

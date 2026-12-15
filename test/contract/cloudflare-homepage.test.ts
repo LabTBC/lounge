@@ -49,10 +49,12 @@ test("homepage start here tells a signed-in creator they are already signed in",
   expect(html).toContain('href="/rooms">Open My rooms</a>');
 });
 
-test("homepage exposes every configured browser sign-in provider", async () => {
+test("homepage consolidates browser sign-in into one provider choice", async () => {
   const html = await homepage(true, [], null, ["github", "google"]).text();
-  expect(html).toContain('href="/auth/web/github">Sign in with GitHub</a>');
-  expect(html).toContain('href="/auth/web/google">Sign in with Google</a>');
+  expect(html).toContain('class="primary" href="/auth/web/sign-in">Sign in</a>');
+  expect(html).toContain('href="/auth/web/sign-in">Sign in</a>');
+  expect(html).not.toContain('href="/auth/web/github"');
+  expect(html).not.toContain('href="/auth/web/google"');
   expect(html).toContain("choose Google or GitHub");
 });
 

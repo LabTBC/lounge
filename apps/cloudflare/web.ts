@@ -6,7 +6,7 @@ import { homepage } from "./homepage";
 import type { OAuthEnv } from "./mcp-oauth";
 import { createInvitationDiagnostics, writeInvitationLog, type InvitationLogWriter } from "./observability";
 import { archiveBoardTask, createBoardTask, createRoomProject, claimBoardTask, execute, findRoomHandle, joinableRoom, memberRooms, memberRoomArchive, memberRoomBoard, memberRoomDetail, memberRoomKnowledge, memberRoomTask, moveBoardTask, noteRoomTask, ownerRoomSettings, pendingRoomInvitations, publicRooms, restoreBoardTask, reviewRoomTask, roomMembershipRoster, setBoardTaskStatus, statusBoardTask, unblockBoardTask, type BoardStatus, type D1 } from "./store";
-import { createRoomPage, createRoomPath, docsPage, policyPage, roomArchivePage, roomArchiveUrl, roomJoinPage, roomMembersPage, roomBoardPage, roomBoardUrl, roomKnowledgePage, roomKnowledgeUrl, roomPage, roomSettingsPage, roomTaskPage, roomsPage, webMessage, type RoomDraft } from "./web-pages";
+import { createRoomPage, createRoomPath, docsPage, policyPage, roomArchivePage, roomArchiveUrl, roomJoinPage, roomMembersPage, roomBoardPage, roomBoardUrl, roomKnowledgePage, roomKnowledgeUrl, roomPage, roomSettingsPage, roomTaskPage, roomsPage, signInChoicePage, webMessage, type RoomDraft } from "./web-pages";
 
 // Loaded lazily so unit tests that import the web graph never parse markdown;
 // the wrangler Text rule bundles docs/README.md into the Worker as text.
@@ -337,7 +337,8 @@ const publicPolicyPaths = new Set(["/privacy", "/terms"]);
 
 export function isWebRequest(url: URL) {
   return publicPolicyPaths.has(url.pathname) || url.pathname === "/rooms" || url.pathname === "/docs" || url.pathname.startsWith("/rooms/") ||
-    url.pathname === "/auth/web/github" || url.pathname === "/auth/web/google" || url.pathname === "/auth/web/sign-out" ||
+    url.pathname === "/auth/web/github" || url.pathname === "/auth/web/google" || url.pathname === "/auth/web/sign-in" ||
+    url.pathname === "/auth/web/sign-out" ||
     (browserProviderForCallbackPath(url.pathname) !== null && url.searchParams.get("state")?.startsWith(statePrefix));
 }
 
@@ -383,6 +384,21 @@ export async function handleWeb(
           await hash(state), await hash(verifier), returnPath, now() + loginLifetime, signInProvider),
       ]);
       return redirect(await browserAuthorizeUrl(signInProvider, env, callback, state, verifier), [setCookie(loginCookie, verifier, loginLifetime)]);
+    }
+
+    if (path === "/auth/web/sign-in") {
+      // One Sign in control: a signed-in visitor goes to My rooms, a single
+      // provider links straight through, and several providers get a choice.
+      const next = url.searchParams.get("next") ?? "";
+      const returnPath = roomPath.test(next) || next === createRoomPath ? next : "";
+      if (sessionHash && await db.prepare("SELECT github_id FROM web_sessions WHERE token_hash = ? AND expires_at > ?")
+        .bind(sessionHash, now()).first()) {
+        return redirect("/rooms");
+      }
+      if (providers.length === 1) {
+        return redirect(`/auth/web/${providers[0]}${returnPath ? `?next=${encodeURIComponent(returnPath)}` : ""}`);
+      }
+      return signInChoicePage(providers, returnPath);
     }
 
     if (callbackProvider) {
