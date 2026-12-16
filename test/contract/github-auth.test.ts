@@ -121,12 +121,28 @@ test("GitHub device sign-in issues scoped participant tokens and enforces revoca
     expect((await api(b.token, "task_list", { room: "demo" })).status).toBe(403);
     expect((await api(b.token, "room_join", { room: "demo" })).status).toBe(403);
     expect((await api(a.token, "room_invite", { room: "demo", github: "user-102" })).status).toBe(200);
+    const init = await f.request("/mcp", {
+      jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25" },
+    }, b.token);
+    const { instructions } = (await init.json()).result;
+    expect(instructions).toContain("room_invitations");
+    expect(instructions).toContain("Join only when the user asks");
+    expect(instructions).toContain("one useful next step");
+    expect(instructions).toContain("one-time invitation link (room_invite_link_create)");
+    const pending = await f.request("/mcp", {
+      jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "room_invitations", arguments: {} },
+    }, b.token);
+    expect(JSON.parse((await pending.json()).result.content[0].text)).toMatchObject({ invitations: [{ id: "demo" }] });
+    expect((await api(b.token, "task_list", { room: "demo" })).status).toBe(403);
     const list = await f.request("/mcp", { jsonrpc: "2.0", id: 1, method: "tools/list" }, b.token);
     expect((await list.json()).result.tools.find(x => x.name === "task_status").inputSchema.properties.actor).toBeUndefined();
     const join = await f.request("/mcp", {
       jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "room_join", arguments: { room: "demo" } },
     }, b.token);
-    expect(JSON.parse((await join.json()).result.content[0].text).actor).toBe(b.actor);
+    expect(JSON.parse((await join.json()).result.content[0].text)).toMatchObject({
+      actor: b.actor,
+      brief: { goal: expect.any(String), role: "contributor", openTasks: expect.any(Array) },
+    });
     expect((await api(b.token, "task_status", { room: "demo", task, status: "blocked", message: "Waiting for owner; next action: ask owner" })).status).toBe(409);
     expect((await api(a.token, "task_status", { room: "demo", task, status: "blocked", message: "Waiting for owner; next action: ask owner" })).status).toBe(200);
     const history = (await (await api(b.token, "room_journal", { room: "demo" })).json()).result.entries;
