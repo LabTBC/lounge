@@ -85,7 +85,11 @@ Select **Create room** to start an open cloud room. Supply a name, room ID, and 
 
 Room owners can use **Settings** to edit the display name or the unique room handle used in links and the public directory. Handles use letters, numbers, underscores, and hyphens, start with a letter or number, and are stored in lowercase. Old handles stay reserved for the room and continue to work. From an authenticated hosted CLI or MCP client, update the handle with `room update --room OLD --handle NEW` or the equivalent `room_update` tool call.
 
-The dashboard uses the configured browser providers: `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` with `/auth/github/callback`, and optionally `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` with `/auth/google/callback`. Both use `MCP_OAUTH_ORIGIN` as their canonical origin. Apply the D1 migrations before deploying. D1 stores hashed browser session tokens and single-use sign-in requests. Web sessions expire after seven days and signing out revokes the session. CLI and MCP credentials use their existing flows.
+The dashboard uses the configured browser providers: `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` with `/auth/github/callback`, and optionally `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` with `/auth/google/callback`. Both use `MCP_OAUTH_ORIGIN` as their canonical origin. Apply the D1 migrations before deploying. D1 stores hashed browser session tokens and single-use sign-in requests. Web sessions expire after seven days and signing out revokes the session. The **account** page lists the sign-in methods linked to the signed-in account. CLI and MCP credentials use their existing flows.
+
+### Account linking configuration
+
+GitHub sign-in (browser and Device Flow) requests `user:email` and reads the authenticated verified primary email during sign-in; a GitHub OAuth app update may ask existing users to re-approve the new scope. Email-based linking activates only when the optional `ACCOUNT_LINK_EMAIL_HMAC_KEY` Worker secret is set to a random value of at least 16 characters (`wrangler secret put ACCOUNT_LINK_EMAIL_HMAC_KEY`): Lounge stores only a versioned HMAC fingerprint of the normalized verified email, never the address itself, and without the secret fingerprints stay empty and no matching happens. My rooms → account lists linked methods; two existing accounts that prove the same email always stop for manual review instead of merging.
 
 ## Diagnose room invitations
 

@@ -1,3 +1,5 @@
+import type { VerifiedEmail } from "./accounts";
+
 type GoogleConfig = { GOOGLE_CLIENT_ID?: string; GOOGLE_CLIENT_SECRET?: string };
 
 export const googleCallbackPath = "/auth/google/callback";
@@ -55,7 +57,11 @@ export async function googleIdentity(fetcher: typeof fetch, env: GoogleConfig, r
   // in SQLite GLOB prefixes for actor ownership checks. `:` is already
   // percent-encoded, so the ID stays a single segment in actor IDs.
   const accountId = `google:${encodeURIComponent(user.sub).replaceAll("*", "%2A")}`;
-  return { accountId, login: googleLogin(user.name, user.sub) };
+  // The verified OpenID email is transient: it flows to the in-memory
+  // account resolver for fingerprint matching and nowhere else. The stable
+  // provider identifier is the `sub`, never the email.
+  const email: VerifiedEmail = { kind: "verified-email", value: user.email };
+  return { accountId, login: googleLogin(user.name, user.sub), email };
 }
 
 export async function googleAuthorizeUrl(env: GoogleConfig, callback: string, state: string, verifier: string) {

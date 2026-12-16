@@ -1,8 +1,12 @@
+import type { VerifiedEmail } from "./accounts";
 import { GitHubSignInError, githubAuthorizeUrl, githubCallbackPath, githubIdentity } from "./github-browser";
 import { GoogleSignInError, googleAuthorizeUrl, googleCallbackPath, googleIdentity } from "./google-browser";
 
 export type BrowserProvider = "github" | "google";
-export type BrowserIdentity = { accountId: string; login: string; provider: BrowserProvider };
+// The email is transient: it exists only between the provider exchange and
+// the account resolver, and must never be persisted, rendered, logged, or
+// placed in MCP/session/token props.
+export type BrowserIdentity = { accountId: string; login: string; provider: BrowserProvider; email: VerifiedEmail | null };
 export type BrowserIdentityEnv = {
   GITHUB_CLIENT_ID?: string;
   GITHUB_CLIENT_SECRET?: string;
@@ -41,10 +45,10 @@ export async function browserIdentity(provider: BrowserProvider, fetcher: typeof
   redirectUri: string, code: string, verifier: string): Promise<BrowserIdentity> {
   if (provider === "google") {
     const user = await googleIdentity(fetcher, env, redirectUri, code, verifier);
-    return { ...user, provider };
+    return { accountId: user.accountId, login: user.login, provider, email: user.email };
   }
   const user = await githubIdentity(fetcher, env, redirectUri, code, verifier);
-  return { accountId: user.githubId, login: user.login, provider };
+  return { accountId: user.githubId, login: user.login, provider, email: user.email };
 }
 
 export function isBrowserSignInError(error: unknown): error is GitHubSignInError | GoogleSignInError {

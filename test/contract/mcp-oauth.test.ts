@@ -24,7 +24,7 @@ function applyMigrations(db: Database) {
     "0005_web_sessions.sql", "0006_room_activity_attribution.sql", "0007_room_projects.sql", "0008_room_roles.sql",
     "0009_public_self_join.sql", "0010_room_handles.sql", "0011_room_knowledge.sql", "0012_room_member_join_dates.sql",
     "0013_room_brief.sql", "0014_task_parent.sql", "0015_task_claim_timestamps.sql", "0016_google_oauth.sql",
-    "0017_room_invite_links.sql"]) {
+    "0017_room_invite_links.sql", "0018_account_linking.sql"]) {
     db.exec(readFileSync(join("apps/cloudflare/migrations", migration), "utf8"));
   }
 }
@@ -83,6 +83,7 @@ function fixtures() {
     const url = String(input instanceof Request ? input.url : input);
     if (url === "https://github.com/login/oauth/access_token") return Response.json({ access_token: "test-github-access-token" });
     if (url === "https://api.github.com/user") return Response.json({ id: 501, login: "oauth-test" });
+    if (url === "https://api.github.com/user/emails") return Response.json([{ email: "grant-owner@example.test", verified: true, primary: true }]);
     throw new Error(`Unexpected fetch: ${url}`);
   }) as typeof fetch;
   const worker = createWorker(identityFetch);

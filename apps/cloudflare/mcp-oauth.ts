@@ -1,7 +1,8 @@
 import {
   AuthorizationError, OAuthAuthorizationServer, OAuthError, OAuthResourceServer,
-  authorizationErrorRedirect, insufficientScope, type ConsentDescription,
+  authorizationErrorRedirect, insufficientScope, type AuthRequest, type ConsentDescription,
 } from "@cloudflare/workers-oauth-provider";
+import { providerIdentity, resolveHostedIdentity } from "./accounts";
 import { accountActor, type AuthEnv, type Identity } from "./auth";
 import { browserAuthorizeUrl, browserCallbackPath, browserIdentity, browserProviderForCallbackPath,
   browserProviderLabel, browserProviders, isBrowserSignInError, type BrowserProvider } from "./browser-identity";
@@ -67,22 +68,36 @@ function agentLabel(clientName: string | undefined) {
 
 // Grants persisted before the provider-neutral identity refactor kept props
 // as { actor, githubId, login }; current grants persist Identity
-// { actor, accountId, login }. Normalize the legacy GitHub-only shape so
-// existing grants keep working, and refuse anything else instead of handing
-// a partial identity to D1-bound operations (a legacy grant reached room_list
-// with accountId undefined and failed with D1_TYPE_ERROR).
+// { actor, accountId, login, provider? }. Normalize the legacy GitHub-only
+// shape so existing grants keep working, and refuse anything else instead of
+// handing a partial identity to D1-bound operations (a legacy grant reached
+// room_list with accountId undefined and failed with D1_TYPE_ERROR).
 function identityFromProps(props: unknown): Identity {
   const invalid = "Saved sign-in identity is not recognized. Reconnect Lounge to refresh this grant.";
   if (!props || typeof props !== "object" || Array.isArray(props)) {
     throw new OAuthError("invalid_token", { description: invalid });
   }
-  const saved = props as { actor?: unknown; accountId?: unknown; githubId?: unknown; login?: unknown };
+  const saved = props as { actor?: unknown; accountId?: unknown; githubId?: unknown; login?: unknown; provider?: unknown };
   const accountId = typeof saved.accountId === "string" && saved.accountId ? saved.accountId
     : typeof saved.githubId === "string" && saved.githubId ? saved.githubId : null;
   if (!accountId || typeof saved.actor !== "string" || !saved.actor || typeof saved.login !== "string" || !saved.login) {
     throw new OAuthError("invalid_token", { description: invalid });
   }
-  return { actor: saved.actor, accountId, login: saved.login };
+  return { actor: saved.actor, accountId, login: saved.login,
+    ...(saved.provider === "github" || saved.provider === "google" ? { provider: saved.provider } : {}) };
+}
+
+// Rebuilds the original /authorize request so a linking confirmation can
+// restart the MCP connection after the canonical account is resolved.
+function authorizeRestartUrl(request: AuthRequest) {
+  const params = new URLSearchParams({
+    response_type: request.responseType, client_id: request.clientId, redirect_uri: request.redirectUri,
+    scope: request.scope.join(" "), state: request.state,
+  });
+  if (request.codeChallenge) params.set("code_challenge", request.codeChallenge);
+  if (request.codeChallengeMethod) params.set("code_challenge_method", request.codeChallengeMethod);
+  if (request.resource) params.set("resource", request.resource);
+  return `/authorize?${params.toString()}`;
 }
 
 export function createBrowserOAuth(
@@ -156,8 +171,33 @@ export function createBrowserOAuth(
         step = "browser_identity";
         const callback = origin + browserCallbackPath(callbackProvider);
         const user = await browserIdentity(callbackProvider, fetcher, env, callback, code, upstream.data.verifier);
+        // Resolve through the canonical account layer. The provider email is
+        // transient and lives only inside the resolver; props, grants, and
+        // logs never carry it.
+        const resolved = await resolveHostedIdentity(env.DB, env, providerIdentity(user));
+        if (resolved.status === "email_unverified") {
+          return render("Verified email required",
+            `<p>Lounge could not confirm a verified primary email from your ${browserProviderLabel(callbackProvider)} sign-in, so it cannot create a new Lounge account. Existing accounts keep working: open <a href="/rooms">My rooms</a>, check the approved scopes for Lounge in your provider settings, and reconnect your agent.</p>`,
+            upstream.headers, 400);
+        }
+        if (resolved.status === "email_conflict") {
+          return render("Sign-in matches a different account",
+            "<p>The verified email on this sign-in already belongs to another Lounge account. For safety, Lounge will not link or merge accounts by itself. Sign in with the matching method, or contact the maintainer if both accounts are yours.</p>",
+            upstream.headers, 409);
+        }
+        if (resolved.status === "link_required") {
+          // Do not mint a duplicate account and do not complete the grant
+          // for an unconfirmed identity. The web confirmation flow proves
+          // both sides and preserves the original /authorize request; after
+          // confirmation the flow restarts and resolves to one account.
+          const restart = authorizeRestartUrl(upstream.request);
+          return redirect(`/auth/link/${resolved.linkToken}?return=${encodeURIComponent(restart)}`, upstream.headers);
+        }
         const client = await oauth.describeConsent(upstream.request).catch(() => null);
-        const identity: Identity = { ...user, actor: accountActor(user.accountId, agentLabel(client?.clientName)) };
+        const identity: Identity = {
+          actor: accountActor(resolved.accountId, agentLabel(client?.clientName)),
+          accountId: resolved.accountId, login: resolved.login, provider: callbackProvider,
+        };
         // The provider encodes `userId:grantId:secret` in its authorization
         // code, so its user ID cannot contain a colon. Keep the persisted
         // provider-scoped Lounge account ID unchanged in encrypted props.

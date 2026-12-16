@@ -23,14 +23,19 @@ function fetcher(profile: object): typeof fetch {
 test("Google browser identity uses a name-derived login and keeps the email private", async () => {
   const identity = await googleIdentity(fetcher({ sub: "user/with?reserved*", email: "person@example.test", email_verified: true, name: "Maria Garcia" }),
     env, "https://lounge.example/auth/google/callback", "test-code", "test-verifier");
-  expect(identity).toEqual({ accountId: "google:user%2Fwith%3Freserved%2A", login: "maria-garcia" });
-  expect(JSON.stringify(identity)).not.toContain("person@example.test");
+  // The verified email is transient: the stable fields carry the account id
+  // and label, and serialization of those fields never includes the email.
+  expect(identity.accountId).toBe("google:user%2Fwith%3Freserved%2A");
+  expect(identity.login).toBe("maria-garcia");
+  expect(JSON.stringify({ accountId: identity.accountId, login: identity.login })).not.toContain("person@example.test");
+  expect(identity.email?.value).toBe("person@example.test");
 });
 
 test("Google browser identity falls back to a stable label without a name", async () => {
   const identity = await googleIdentity(fetcher({ sub: "We:ird*Subject", email: "person@example.test", email_verified: true }),
     env, "https://lounge.example/auth/google/callback", "test-code", "test-verifier");
-  expect(identity).toEqual({ accountId: "google:We%3Aird%2ASubject", login: "google-user-weirdsubject" });
+  expect(identity.accountId).toBe("google:We%3Aird%2ASubject");
+  expect(identity.login).toBe("google-user-weirdsubject");
 });
 
 test("Google browser identity rejects an unverified email profile", async () => {

@@ -1,12 +1,16 @@
 import { LoungeError, validate } from "../../packages/protocol";
 import { accountActor, accountProvider, hash } from "./auth";
+import { attachPendingIdentity, findPendingLinkRequest, linkedIdentities, providerIdentity, providerLabel,
+  resolveHostedIdentity } from "./accounts";
 import { browserAuthorizeUrl, browserCallbackPath, browserIdentity, browserProviderForCallbackPath, browserProviders,
   type BrowserProvider } from "./browser-identity";
 import { homepage } from "./homepage";
 import type { OAuthEnv } from "./mcp-oauth";
 import { createInvitationDiagnostics, writeInvitationLog, type InvitationLogWriter } from "./observability";
 import { archiveBoardTask, createBoardTask, createRoomProject, claimBoardTask, execute, findRoomHandle, joinableRoom, memberRooms, memberRoomArchive, memberRoomBoard, memberRoomDetail, memberRoomKnowledge, memberRoomTask, moveBoardTask, noteRoomTask, ownerRoomSettings, pendingRoomInvitations, previewRoomInviteLink, publicRooms, redeemRoomInviteLink, restoreBoardTask, reviewRoomTask, roomInviteLinks, roomMembershipRoster, setBoardTaskStatus, statusBoardTask, unblockBoardTask, type BoardStatus, type D1 } from "./store";
-import { createRoomPage, createRoomPath, docsPage, inviteAcceptPage, inviteLinkCreatedPage, inviteSignInPage, policyPage, roomArchivePage, roomArchiveUrl, roomJoinPage, roomMembersPage, roomBoardPage, roomBoardUrl, roomKnowledgePage, roomKnowledgeUrl, roomPage, roomSettingsPage, roomTaskPage, roomsPage, signInChoicePage, webMessage, type RoomDraft } from "./web-pages";
+import { accountPage, createRoomPage, createRoomPath, docsPage, inviteAcceptPage, inviteLinkCreatedPage, inviteSignInPage, linkConfirmPage,
+  linkStartPage, policyPage, roomArchivePage, roomArchiveUrl, roomJoinPage, roomMembersPage, roomBoardPage, roomBoardUrl, roomKnowledgePage,
+  roomKnowledgeUrl, roomPage, roomSettingsPage, roomTaskPage, roomsPage, signInChoicePage, webMessage, type RoomDraft } from "./web-pages";
 
 // Loaded lazily so unit tests that import the web graph never parse markdown;
 // the wrangler Text rule bundles docs/README.md into the Worker as text.
@@ -22,7 +26,13 @@ const roomPath = /^\/rooms\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})(?:\/(?:(board|knowl
 // characters. The strict shape keeps them out of the OAuth return-path
 // allowlist and stops malformed tokens from reaching the hash lookup.
 const inviteLinkPath = /^\/invite\/([A-Za-z0-9_-]{43})$/;
-const returnPathAllowed = (next: string) => roomPath.test(next) || next === createRoomPath || inviteLinkPath.test(next);
+// Linking confirmations use the same 43-character token shape. The token is
+// not a credential on its own: attaching also needs an active session for
+// the target account (and only same-origin POSTs pass the global gate).
+const linkPath = /^\/auth\/link\/([A-Za-z0-9_-]{43})$/;
+const returnPathAllowed = (next: string) => roomPath.test(next) || next === createRoomPath || inviteLinkPath.test(next) ||
+  // MCP linking restarts the original /authorize request after confirmation.
+  /^\/authorize\?/.test(next) || next === "/account" || linkPath.test(next);
 const boardStatuses: readonly BoardStatus[] = ["open", "in_progress", "review", "blocked", "complete"];
 const boardStatus = (value: string) => boardStatuses.find(lane => lane === value) ?? null;
 const random = () => (crypto.randomUUID() + crypto.randomUUID()).replaceAll("-", "");
@@ -402,9 +412,63 @@ async function handleInvite(request: Request, db: D1, token: string, user: Recor
   return noReferrer(inviteAcceptPage(login, preview.room.name, action));
 }
 
+// Verified-email linking confirmation. The pending request holds one proof
+// (a fresh provider callback whose verified email matched); the browser
+// session for the target account is the other. GET renders the single-use
+// form; POST consumes it and attaches the identity to the canonical account.
+async function handleLinkConfirmation(request: Request, db: D1, token: string, sessionHash: string | null,
+  returnTo: string | null) {
+  const pending = await findPendingLinkRequest(db, token);
+  const expired = () => webMessage("Linking request expired",
+    "This linking request was already used or has expired. Start over: sign in with your other provider and confirm again.", 404);
+  if (!pending || pending.expired) return expired();
+  const session = sessionHash ? await db.prepare(
+    "SELECT github_id, github_login FROM web_sessions WHERE token_hash = ? AND expires_at > ?",
+  ).bind(sessionHash, now()).first() as { github_id: string; github_login: string } | null : null;
+  if (request.method === "POST") {
+    if (!session) {
+      return webMessage("Sign in to continue",
+        "Your session may have expired. Sign in with your existing method and open the linking page again.", 401);
+    }
+    if (session.github_id !== pending.accountId) {
+      return webMessage("This linking request belongs to a different account",
+        "The browser session belongs to another Lounge account than the one being linked. For safety, sign in with the matching method and confirm from there.",
+        409, session.github_login);
+    }
+    const outcome = await attachPendingIdentity(db, token);
+    if (outcome.status === "not_found") return expired();
+    if (outcome.status === "already_linked") {
+      return webMessage("Already linked",
+        "That sign-in method is already attached to a Lounge account.", 409, session.github_login);
+    }
+    // `returnTo` is only ever a same-origin /authorize restart for an MCP
+    // connection that was waiting on this confirmation.
+    return redirect(returnTo ?? "/account?linked=1");
+  }
+  if (!session) {
+    // The user still has to prove the existing account: send them through
+    // sign-in first, and this page returns as the confirmation form.
+    return redirect(`/auth/web/sign-in?next=${encodeURIComponent(`/auth/link/${token}`)}`);
+  }
+  if (session.github_id !== pending.accountId) {
+    return webMessage("This linking request belongs to a different account",
+      "The browser session belongs to another Lounge account than the one being linked. For safety, sign in with the matching method and confirm from there.",
+      409, session.github_login);
+  }
+  return linkConfirmPage(session.github_login, pending.provider, pending.accountId, pending.login, token);
+}
+
+// My sign-in methods: read-only view of the linked provider identities of
+// the canonical account. Shows provider labels and account IDs only —
+// never verified emails or their fingerprints.
+async function handleAccountPage(db: D1, accountId: string, login: string, linkedParam: string | null,
+  providers: readonly BrowserProvider[]) {
+  return accountPage(login, { accountId, login, providers }, await linkedIdentities(db, accountId), linkedParam === "1");
+}
+
 export function isWebRequest(url: URL) {
-  return publicPolicyPaths.has(url.pathname) || url.pathname === "/rooms" || url.pathname === "/docs" || url.pathname.startsWith("/rooms/") ||
-    url.pathname.startsWith("/invite/") ||
+  return publicPolicyPaths.has(url.pathname) || url.pathname === "/rooms" || url.pathname === "/docs" || url.pathname === "/account" ||
+    url.pathname.startsWith("/rooms/") || url.pathname.startsWith("/invite/") || url.pathname.startsWith("/auth/link/") ||
     url.pathname === "/auth/web/github" || url.pathname === "/auth/web/google" || url.pathname === "/auth/web/sign-in" ||
     url.pathname === "/auth/web/sign-out" ||
     (browserProviderForCallbackPath(url.pathname) !== null && url.searchParams.get("state")?.startsWith(statePrefix));
@@ -425,7 +489,8 @@ export async function handleWeb(
   const newRoom = path === createRoomPath;
   const [, slug, view, taskId] = roomPath.exec(path) ?? [];
   const inviteMatch = inviteLinkPath.exec(path);
-  const methods = signOut ? ["POST"] : newRoom || slug || inviteMatch ? ["GET", "POST"] : ["GET"];
+  const linkMatch = linkPath.exec(path);
+  const methods = signOut ? ["POST"] : newRoom || slug || inviteMatch || linkMatch || path === "/account" ? ["GET", "POST"] : ["GET"];
   if (!methods.includes(request.method)) return new Response(null, { status: 405, headers: { Allow: methods.join(", ") } });
   if (publicPolicyPaths.has(path)) return policyPage(path === "/privacy" ? "privacy" : "terms");
   if (!enabled && path !== "/") return webMessage("Web sign-in is unavailable", "Try again later or return to the Lounge homepage.", 503);
@@ -484,14 +549,44 @@ export async function handleWeb(
       const code = url.searchParams.get("code");
       if (!code || url.searchParams.has("error")) return redirect("/rooms", cookies);
       const callback = url.origin + browserCallbackPath(callbackProvider);
-      const account = await browserIdentity(callbackProvider, fetcher, env, callback, code, verifier);
+      const identity = await browserIdentity(callbackProvider, fetcher, env, callback, code, verifier);
+      // The provider email lives only in `identity`; the resolver fingerprints
+      // it in memory and returns account-level facts.
+      const currentSession = sessionHash ? await db.prepare(
+        "SELECT github_id, github_login FROM web_sessions WHERE token_hash = ? AND expires_at > ?",
+      ).bind(sessionHash, now()).first() as { github_id: string; github_login: string } | null : null;
+      const resolved = await resolveHostedIdentity(db, env, providerIdentity(identity));
+      if (resolved.status === "email_unverified") {
+        return webMessage("Sign-in needs a verified email",
+          `${providerLabel(callbackProvider)} did not confirm a verified primary email, so Lounge cannot create a new account for it. ` +
+          "Existing accounts can still sign in as before; check the approved scopes for Lounge in your provider profile settings and try again.",
+          403, currentSession?.github_login ?? null);
+      }
+      if (resolved.status === "email_conflict" ||
+          (resolved.status === "link_required" && currentSession && currentSession.github_id !== resolved.accountId)) {
+        return webMessage("This sign-in matches a different Lounge account",
+          "The verified email on this sign-in already belongs to another Lounge account. For safety, Lounge will not link or merge accounts by itself. " +
+          "Sign in with the matching method, or contact the maintainer if both accounts are yours.",
+          409, currentSession?.github_login ?? null);
+      }
+      if (resolved.status === "link_required") {
+        if (currentSession) {
+          // Proof of both sides: the fresh provider callback above matched
+          // the verified email, and the browser holds an active session for
+          // the target account. The single-use form below attaches it.
+          return linkConfirmPage(currentSession.github_login, callbackProvider,
+            resolved.accountId, resolved.login, resolved.linkToken);
+        }
+        // No session: the matching email is one proof; the user now proves
+        // the existing account by signing in with its method.
+        return linkStartPage(providers.filter(candidate => candidate !== callbackProvider),
+          resolved.linkToken, currentSession?.github_login ?? null);
+      }
       const token = random();
       await db.batch([
         db.prepare("DELETE FROM web_sessions WHERE expires_at <= ? OR token_hash = ?").bind(now(), sessionHash),
         db.prepare("INSERT INTO web_sessions VALUES (?, ?, ?, ?)").bind(
-          await hash(token), account.accountId, account.login, now() + sessionLifetime),
-        db.prepare("UPDATE room_access SET github_login = ? WHERE github_id = ? AND github_login IS NOT ?")
-          .bind(account.login, account.accountId, account.login),
+          await hash(token), resolved.accountId, resolved.login, now() + sessionLifetime),
       ]);
       return redirect(pending.return_path, [...cookies, setCookie(sessionCookie, token, sessionLifetime)]);
     }
@@ -526,6 +621,14 @@ export async function handleWeb(
     }
     if (path === "/docs") return docsPage(user ? String(user.github_login) : null, await docsGuide());
     if (inviteMatch) return await handleInvite(request, db, inviteMatch[1], user, providers);
+    if (linkMatch) return await handleLinkConfirmation(request, db, linkMatch[1], sessionHash,
+      /^\/authorize\?/.test(url.searchParams.get("return") ?? "") ? url.searchParams.get("return")! : null);
+    if (path === "/account") {
+      if (!user) return request.method === "POST"
+        ? webMessage("Sign in to continue", "Your session may have expired. Go to My rooms and sign in again.", 401)
+        : roomsPage(null, [], [], "/account", providers);
+      return await handleAccountPage(db, String(user.github_id), String(user.github_login), url.searchParams.get("linked"), providers);
+    }
     if (!slug && !newRoom && path !== "/rooms") return webMessage("Room not found", "Check the room address and try again.", 404);
     if (!user) return request.method === "POST"
       ? webMessage("Sign in to continue", "Your session may have expired. Go to My rooms and sign in again.", 401)
