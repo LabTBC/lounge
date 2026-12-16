@@ -99,13 +99,17 @@ export function accountPage(login: string, account: { accountId: string; login: 
 
 // Single-use confirmation shown when a fresh provider callback matched the
 // verified email of the account behind the active session. Never shows the
-// email or its fingerprint; provider labels and display logins only.
+// email or its fingerprint; provider labels and display logins only. The
+// validated /authorize restart rides in the action query so the
+// confirmation POST resumes the MCP connection; web confirmations post
+// without it and land on the account page.
 export function linkConfirmPage(login: string | null, pendingProvider: "github" | "google",
-  accountId: string, pendingLogin: string | null, token: string) {
+  accountId: string, pendingLogin: string | null, token: string, returnTo: string | null = null) {
+  const action = `/auth/link/${esc(token)}${returnTo ? `?return=${encodeURIComponent(returnTo)}` : ""}`;
   return page("Confirm linking", `<h1>Link this sign-in to your Lounge account?</h1>
     <p class="lead">Signing in with ${pendingProvider === "google" ? "Google" : "GitHub"}${pendingLogin ? ` as ${esc(pendingLogin)}` : ""} proved the same verified email as this Lounge account. Confirming attaches it to account <code class="participant-id">${esc(accountId)}</code>, so both sign-ins reach the same rooms and permissions.</p>
     <p class="lead">Lounge compared verified emails privately and stores no email address. If this was not you, do not confirm — start from My rooms instead.</p>
-    <form method="post" action="/auth/link/${esc(token)}">
+    <form method="post" action="${action}">
       <div class="form-actions"><button class="primary" type="submit">Link ${pendingProvider === "google" ? "Google" : "GitHub"} sign-in</button><a href="/rooms">Not now</a></div>
     </form>
     <p class="hint">This confirmation is single-use and expires after ten minutes.</p>`, login);

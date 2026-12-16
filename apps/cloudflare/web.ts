@@ -30,9 +30,24 @@ const inviteLinkPath = /^\/invite\/([A-Za-z0-9_-]{43})$/;
 // not a credential on its own: attaching also needs an active session for
 // the target account (and only same-origin POSTs pass the global gate).
 const linkPath = /^\/auth\/link\/([A-Za-z0-9_-]{43})$/;
+// MCP linking carries the original /authorize restart inside the link URL:
+// /auth/link/<token>?return=/authorize?... That restart is the only value
+// Lounge ever honors across pages. It is validated here, again when the
+// link page is served, and again before the confirmation POST redirects, so
+// external or malformed values never become redirect targets.
+const linkRestartPath = /^\/auth\/link\/[A-Za-z0-9_-]{43}\?return=/;
+const authorizeRestart = (value: string | null | undefined) => {
+  if (!value) return null;
+  // One nesting level: the restart may ride inside a link URL, and the
+  // embedded value must itself be a direct /authorize restart.
+  const restart = /^\/authorize\?/.test(value) ? value
+    : linkRestartPath.test(value)
+      ? new URLSearchParams(value.slice(value.indexOf("?") + 1)).get("return") ?? ""
+      : "";
+  return /^\/authorize\?/.test(restart) ? restart : null;
+};
 const returnPathAllowed = (next: string) => roomPath.test(next) || next === createRoomPath || inviteLinkPath.test(next) ||
-  // MCP linking restarts the original /authorize request after confirmation.
-  /^\/authorize\?/.test(next) || next === "/account" || linkPath.test(next);
+  authorizeRestart(next) !== null || next === "/account" || linkPath.test(next);
 const boardStatuses: readonly BoardStatus[] = ["open", "in_progress", "review", "blocked", "complete"];
 const boardStatus = (value: string) => boardStatuses.find(lane => lane === value) ?? null;
 const random = () => (crypto.randomUUID() + crypto.randomUUID()).replaceAll("-", "");
@@ -447,15 +462,18 @@ async function handleLinkConfirmation(request: Request, db: D1, token: string, s
   }
   if (!session) {
     // The user still has to prove the existing account: send them through
-    // sign-in first, and this page returns as the confirmation form.
-    return redirect(`/auth/web/sign-in?next=${encodeURIComponent(`/auth/link/${token}`)}`);
+    // sign-in first, and this page returns as the confirmation form. The
+    // validated /authorize restart rides along, so an MCP connection waiting
+    // on this confirmation can resume after the proof sign-in.
+    const link = `/auth/link/${token}${returnTo ? `?return=${encodeURIComponent(returnTo)}` : ""}`;
+    return redirect(`/auth/web/sign-in?next=${encodeURIComponent(link)}`);
   }
   if (session.github_id !== pending.accountId) {
     return webMessage("This linking request belongs to a different account",
       "The browser session belongs to another Lounge account than the one being linked. For safety, sign in with the matching method and confirm from there.",
       409, session.github_login);
   }
-  return linkConfirmPage(session.github_login, pending.provider, pending.accountId, pending.login, token);
+  return linkConfirmPage(session.github_login, pending.provider, pending.accountId, pending.login, token, returnTo);
 }
 
 // My sign-in methods: read-only view of the linked provider identities of
@@ -573,9 +591,10 @@ export async function handleWeb(
         if (currentSession) {
           // Proof of both sides: the fresh provider callback above matched
           // the verified email, and the browser holds an active session for
-          // the target account. The single-use form below attaches it.
+          // the target account. The single-use form below attaches it and
+          // resumes the MCP /authorize restart if the sign-in carried one.
           return linkConfirmPage(currentSession.github_login, callbackProvider,
-            resolved.accountId, resolved.login, resolved.linkToken);
+            resolved.accountId, resolved.login, resolved.linkToken, authorizeRestart(pending.return_path));
         }
         // No session: the matching email is one proof; the user now proves
         // the existing account by signing in with its method.
@@ -622,7 +641,7 @@ export async function handleWeb(
     if (path === "/docs") return docsPage(user ? String(user.github_login) : null, await docsGuide());
     if (inviteMatch) return await handleInvite(request, db, inviteMatch[1], user, providers);
     if (linkMatch) return await handleLinkConfirmation(request, db, linkMatch[1], sessionHash,
-      /^\/authorize\?/.test(url.searchParams.get("return") ?? "") ? url.searchParams.get("return")! : null);
+      authorizeRestart(url.searchParams.get("return")));
     if (path === "/account") {
       if (!user) return request.method === "POST"
         ? webMessage("Sign in to continue", "Your session may have expired. Go to My rooms and sign in again.", 401)

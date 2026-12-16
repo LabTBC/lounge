@@ -92,8 +92,11 @@ function identityFromProps(props: unknown): Identity {
 function authorizeRestartUrl(request: AuthRequest) {
   const params = new URLSearchParams({
     response_type: request.responseType, client_id: request.clientId, redirect_uri: request.redirectUri,
-    scope: request.scope.join(" "), state: request.state,
+    scope: request.scope.join(" "),
   });
+  // `state` is optional: clients that sent none must not receive a literal
+  // "undefined" on the resumed request or the final redirect.
+  if (request.state) params.set("state", request.state);
   if (request.codeChallenge) params.set("code_challenge", request.codeChallenge);
   if (request.codeChallengeMethod) params.set("code_challenge_method", request.codeChallengeMethod);
   if (request.resource) params.set("resource", request.resource);
