@@ -73,7 +73,8 @@ function fixtures(invitationLog?: InvitationLogWriter) {
       ('${new Bun.CryptoHasher("sha256").update("d".repeat(64)).digest("hex")}','google:gsub-42','google-invited',unixepoch()+3600),
       ('${new Bun.CryptoHasher("sha256").update("e".repeat(64)).digest("hex")}','google:gsub-777','google-recipient',unixepoch()+3600),
       ('${new Bun.CryptoHasher("sha256").update("f".repeat(64)).digest("hex")}','555','link-recipient',unixepoch()+3600),
-      ('${new Bun.CryptoHasher("sha256").update("9".repeat(64)).digest("hex")}','507','web-third',unixepoch()+3600);
+      ('${new Bun.CryptoHasher("sha256").update("9".repeat(64)).digest("hex")}','507','web-third',unixepoch()+3600),
+      ('${new Bun.CryptoHasher("sha256").update("8".repeat(64)).digest("hex")}','603','plain-member',unixepoch()+3600);
   `);
   const identityFetch = (async (input: string | URL | Request) => {
     const url = String(input instanceof Request ? input.url : input);
@@ -389,10 +390,38 @@ test("the members page creates, lists, and revokes links without showing the sec
     const revokedHtml = await (await f.web(roster, { headers: { Cookie: session("a") } })).text();
     expect(revokedHtml).toContain("Revoked");
     expect((await f.postForm(`/invite/${token}`, session("c"), {})).status).toBe(404);
-    // A member without the members grant cannot revoke or create.
-    const denied = f.db.query("SELECT 1").get();
-    expect(denied).toBeTruthy();
+    // The roster is moderator-only: a member without the members grant and a
+    // non-member both see no roster (and therefore no links) at all.
+    expect((await f.web(roster, { headers: { Cookie: session("8") } })).status).toBe(404);
     expect((await f.web(roster, { headers: { Cookie: session("c") } })).status).toBe(404);
+  } finally {
+    f.db.close();
+  }
+});
+
+test("a redeemer replaying their spent link cannot re-grant or promote membership", async () => {
+  const f = fixtures();
+  try {
+    const owner = "lounge_" + "1".repeat(64);
+    const link = await f.createLink(owner);
+    const token = f.tokenOf(link);
+    expect((await f.postForm(`/invite/${token}`, session("e"), {})).status).toBe(303);
+    const acceptedCount = () =>
+      (f.db.query("SELECT COUNT(*) AS n FROM activity WHERE kind = 'room_invite_link_accepted' AND actor = 'google:gsub-777:web'").get() as { n: number }).n;
+    expect(acceptedCount()).toBe(1);
+    // The owner removes the redeemer without a ban; replaying the spent link
+    // redirects, but must not recreate the room_access row.
+    expect((await f.result(owner, "room_member_remove", { room: "links-room", github: "google:gsub-777" })).banned).toBe(false);
+    expect((await f.postForm(`/invite/${token}`, session("e"), {})).status).toBe(303);
+    expect(f.db.query("SELECT 1 FROM room_access WHERE room = 'links-room' AND github_id = 'google:gsub-777'").get()).toBeNull();
+    // Re-invited by username, the replay must not promote the invited row.
+    f.db.exec(`INSERT INTO room_access (room, github_id, role, github_login) VALUES ('links-room','google:gsub-777','invited','google-recipient')`);
+    expect((await f.postForm(`/invite/${token}`, session("e"), {})).status).toBe(303);
+    expect((f.db.query("SELECT role FROM room_access WHERE room = 'links-room' AND github_id = 'google:gsub-777'").get() as Record<string, unknown>).role).toBe("invited");
+    // One acceptance event total, and a sequential double-click adds none.
+    expect(acceptedCount()).toBe(1);
+    expect((await f.postForm(`/invite/${token}`, session("e"), {})).status).toBe(303);
+    expect(acceptedCount()).toBe(1);
   } finally {
     f.db.close();
   }

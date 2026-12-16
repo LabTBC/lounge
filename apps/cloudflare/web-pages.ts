@@ -863,7 +863,7 @@ export function roomMembersPage(login: string, { room, members, invitations }: R
           <button class="action" type="submit">Invite</button></form>
         <form class="invite-form" method="post" action="${membersUrl}">
           <input type="hidden" name="action" value="create_link">
-          <div class="field"><label for="invite-link-create">One-time invite link</label>
+          <div class="field"><label>One-time invite link</label>
             <p class="hint">For someone who may sign in with Google or GitHub. Usable once, expires in seven days, and anyone holding the link can redeem it first — share it like a password.</p></div>
           <button class="action" type="submit">Create one-time invite link</button></form>` : ""}
         ${invitations.length ? `<ul class="list" role="list">${invitations.map(person => `<li class="row">

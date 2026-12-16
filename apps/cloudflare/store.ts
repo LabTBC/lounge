@@ -270,6 +270,12 @@ export async function redeemRoomInviteLink(db: D1, token: string, account: { acc
     return { outcome: link.redeemed_by === account.accountId ? "joined" : "member", room };
   }
   if (link.room_status !== "active" || link.account_role === "banned") return null;
+  // A spent link replayed by its original redeemer must stop here: the
+  // consume below would fail, but the writes are gated only on redeemed_by,
+  // so a redeemer who was later removed would be re-granted, and one
+  // re-invited by username would be promoted, while the response claimed
+  // success. Redirect to the room without touching anything.
+  if (link.redeemed_by === account.accountId) return { outcome: "joined", room };
   // Every later statement re-checks the consume outcome so a lost race is a
   // no-op even without cross-statement branching.
   const consumed = `FROM room_invite_links l WHERE l.token_hash = ? AND l.redeemed_by = ?`;
@@ -293,12 +299,15 @@ export async function redeemRoomInviteLink(db: D1, token: string, account: { acc
       AND EXISTS (SELECT 1 FROM room_access ra WHERE ra.room = l.room AND ra.github_id = ? AND ra.role = 'member')
       ON CONFLICT(room, actor) DO NOTHING`).bind(actor, account.login, tokenHash, account.accountId, account.accountId),
     db.prepare(`INSERT INTO activity (room, task, actor, kind, message, source, actor_login)
-      SELECT l.room, NULL, ?, 'room_invite_link_accepted', NULL, 'web', ? ${consumed}`)
-      .bind(actor, account.login, tokenHash, account.accountId),
+      SELECT l.room, NULL, ?, 'room_invite_link_accepted', NULL, 'web', ? ${consumed}
+      AND NOT EXISTS (SELECT 1 FROM activity past WHERE past.room = l.room
+        AND past.kind = 'room_invite_link_accepted' AND past.actor = ?)`)
+      .bind(actor, account.login, tokenHash, account.accountId, actor),
   ]);
   if (!claimed.results[0]) return null;
-  // Verify the resulting membership before reporting success: the batch is
-  // atomic, so a missing member row here means the whole redemption rolled back.
+  // Verify the resulting membership before reporting success. The guarded
+  // inserts make a missing member row unreachable in practice; treating it
+  // as unavailable is the safe response if it ever happens.
   const joined = await db.prepare(`SELECT coalesce(r.handle, r.id) AS handle, r.name FROM rooms r
     JOIN room_access a ON a.room = r.id AND a.github_id = ? AND a.role = 'member'
     WHERE r.id = (SELECT room FROM room_invite_links WHERE token_hash = ?)`)

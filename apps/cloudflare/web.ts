@@ -275,10 +275,13 @@ async function handleRoomMembers(request: Request, url: URL, db: D1, roomId: str
     try {
       const created = await execute(db, "room_invite_link_create", { room: roomId }, account, undefined, "web") as
         { invitation: string; path: string; expires_at: string };
-      return inviteLinkCreatedPage(login, {
+      const linkPage = inviteLinkCreatedPage(login, {
         room: roster.room.name, url: url.origin + created.path, expiresAt: created.expires_at,
         back: `/rooms/${encodeURIComponent(roster.room.handle)}/members`,
       });
+      // The one-time URL is in the DOM; keep the token-bearing page no-referrer.
+      linkPage.headers.set("Referrer-Policy", "no-referrer");
+      return linkPage;
     } catch (error) {
       if (!(error instanceof LoungeError)) throw error;
       return fail(error.message, errorStatus(error));
@@ -381,7 +384,8 @@ async function handleInvite(request: Request, db: D1, token: string, user: Recor
     "This invitation link can no longer be used. Ask the room owner for a new one.", 404, login));
   if (!user) {
     if (request.method === "POST") {
-      return webMessage("Sign in to continue", "Your session may have expired. Go to My rooms and sign in again.", 401);
+      return noReferrer(webMessage("Sign in to continue",
+        "Your session may have expired. Sign in again and open your invitation link to continue.", 401));
     }
     return noReferrer(inviteSignInPage(providers, action));
   }
