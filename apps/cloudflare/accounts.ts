@@ -99,22 +99,34 @@ export function providerIdentity(identity: { accountId: string; login: string; e
 
 // An email key is refreshed when the provider reports a new verified email.
 // The stable provider identity stays linked even when its email changes.
+// One canonical account per fingerprint (unique index on account_email_keys):
+// an update that would collide with another account's proof is rejected and
+// the identity keeps its previous proof.
 async function recordIdentityEmailKey(db: D1, accountId: string, provider: Provider, subject: string, fingerprint: string) {
   const identity = await db.prepare("SELECT email_key FROM account_identities WHERE provider = ? AND subject = ?")
     .bind(provider, subject).first() as { email_key: string | null } | null;
   const previous = identity?.email_key ?? null;
   if (previous === fingerprint) return;
-  await db.batch([
-    db.prepare("UPDATE account_identities SET email_key = ? WHERE provider = ? AND subject = ?")
-      .bind(fingerprint, provider, subject),
-    db.prepare(`INSERT INTO account_email_keys (account_id, email_key, added_at) VALUES (?, ?, ?)
-      ON CONFLICT(account_id, email_key) DO NOTHING`).bind(accountId, fingerprint, now()),
-    // Drop the previous key only when no other linked identity still proves it.
-    db.prepare(`DELETE FROM account_email_keys WHERE account_id = ? AND email_key = ?
-      AND NOT EXISTS (SELECT 1 FROM account_identities i
-        WHERE i.account_id = account_email_keys.account_id AND i.email_key = account_email_keys.email_key)`)
-      .bind(accountId, previous),
-  ]);
+  const owner = await db.prepare("SELECT account_id FROM account_email_keys WHERE email_key = ?")
+    .bind(fingerprint).first() as { account_id: string } | null;
+  if (owner && owner.account_id !== accountId) return;
+  try {
+    await db.batch([
+      // The constrained insert runs first so a concurrently claimed
+      // fingerprint fails here and rolls the whole batch back.
+      db.prepare(`INSERT INTO account_email_keys (account_id, email_key, added_at) VALUES (?, ?, ?)
+        ON CONFLICT(account_id, email_key) DO NOTHING`).bind(accountId, fingerprint, now()),
+      db.prepare("UPDATE account_identities SET email_key = ? WHERE provider = ? AND subject = ?")
+        .bind(fingerprint, provider, subject),
+      // Drop the previous key only when no other linked identity still proves it.
+      db.prepare(`DELETE FROM account_email_keys WHERE account_id = ? AND email_key = ?
+        AND NOT EXISTS (SELECT 1 FROM account_identities i
+          WHERE i.account_id = account_email_keys.account_id AND i.email_key = account_email_keys.email_key)`)
+        .bind(accountId, previous),
+    ]);
+  } catch {
+    // Lost a concurrent claim for this fingerprint: keep the previous proof.
+  }
 }
 
 // Central resolution used by web sign-in, MCP browser OAuth, and GitHub
@@ -127,6 +139,27 @@ async function recordIdentityEmailKey(db: D1, accountId: string, provider: Provi
 // - an unknown identity whose fingerprint matches two accounts stops: two
 //   existing canonical accounts are never merged silently;
 // - otherwise a new canonical account is provisioned atomically.
+
+// Opens the single-use linking confirmation for an identity whose verified
+// email matches exactly one canonical account.
+async function enterLinkFlow(db: D1, identity: ProviderIdentityInput, fingerprint: string,
+  target: { account_id: string; login: string | null }): Promise<Resolution> {
+  const current = now();
+  const token = randomLinkToken();
+  await db.batch([
+    db.prepare("DELETE FROM account_link_requests WHERE expires_at <= ?").bind(current),
+    db.prepare(`INSERT INTO account_link_requests (id, account_id, provider, subject, login, email_key, created_at, expires_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`)
+      .bind(await tokenHash(token), target.account_id, identity.provider, identity.subject, identity.login, fingerprint, current, current + linkRequestLifetime),
+  ]);
+  return { status: "link_required", accountId: target.account_id, login: target.login ?? identity.login, linkToken: token };
+}
+
+const fingerprintOwner = (db: D1, fingerprint: string) =>
+  db.prepare(`SELECT k.account_id, a.login FROM account_email_keys k
+    JOIN accounts a ON a.id = k.account_id WHERE k.email_key = ?`).bind(fingerprint)
+    .first() as Promise<{ account_id: string; login: string | null } | null>;
+
 export async function resolveHostedIdentity(db: D1, env: AccountLinkEnv, identity: ProviderIdentityInput): Promise<Resolution> {
   const current = now();
   const known = await db.prepare("SELECT account_id FROM account_identities WHERE provider = ? AND subject = ?")
@@ -146,19 +179,17 @@ export async function resolveHostedIdentity(db: D1, env: AccountLinkEnv, identit
     const matches = (await db.prepare(`SELECT k.account_id, a.login FROM account_email_keys k
       JOIN accounts a ON a.id = k.account_id WHERE k.email_key = ? ORDER BY k.added_at, k.account_id LIMIT 2`)
       .bind(fingerprint).all()).results as { account_id: string; login: string | null }[];
-    if (matches.length === 1) {
-      const token = randomLinkToken();
-      await db.batch([
-        db.prepare("DELETE FROM account_link_requests WHERE expires_at <= ?").bind(current),
-        db.prepare(`INSERT INTO account_link_requests (id, account_id, provider, subject, login, email_key, created_at, expires_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`)
-          .bind(await tokenHash(token), matches[0].account_id, identity.provider, identity.subject, identity.login, fingerprint, current, current + linkRequestLifetime),
-      ]);
-      return { status: "link_required", accountId: matches[0].account_id, login: matches[0].login ?? identity.login, linkToken: token };
-    }
+    if (matches.length === 1) return await enterLinkFlow(db, identity, fingerprint, matches[0]);
     if (matches.length > 1) {
       return { status: "email_conflict", accountId: matches[0].account_id, login: matches[0].login ?? identity.login };
     }
+    // The matches query and the provisioning batch are not one transaction:
+    // a concurrent resolution on another provider can claim the fingerprint
+    // in between. Re-check ownership so the race resolves into the
+    // link-required flow instead of creating a second account for one
+    // verified email.
+    const claimed = await fingerprintOwner(db, fingerprint);
+    if (claimed) return await enterLinkFlow(db, identity, fingerprint, claimed);
   }
   const canonical = canonicalAccountId(identity.provider, identity.subject);
   // One transaction on D1: a concurrent resolution for the same identity
@@ -174,7 +205,21 @@ export async function resolveHostedIdentity(db: D1, env: AccountLinkEnv, identit
     db.prepare("SELECT account_id FROM account_identities WHERE provider = ? AND subject = ?")
       .bind(identity.provider, identity.subject),
   ];
-  const results = await db.batch(batch);
+  let results: Awaited<ReturnType<typeof db.batch>>;
+  try {
+    results = await db.batch(batch);
+  } catch (error) {
+    // A concurrent distinct-provider claim won the unique fingerprint
+    // ownership (one canonical account per email proof). Re-resolve into
+    // the link-required flow targeting the winner instead of surfacing a
+    // failed sign-in or a duplicate account.
+    if (!fingerprint) throw error;
+    const matches = (await db.prepare(`SELECT k.account_id, a.login FROM account_email_keys k
+      JOIN accounts a ON a.id = k.account_id WHERE k.email_key = ? ORDER BY k.added_at, k.account_id LIMIT 2`)
+      .bind(fingerprint).all()).results as { account_id: string; login: string | null }[];
+    if (matches.length !== 1) throw error;
+    return await enterLinkFlow(db, identity, fingerprint, matches[0]);
+  }
   const accountId = (results.at(-1)!.results[0] as { account_id: string }).account_id;
   if (accountId !== canonical) {
     await db.batch([
@@ -204,13 +249,45 @@ export async function attachPendingIdentity(db: D1, token: string): Promise<Link
     if (existing.account_id !== consumed.account_id) return { status: "already_linked" };
     return { status: "linked", accountId: existing.account_id };
   }
-  await db.batch([
-    db.prepare(`INSERT INTO account_identities (provider, subject, account_id, email_key, linked_at)
-      VALUES (?, ?, ?, ?, unixepoch()) ON CONFLICT(provider, subject) DO NOTHING`)
-      .bind(consumed.provider, consumed.subject, consumed.account_id, consumed.email_key),
-    db.prepare(`INSERT INTO account_email_keys (account_id, email_key, added_at) VALUES (?, ?, unixepoch())
-      ON CONFLICT(account_id, email_key) DO NOTHING`).bind(consumed.account_id, consumed.email_key),
-  ]);
+  // One canonical account per fingerprint: if the proof moved to another
+  // account while the request was pending, the stale request must not attach.
+  const owner = await db.prepare("SELECT account_id FROM account_email_keys WHERE email_key = ?")
+    .bind(consumed.email_key).first() as { account_id: string } | null;
+  if (owner && owner.account_id !== consumed.account_id) return { status: "not_found" };
+  // A GitHub identity invited, joined, or banned by its raw numeric ID (a
+  // direct username invitation predates any linked account) carries those
+  // rows under the canonical account once linked. Copy the rows the account
+  // does not already have; an existing membership or ban is never
+  // overwritten, and a ban always out-ranks a mere invitation so linking
+  // cannot lift it.
+  const transfer = consumed.provider === "github" && consumed.subject !== consumed.account_id ? [
+    db.prepare(`INSERT INTO room_access (room, github_id, role, grants, mod_rank, granted_by, github_login, joined_at)
+      SELECT src.room, ?, src.role, src.grants, src.mod_rank, src.granted_by, src.github_login, src.joined_at
+      FROM room_access src WHERE src.github_id = ?
+        AND NOT EXISTS (SELECT 1 FROM room_access cur WHERE cur.room = src.room AND cur.github_id = ?)
+      ON CONFLICT(room, github_id) DO NOTHING`)
+      .bind(consumed.account_id, consumed.subject, consumed.account_id),
+    db.prepare(`UPDATE room_access SET role = 'banned', grants = NULL, mod_rank = NULL
+      WHERE github_id = ? AND role = 'invited'
+        AND room IN (SELECT room FROM room_access WHERE github_id = ? AND role = 'banned')`)
+      .bind(consumed.account_id, consumed.subject),
+  ] : [];
+  try {
+    await db.batch([
+      // The constrained insert runs first so a concurrently claimed
+      // fingerprint fails here and rolls the whole batch back.
+      db.prepare(`INSERT INTO account_email_keys (account_id, email_key, added_at) VALUES (?, ?, unixepoch())
+        ON CONFLICT(account_id, email_key) DO NOTHING`).bind(consumed.account_id, consumed.email_key),
+      db.prepare(`INSERT INTO account_identities (provider, subject, account_id, email_key, linked_at)
+        VALUES (?, ?, ?, ?, unixepoch()) ON CONFLICT(provider, subject) DO NOTHING`)
+        .bind(consumed.provider, consumed.subject, consumed.account_id, consumed.email_key),
+      ...transfer,
+    ]);
+  } catch {
+    // A concurrent claim took the fingerprint: the request is spent and the
+    // caller treats this as an expired link, so the user starts over.
+    return { status: "not_found" };
+  }
   return { status: "linked", accountId: consumed.account_id };
 }
 

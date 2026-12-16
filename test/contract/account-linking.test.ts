@@ -34,19 +34,36 @@ function applyMigrations(db: Database, seedBeforeLinking?: () => void) {
 }
 
 function d1From(db: Database): D1 {
-  const statement = (sql: string) => ({
-    bind(...args: (string | number | null)[]) {
-      const bound = () => db.query(sql);
-      return {
-        first: async () => bound().get(...args) as Record<string, unknown> | null,
-        all: async () => ({ results: bound().all(...args) as Record<string, unknown>[], meta: { changes: 0 } }),
-        bind: statement(sql).bind,
-      };
+  // The mock executes every statement synchronously and lets errors throw at
+  // the call site, so a batch can run inside one real BEGIN...COMMIT exactly
+  // like a D1 batch: a constraint failure rolls the whole batch back. The
+  // resolver's fingerprint-race handling relies on that atomicity.
+  const statement = (sql: string) => {
+    const first = (...args: (string | number | null)[]) => db.query(sql).get(...args) as Record<string, unknown> | null;
+    const all = (...args: (string | number | null)[]) =>
+      ({ results: db.query(sql).all(...args) as Record<string, unknown>[], meta: { changes: 0 } });
+    return {
+      bind(...args: (string | number | null)[]) {
+        return { first: () => first(...args), all: () => all(...args), bind: statement(sql).bind };
+      },
+      first: () => first(),
+      all: () => all(),
+    };
+  };
+  return {
+    prepare: statement,
+    batch: statements => {
+      db.exec("BEGIN");
+      try {
+        const results = statements.map(item => item.all());
+        db.exec("COMMIT");
+        return results;
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
     },
-    first: async () => db.query(sql).get() as Record<string, unknown> | null,
-    all: async () => ({ results: db.query(sql).all() as Record<string, unknown>[], meta: { changes: 0 } }),
-  });
-  return { prepare: statement, batch: async statements => Promise.all(statements.map(item => item.all())) };
+  } as unknown as D1;
 }
 
 function fixtures() {
@@ -74,7 +91,8 @@ function fixtures() {
       ('invited-room','900','invited',NULL,NULL,'invited-person');
   `);
   applyMigrations(db, seed);
-  let emailBehavior: "ok" | "denied" | "unverified" = "ok";
+  let emailBehavior: "ok" | "denied" | "unverified" | "ambiguous" = "ok";
+  let githubEmailOverride: string | null = null;
   let githubUserId = 700;
   let googleProfile: { sub: string; email: string | null; email_verified: boolean; name?: string } =
     { sub: "google-linker", email: sharedEmail, email_verified: true, name: "Google Linker" };
@@ -91,11 +109,16 @@ function fixtures() {
     }
     if (url === "https://api.github.com/user/emails") {
       if (emailBehavior === "denied") return new Response(null, { status: 403 });
+      if (emailBehavior === "ambiguous") return Response.json([verified("primary-a@link.test"), verified("primary-b@link.test")]);
       if (emailBehavior === "unverified") return Response.json([{ email: `user${githubUserId}@example.test`, verified: false, primary: true }]);
       // Exactly one verified primary per GitHub account: user 700 proves the
-      // shared address; everyone else proves their own.
-      return Response.json([verified(githubUserId === 700 ? sharedEmail : `user${githubUserId}@link.test`)]);
+      // shared address; everyone else proves their own, unless the test
+      // overrides the reported address.
+      return Response.json([verified(githubEmailOverride ?? (githubUserId === 700 ? sharedEmail : `user${githubUserId}@link.test`))]);
     }
+    // The username-lookup endpoint behind direct GitHub-username invitations.
+    const username = /^https:\/\/api\.github\.com\/users\/([A-Za-z0-9-]+)$/.exec(url)?.[1];
+    if (username) return Response.json({ id: 850, login: username, type: "User" });
     if (url === "https://oauth2.googleapis.com/token") return Response.json({ access_token: "linking-google-token" });
     if (url === "https://openidconnect.googleapis.com/v1/userinfo") {
       expect(auth).toBe("Bearer linking-google-token");
@@ -161,6 +184,7 @@ function fixtures() {
     db, env, worker, api, web, signIn, deviceSignIn, confirmLink, cookieHeader, fingerprintOf, wholeDatabaseText,
     set githubUserId(value: number) { githubUserId = value; },
     get githubUserId() { return githubUserId; },
+    set githubEmail(value: string | null) { githubEmailOverride = value; },
     set googleProfile(value: typeof googleProfile) { googleProfile = value; },
     set emailBehavior(value: typeof emailBehavior) { emailBehavior = value; },
   };
@@ -344,10 +368,273 @@ test("an invitation for a GitHub identity resolves when the same person links Go
   }
 });
 
+test("a direct GitHub-username invitation survives when a Google-first account links that identity", async () => {
+  const f = fixtures();
+  try {
+    // Reverse order: the Google account exists first, then the owner invites
+    // the raw GitHub username, then that identity links in.
+    f.googleProfile = { sub: "invitee", email: "user850@link.test", email_verified: true, name: "Invitee" };
+    const googleFirst = await f.signIn("google");
+    expect(googleFirst.callback.status).toBe(303);
+    expect(f.db.query("SELECT id FROM accounts WHERE id = 'google:invitee'").get()).toBeTruthy();
+    const owner = await f.signIn("github");
+    const invited = await f.web("/rooms/link-room/members", {
+      method: "POST",
+      headers: { Origin: origin, Cookie: f.cookieHeader([owner.session!]) },
+      body: new URLSearchParams({ action: "invite", github: "fresh-invitee" }),
+    });
+    expect(invited.status).toBe(303);
+    expect(f.db.query("SELECT role FROM room_access WHERE room = 'link-room' AND github_id = '850'").get())
+      .toEqual({ role: "invited" });
+    // A post-migration username invitation has no backfilled account.
+    expect(f.db.query("SELECT COUNT(*) AS n FROM accounts WHERE id = '850'").get()).toEqual({ n: 0 });
+    // The GitHub identity's verified email matches the Google account.
+    f.githubUserId = 850;
+    const freshGithub = await f.signIn("github");
+    expect(freshGithub.callback.status).toBe(200);
+    const startPage = await freshGithub.callback.text();
+    const linkToken = /%2Fauth%2Flink%2F([A-Za-z0-9_-]{43})/.exec(startPage)?.[1];
+    expect(linkToken).toBeTruthy();
+    // Confirmation from a session for the target account attaches the identity.
+    const proof = await f.signIn("google", `/auth/link/${linkToken}`);
+    const confirmed = await f.confirmLink(linkToken!, [proof.session!]);
+    expect(confirmed.status).toBe(303);
+    expect(f.db.query("SELECT account_id FROM account_identities WHERE provider = 'github' AND subject = '850'").get())
+      .toEqual({ account_id: "google:invitee" });
+    expect(f.db.query("SELECT COUNT(*) AS n FROM accounts WHERE id = '850'").get()).toEqual({ n: 0 });
+    // The username invitation is now visible and claimable for the account.
+    const rooms = await (await f.web("/rooms", { headers: { Cookie: f.cookieHeader([proof.session!]) } })).text();
+    expect(rooms).toContain("/rooms/link-room");
+    expect(rooms).toContain("pending");
+    expect(rooms).not.toContain("user850@link.test");
+    const joinPage = await f.web("/rooms/link-room", { headers: { Cookie: f.cookieHeader([proof.session!]) } });
+    expect(joinPage.status).toBe(200);
+    const joined = await f.web("/rooms/link-room", {
+      method: "POST",
+      headers: { Origin: origin, Cookie: f.cookieHeader([proof.session!]) },
+      body: new URLSearchParams({ action: "join" }),
+    });
+    expect(joined.status).toBe(303);
+    expect(f.db.query("SELECT role FROM room_access WHERE room = 'link-room' AND github_id = 'google:invitee'").get())
+      .toEqual({ role: "member" });
+    // The legacy username row is preserved, never overwritten or deleted.
+    expect(f.db.query("SELECT role FROM room_access WHERE room = 'link-room' AND github_id = '850'").get())
+      .toEqual({ role: "invited" });
+    expect(f.wholeDatabaseText()).not.toContain("user850@link.test");
+  } finally {
+    f.db.close();
+  }
+});
+
+test("linking never overwrites the account's membership or ban, and a ban out-ranks an invitation", async () => {
+  const f = fixtures();
+  try {
+    f.googleProfile = { sub: "invitee", email: "user850@link.test", email_verified: true, name: "Invitee" };
+    expect((await f.signIn("google")).callback.status).toBe(303);
+    // Established access on the Google-first account: a membership in the
+    // moderator room and a mere invitation to the ban room.
+    f.db.exec(`INSERT INTO room_access (room, github_id, role, github_login) VALUES
+      ('mod-room', 'google:invitee', 'member', 'invitee'),
+      ('ban-room', 'google:invitee', 'invited', 'invitee')`);
+    // The GitHub identity was invited to the moderator room and banned in
+    // the ban room by its raw ID before linking.
+    f.db.exec(`INSERT INTO room_access (room, github_id, role, github_login) VALUES
+      ('mod-room', '850', 'invited', 'invited-person'),
+      ('ban-room', '850', 'banned', 'invited-person')`);
+    f.githubUserId = 850;
+    const freshGithub = await f.signIn("github");
+    const linkToken = /%2Fauth%2Flink%2F([A-Za-z0-9_-]{43})/.exec(await freshGithub.callback.text())?.[1];
+    expect(linkToken).toBeTruthy();
+    const proof = await f.signIn("google", `/auth/link/${linkToken}`);
+    expect((await f.confirmLink(linkToken!, [proof.session!])).status).toBe(303);
+    // The membership stands: the identity's invitation did not overwrite it.
+    expect(f.db.query("SELECT role FROM room_access WHERE room = 'mod-room' AND github_id = 'google:invitee'").get())
+      .toEqual({ role: "member" });
+    // The ban holds: the account's invitation is out-ranked by the ban, so
+    // linking cannot open a path back into the room.
+    expect(f.db.query("SELECT role FROM room_access WHERE room = 'ban-room' AND github_id = 'google:invitee'").get())
+      .toEqual({ role: "banned" });
+    const banned = await f.web("/rooms/ban-room", { headers: { Cookie: f.cookieHeader([proof.session!]) } });
+    expect(await banned.text()).toContain("may be unavailable");
+    // Legacy rows for the raw ID stay untouched.
+    expect(f.db.query("SELECT role FROM room_access WHERE room = 'mod-room' AND github_id = '850'").get())
+      .toEqual({ role: "invited" });
+    expect(f.db.query("SELECT role FROM room_access WHERE room = 'ban-room' AND github_id = '850'").get())
+      .toEqual({ role: "banned" });
+  } finally {
+    f.db.close();
+  }
+});
+
+test("a distinct-provider race for one verified email creates one account and a link request", async () => {
+  const f = fixtures();
+  try {
+    // Two fresh identities on different providers share one verified email
+    // and resolve concurrently.
+    f.googleProfile = { sub: "google-racer", email: "race@link.test", email_verified: true, name: "Racer" };
+    f.githubUserId = 860;
+    f.githubEmail = "race@link.test";
+    const [githubFlow, googleFlow] = await Promise.all([f.signIn("github"), f.signIn("google")]);
+    // Exactly one flow provisioned an account (303 with a session); the
+    // other stopped at the linking confirmation instead of minting a
+    // second account for the same verified email.
+    expect([githubFlow.callback.status, googleFlow.callback.status].sort()).toEqual([200, 303]);
+    const key = await f.fingerprintOf("race@link.test");
+    const owners = f.db.query("SELECT account_id FROM account_email_keys WHERE email_key = ?").all(key) as { account_id: string }[];
+    expect(owners.length).toBe(1);
+    expect(f.db.query("SELECT COUNT(*) AS n FROM accounts WHERE id NOT IN ('700', '800', '900')").get()).toEqual({ n: 1 });
+    expect(f.db.query(`SELECT COUNT(*) AS n FROM account_identities
+      WHERE (provider = 'github' AND subject = '860') OR (provider = 'google' AND subject = 'google-racer')`).get())
+      .toEqual({ n: 1 });
+    expect(f.db.query("SELECT COUNT(*) AS n FROM account_link_requests").get()).toEqual({ n: 1 });
+    expect(f.wholeDatabaseText()).not.toContain("race@link.test");
+  } finally {
+    f.db.close();
+  }
+});
+
+test("a fingerprint claimed between the ownership check and provisioning re-resolves into the link flow", async () => {
+  const f = fixtures();
+  try {
+    // The true D1 race window: another provider's resolution commits its
+    // claim after this resolution's ownership check but before its batch.
+    // Simulate it by claiming the fingerprint from a competing Google
+    // account the moment the provisioning batch binds its constrained insert.
+    let claimed: string | null = null;
+    const inner = f.env.DB as unknown as {
+      prepare: (sql: string) => { bind: (...args: (string | number | null)[]) => Record<string, unknown> };
+      batch: (statements: unknown[]) => Promise<unknown>;
+    };
+    const basePrepare = inner.prepare;
+    f.env.DB = {
+      prepare: (sql: string) => {
+        const stmt = basePrepare(sql);
+        if (sql.includes("INSERT INTO account_email_keys") && sql.includes("ON CONFLICT(account_id, email_key)")) {
+          return {
+            bind: (...args: (string | number | null)[]) => {
+              claimed = String(args[1]);
+              return stmt.bind(...args);
+            },
+          };
+        }
+        return stmt;
+      },
+      batch: (statements: unknown[]) => {
+        if (claimed) {
+          // One-shot: the concurrent distinct-provider resolution wins the
+          // fingerprint and provisions its own canonical account first.
+          const fingerprint = claimed;
+          claimed = null;
+          basePrepare("INSERT INTO accounts (id, login, created_at) VALUES ('google:racer', 'racer', 1)").all();
+          basePrepare("INSERT INTO account_identities (provider, subject, account_id, email_key, linked_at) VALUES ('google', 'racer', 'google:racer', NULL, 1)").all();
+          basePrepare("INSERT INTO account_email_keys (account_id, email_key, added_at) VALUES ('google:racer', ?, 1)").bind(fingerprint).all();
+        }
+        return inner.batch(statements);
+      },
+    } as typeof f.env.DB;
+    f.githubUserId = 880;
+    f.githubEmail = "race@link.test";
+    const refused = await f.deviceSignIn("race-loser");
+    expect(refused.status).toBe(409);
+    expect(((await refused.json()) as { code: string }).code).toBe("link_confirmation_required");
+    // The loser did not mint a second account: the winner owns the proof and
+    // the loser entered the link flow targeting it.
+    expect(f.db.query("SELECT COUNT(*) AS n FROM accounts WHERE id = '880'").get()).toEqual({ n: 0 });
+    expect(f.db.query("SELECT account_id FROM account_email_keys WHERE email_key = ?").get(await f.fingerprintOf("race@link.test")))
+      .toEqual({ account_id: "google:racer" });
+    expect(f.db.query("SELECT account_id FROM account_link_requests").get()).toEqual({ account_id: "google:racer" });
+    expect(f.db.query("SELECT COUNT(*) AS n FROM account_identities WHERE provider = 'github' AND subject = '880'").get()).toEqual({ n: 0 });
+  } finally {
+    f.db.close();
+  }
+});
+
+test("a known identity's email change to another account's address is rejected, keeping the previous proof", async () => {
+  const f = fixtures();
+  try {
+    expect((await f.signIn("github")).callback.status).toBe(303);
+    // Account 900 proves its own address.
+    f.githubUserId = 900;
+    expect((await f.signIn("github")).callback.status).toBe(303);
+    const pioneerKey = await f.fingerprintOf(sharedEmail);
+    const otherKey = await f.fingerprintOf("user900@link.test");
+    // The pioneer's provider now reports the address 900 already proves.
+    f.githubUserId = 700;
+    f.githubEmail = "user900@link.test";
+    expect((await f.signIn("github")).callback.status).toBe(303);
+    // The colliding proof is rejected: the pioneer keeps the previous key
+    // and 900 stays the single owner of its address.
+    expect(f.db.query("SELECT email_key FROM account_identities WHERE provider = 'github' AND subject = '700'").get())
+      .toEqual({ email_key: pioneerKey });
+    expect(f.db.query("SELECT account_id FROM account_email_keys WHERE email_key = ?").get(otherKey))
+      .toEqual({ account_id: "900" });
+    expect(f.db.query("SELECT COUNT(*) AS n FROM account_email_keys WHERE account_id = '700'").get()).toEqual({ n: 1 });
+    expect(f.wholeDatabaseText()).not.toContain("user900@link.test");
+  } finally {
+    f.db.close();
+  }
+});
+
+test("a pending link request whose email proof moved to another account refuses to attach", async () => {
+  const f = fixtures();
+  try {
+    expect((await f.signIn("github")).callback.status).toBe(303);
+    f.googleProfile = { sub: "google-stale", email: sharedEmail, email_verified: true, name: "Stale" };
+    const freshGoogle = await f.signIn("google");
+    const linkToken = /%2Fauth%2Flink%2F([A-Za-z0-9_-]{43})/.exec(await freshGoogle.callback.text())?.[1];
+    expect(linkToken).toBeTruthy();
+    // The proof moves to another canonical account while the request pends.
+    const key = await f.fingerprintOf(sharedEmail);
+    f.db.exec(`UPDATE account_identities SET email_key = NULL WHERE provider = 'github' AND subject = '700';
+      DELETE FROM account_email_keys WHERE account_id = '700';
+      INSERT INTO account_email_keys (account_id, email_key, added_at) VALUES ('900', '${key}', 3)`);
+    const proof = await f.signIn("github", `/auth/link/${linkToken}`);
+    const confirmed = await f.confirmLink(linkToken!, [proof.session!]);
+    expect(confirmed.status).toBe(404);
+    expect(await confirmed.text()).toContain("already used or has expired");
+    expect(f.db.query("SELECT COUNT(*) AS n FROM account_identities WHERE provider = 'google'").get()).toEqual({ n: 0 });
+  } finally {
+    f.db.close();
+  }
+});
+
+test("zero or multiple verified primaries are rejected identically by browser and device flow", async () => {
+  const f = fixtures();
+  try {
+    expect((await f.signIn("github")).callback.status).toBe(303);
+    const pioneerKey = await f.fingerprintOf(sharedEmail);
+    // A known identity with an ambiguous /user/emails payload: both flows
+    // proceed and the stored proof stays untouched.
+    f.emailBehavior = "ambiguous";
+    expect((await f.signIn("github")).callback.status).toBe(303);
+    expect((await f.deviceSignIn("ambiguous")).status).toBe(200);
+    expect(f.db.query("SELECT email_key FROM account_identities WHERE provider = 'github' AND subject = '700'").get())
+      .toEqual({ email_key: pioneerKey });
+    // A fresh identity with several verified primaries is refused by both.
+    f.githubUserId = 870;
+    const browserRefused = await f.signIn("github");
+    expect(browserRefused.callback.status).toBe(403);
+    expect(await browserRefused.callback.text()).toContain("Sign-in needs a verified email");
+    const deviceRefused = await f.deviceSignIn("ambiguous-cli");
+    expect(deviceRefused.status).toBe(403);
+    expect(((await deviceRefused.json()) as { code: string }).code).toBe("github_email_unverified");
+    expect(f.db.query("SELECT COUNT(*) AS n FROM accounts WHERE id = '870'").get()).toEqual({ n: 0 });
+    // Zero verified primaries behave the same in the browser flow.
+    f.emailBehavior = "unverified";
+    expect((await f.signIn("github")).callback.status).toBe(403);
+    expect(f.db.query("SELECT COUNT(*) AS n FROM accounts WHERE id = '870'").get()).toEqual({ n: 0 });
+  } finally {
+    f.db.close();
+  }
+});
+
 test("two existing accounts with the same verified email stop for review instead of merging", async () => {
   const f = fixtures();
   try {
     const key = await f.fingerprintOf(sharedEmail);
+    // The unique fingerprint index makes this state impossible going forward;
+    // drop it to exercise the defensive branch against already-corrupted data.
+    f.db.exec("DROP INDEX account_email_keys_lookup");
     // Both canonical accounts 700 and 900 already prove the shared email.
     f.db.exec(`INSERT INTO account_email_keys (account_id, email_key, added_at) VALUES ('700', '${key}', 1), ('900', '${key}', 2)`);
     // A Google identity matching an email proven by two canonical accounts

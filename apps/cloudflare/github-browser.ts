@@ -17,9 +17,12 @@ async function pkceChallenge(verifier: string) {
 }
 
 // Accepts exactly one verified primary address from the authenticated
-// /user/emails list. The optional public profile `email` field is ignored:
-// only the authenticated endpoint proves a private verified primary email.
-function verifiedPrimaryEmail(payload: unknown): VerifiedEmail | null {
+// /user/emails list; zero or multiple verified primaries are ambiguous and
+// yield null. Shared with the Device Flow reader in auth.ts so both flows
+// reject ambiguity identically. The optional public profile `email` field is
+// ignored: only the authenticated endpoint proves a private verified primary
+// email.
+export function verifiedPrimaryEmail(payload: unknown): VerifiedEmail | null {
   if (!Array.isArray(payload)) return null;
   const primaries = payload.filter(entry =>
     entry && typeof entry === "object" &&

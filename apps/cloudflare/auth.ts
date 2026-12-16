@@ -1,5 +1,6 @@
 import { LoungeError } from "../../packages/protocol";
 import { providerIdentity, resolveHostedIdentity } from "./accounts";
+import { verifiedPrimaryEmail } from "./github-browser";
 import type { D1 } from "./store";
 
 export interface AuthEnv {
@@ -171,19 +172,17 @@ export async function authRoute(
     }
     // The device flow grants user:email, so an authenticated verified primary
     // email is available to the resolver; a provider-side problem is a null
-    // email and the resolver decides whether that blocks this sign-in.
+    // email and the resolver decides whether that blocks this sign-in. The
+    // selection is shared with the browser flow: zero or multiple verified
+    // primaries are a null email.
     const emails = await fetcher("https://api.github.com/user/emails", {
       headers: { Authorization: `Bearer ${response.access_token}`, Accept: "application/vnd.github+json", "User-Agent": "Lounge" },
       redirect: "manual", signal: AbortSignal.timeout(8000),
     }).catch(() => null);
     const entries = emails?.ok ? await emails.json().catch(() => null) : null;
-    const primary = Array.isArray(entries)
-      ? (entries as { primary?: unknown; verified?: unknown; email?: unknown }[])
-        .find(entry => entry.primary === true && entry.verified === true && typeof entry.email === "string" && entry.email)
-      : undefined;
     const resolved = await resolveHostedIdentity(env.DB, env, providerIdentity({
       accountId: String(user.id), login: String(user.login),
-      email: primary?.email ? { kind: "verified-email", value: primary.email } : null,
+      email: verifiedPrimaryEmail(entries),
     }));
     if (resolved.status === "email_unverified") {
       return fail(403, "github_email_unverified",

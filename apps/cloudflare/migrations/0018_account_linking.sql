@@ -33,14 +33,16 @@ CREATE INDEX account_identities_account ON account_identities(account_id);
 
 -- Current email proofs per canonical account. An identity is linked even if
 -- its email later changes; a key is removed only when no identity of the
--- account still proves it.
+-- account still proves it. The unique index is the global race guard: one
+-- canonical account per fingerprint, so two concurrent resolutions on
+-- different providers cannot both claim the same verified email.
 CREATE TABLE account_email_keys (
   account_id TEXT NOT NULL REFERENCES accounts(id),
   email_key TEXT NOT NULL,
   added_at INTEGER NOT NULL,
   PRIMARY KEY (account_id, email_key)
 );
-CREATE INDEX account_email_keys_lookup ON account_email_keys(email_key);
+CREATE UNIQUE INDEX account_email_keys_lookup ON account_email_keys(email_key);
 
 -- Single-use linking confirmations. A new identity whose verified-email
 -- fingerprint matches an existing account enters this flow instead of
