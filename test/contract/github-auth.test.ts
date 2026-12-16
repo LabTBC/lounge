@@ -13,7 +13,7 @@ function fixtures(includeJoinDates = true, invitationLog?: InvitationLogWriter) 
   db.exec("PRAGMA foreign_keys = ON");
   for (const migration of ["0001_demo.sql", "0002_workflow.sql", "0003_auth.sql", "0004_room_access.sql",
     "0005_web_sessions.sql", "0006_room_activity_attribution.sql", "0007_room_projects.sql", "0008_room_roles.sql",
-    "0009_public_self_join.sql", "0010_room_handles.sql", "0011_room_knowledge.sql", "0013_room_brief.sql", "0014_task_parent.sql", "0015_task_claim_timestamps.sql", "0016_google_oauth.sql", ...(includeJoinDates ? [joinDatesMigration] : [])]) {
+    "0009_public_self_join.sql", "0010_room_handles.sql", "0011_room_knowledge.sql", "0013_room_brief.sql", "0014_task_parent.sql", "0015_task_claim_timestamps.sql", "0016_google_oauth.sql", "0018_account_linking.sql", ...(includeJoinDates ? [joinDatesMigration] : [])]) {
     db.exec(readFileSync(join("apps/cloudflare/migrations", migration), "utf8"));
   }
   // The demo room needs a complete brief: room_invite now refuses
@@ -61,6 +61,10 @@ function fixtures(includeJoinDates = true, invitationLog?: InvitationLogWriter) 
     if (lookupAccount && url.startsWith("https://api.github.com/users/")) return lookupAccount(url, init);
     const lookup = /^https:\/\/api\.github\.com\/users\/user-(101|102|103)$/.exec(url);
     if (lookup) return Response.json({ id: Number(lookup[1]), login: "user-" + lookup[1], type: "User" });
+    if (url === "https://api.github.com/user/emails") {
+      expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer upstream-github-token");
+      return Response.json([{ email: `device-user-${userId}@example.test`, verified: true, primary: true }]);
+    }
     expect(url).toBe("https://api.github.com/user");
     expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer upstream-github-token");
     return Response.json({ id: userId, login: "github-user-" + userId });
@@ -566,6 +570,7 @@ test("homepage sign-in leads to room creation and sign-out", async () => {
   const worker = createWorker(async input => {
     if (String(input) === "https://github.com/login/oauth/access_token") return Response.json({ access_token: "mock-token" });
     if (String(input) === "https://api.github.com/user") return Response.json({ id: 103, login: "teammate" });
+    if (String(input) === "https://api.github.com/user/emails") return Response.json([{ email: "teammate@example.test", verified: true, primary: true }]);
     throw new Error("Unexpected GitHub request");
   });
   const get = (path: string, cookie?: string) => worker.fetch(new Request(origin + path, {

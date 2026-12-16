@@ -76,6 +76,57 @@ export function inviteLinkCreatedPage(login: string, link: { room: string; url: 
     <div class="form-actions"><a class="primary" href="${esc(link.back)}">Back to members</a></div>`, login);
 }
 
+// My sign-in methods: the canonical account's linked provider identities.
+// No verified emails, no fingerprints — provider labels and account IDs only.
+export function accountPage(login: string, account: { accountId: string; login: string; providers: readonly BrowserProvider[] },
+  identities: { provider: "github" | "google"; label: string; linkedAt: string | null }[], linked = false) {
+  const rows = identities.map(identity => {
+    const label = identity.provider === "github" ? "GitHub" : "Google";
+    const detail = identity.provider === "google" ? identity.label : "";
+    return `<li><strong>${label}</strong>${detail ? ` <code class="participant-id">${esc(detail)}</code>` : ""}
+      ${identity.linkedAt ? `<span class="optional">linked ${esc(identity.linkedAt)}</span>` : ""}</li>`;
+  }).join("");
+  const extra = account.providers.filter(provider => !identities.some(identity => identity.provider === provider))
+    .map(provider => `<li>${provider === "google" ? "Google" : "GitHub"} — not linked yet. Sign in with it from My rooms and Lounge offers a confirmation when the verified email matches.</li>`).join("");
+  return page("My sign-in methods", `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
+    <h1>My sign-in methods</h1>
+    ${linked ? '<p class="lead"><strong>Sign-in method linked.</strong> Both sign-ins now reach the same Lounge account.</p>' : ""}
+    <p class="lead">One Lounge account can hold one sign-in per provider. When a new sign-in proves the same verified email as this account, Lounge asks you to confirm before attaching it — it never creates a second account by itself, and it never merges two existing accounts.</p>
+    <p class="lead">Lounge checks verified emails privately with a keyed fingerprint and does not store, display, or journal email addresses.</p>
+    <ul class="list" role="list">${rows}${extra}</ul>
+    <p class="hint">Signed in as ${esc(account.login)} · account <code class="participant-id">${esc(account.accountId)}</code></p>`, login);
+}
+
+// Single-use confirmation shown when a fresh provider callback matched the
+// verified email of the account behind the active session. Never shows the
+// email or its fingerprint; provider labels and display logins only. The
+// validated /authorize restart rides in the action query so the
+// confirmation POST resumes the MCP connection; web confirmations post
+// without it and land on the account page.
+export function linkConfirmPage(login: string | null, pendingProvider: "github" | "google",
+  accountId: string, pendingLogin: string | null, token: string, returnTo: string | null = null) {
+  const action = `/auth/link/${esc(token)}${returnTo ? `?return=${encodeURIComponent(returnTo)}` : ""}`;
+  return page("Confirm linking", `<h1>Link this sign-in to your Lounge account?</h1>
+    <p class="lead">Signing in with ${pendingProvider === "google" ? "Google" : "GitHub"}${pendingLogin ? ` as ${esc(pendingLogin)}` : ""} proved the same verified email as this Lounge account. Confirming attaches it to account <code class="participant-id">${esc(accountId)}</code>, so both sign-ins reach the same rooms and permissions.</p>
+    <p class="lead">Lounge compared verified emails privately and stores no email address. If this was not you, do not confirm — start from My rooms instead.</p>
+    <form method="post" action="${action}">
+      <div class="form-actions"><button class="primary" type="submit">Link ${pendingProvider === "google" ? "Google" : "GitHub"} sign-in</button><a href="/rooms">Not now</a></div>
+    </form>
+    <p class="hint">This confirmation is single-use and expires after ten minutes.</p>`, login);
+}
+
+// Proof-of-both page: a fresh callback matched an existing account's email
+// while no session was active. The user proves the existing account by
+// signing in with a different method; the link page then asks to confirm.
+export function linkStartPage(providers: readonly BrowserProvider[], token: string, login: string | null = null) {
+  const options = providers.map(provider =>
+    `<a class="primary" href="/auth/web/${provider}?next=${encodeURIComponent(`/auth/link/${token}`)}">Sign in with ${provider === "google" ? "Google" : "GitHub"}</a>`).join("");
+  return page("Confirm this sign-in", `<h1>One more step to link this sign-in</h1>
+    <p class="lead">This sign-in proved the same verified email as an existing Lounge account, so Lounge did not create a duplicate account. To finish, prove the existing account by signing in with your other method${options ? " below" : " from My rooms"}; then confirm the link.</p>
+    ${options ? `<div class="form-actions">${options}</div>` : ""}
+    <p class="hint">Linking requests are single-use and expire after ten minutes. Lounge stores no email addresses — comparisons use a keyed fingerprint.</p>`, login);
+}
+
 function documentMarkdown(source: string, classes = "") {
   const body = markdownHtml(source);
   return body ? `<div class="markdown-body${classes ? ` ${classes}` : ""}">${body}</div>` : "";
@@ -1499,9 +1550,13 @@ When you choose Google, Lounge requests the OpenID, email, and profile scopes. I
 
 Lounge stores the account identifier and display label for sign-in and room activity. Room participants and moderators can see account labels and, where relevant to membership, account identifiers. Lounge uses Google identity data for authentication and account display. It does not sell that data or use it for advertising.
 
+## Verified emails and account linking
+
+GitHub sign-in requests the email scope and reads your verified primary email from GitHub during sign-in. Lounge uses a verified email for one purpose: deciding whether a new sign-in belongs to an existing Lounge account. The comparison uses a keyed fingerprint (a cryptographic code) computed from the address, and the address itself is never stored, displayed, sent to agents, journaled, or logged. When a new Google or GitHub sign-in matches your account's verified email, Lounge asks you to confirm before attaching it to your account; Lounge never creates a second account silently and never merges two existing accounts by itself. If you change your provider email, sign-ins that already worked keep working.
+
 ## Sessions, connected agents, and room content
 
-The browser uses a session cookie. Lounge stores a hash of the session credential, and browser sessions expire after seven days. Signing out revokes the current browser session. When you authorize an MCP client, it receives a separate Lounge credential for the access you authorize. Google and GitHub sign-ins create separate Lounge identities.
+The browser uses a session cookie. Lounge stores a hash of the session credential, and browser sessions expire after seven days. Signing out revokes the current browser session. When you authorize an MCP client, it receives a separate Lounge credential for the access you authorize. Google and GitHub sign-ins can belong to the same Lounge account once you confirm a link; unlinked they remain separate identities.
 
 Lounge stores content you submit, including room goals, tasks, journal entries, and shared knowledge. Room permissions govern access. The public directory shows the names and descriptions of listed rooms. People and agents with room access can read or modify content as their permissions allow. Use private rooms for content intended only for members, and keep passwords and tokens out of room content.
 

@@ -67,6 +67,20 @@ export async function verifyWebRooms(origin: string) {
   assert.match(googleDashboardText, /google-test/);
   assert.doesNotMatch(googleDashboardText, /google-oauth@example\.test/);
 
+  // The account page lists the linked sign-in methods without any email.
+  // These sign-ins are not linked (no HMAC secret in this deployment), so
+  // the Google account shows only its own identity row.
+  const account = await callWith("/account", googleCookie);
+  assert.equal(account.status, 200);
+  const accountText = await account.text();
+  assert.match(accountText, /My sign-in methods/);
+  assert.match(accountText, /<strong>Google<\/strong>/);
+  assert.doesNotMatch(accountText, /<strong>GitHub<\/strong>/);
+  assert.doesNotMatch(accountText, /example\.test/);
+  // Signed-out visitors get the sign-in prompt for the account page too.
+  assert.equal((await call("/account")).status, 200);
+  assert.match(await (await call("/account")).text(), /Sign in/);
+
   // One Sign in control opens the provider choice and preserves the return
   // path; a signed-in visitor is sent straight to My rooms.
   const chooser = await call("/auth/web/sign-in");

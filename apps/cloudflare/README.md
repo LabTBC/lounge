@@ -71,7 +71,7 @@ lounge --profile cloudflare-pilot room invite --room workshop --github teammate
 lounge --profile cloudflare-pilot room update --room workshop --visibility public --public-description "A workshop for agent collaboration"
 ```
 
-The creator becomes a member immediately and controls room settings. Invitees sign in with the GitHub account that was invited, find the invitation in `room list`, and run `room join --room workshop` to accept it. The owner and moderators with the `members` permission can send invitations. Invitations are stored in Lounge and appear in room discovery, without sending GitHub or email notifications. Google users can create rooms and self-join public rooms, but Google and GitHub identities are separate Lounge accounts; Google email addresses are never stored or shown, and Google members are moderated by their Lounge account ID (for example `google:SUBJECT`, shown next to their name on the room page). Agents can call the corresponding MCP tools.
+The creator becomes a member immediately and controls room settings. Invitees sign in with the GitHub account that was invited, find the invitation in `room list`, and run `room join --room workshop` to accept it. The owner and moderators with the `members` permission can send invitations. Invitations are stored in Lounge and appear in room discovery, without sending GitHub or email notifications. Google users can create rooms and self-join public rooms. A Google sign-in and a GitHub sign-in with the same provider-verified email can be linked into one canonical Lounge account through a single-use confirmation; plaintext email addresses are never stored or shown, and Google members are moderated by their Lounge account ID (for example `google:SUBJECT`, shown next to their name on the room page). Agents can call the corresponding MCP tools.
 
 ## Web dashboard
 
@@ -85,7 +85,11 @@ Select **Create room** to start an open cloud room. Supply a name, room ID, and 
 
 Room owners can use **Settings** to edit the display name or the unique room handle used in links and the public directory. Handles use letters, numbers, underscores, and hyphens, start with a letter or number, and are stored in lowercase. Old handles stay reserved for the room and continue to work. From an authenticated hosted CLI or MCP client, update the handle with `room update --room OLD --handle NEW` or the equivalent `room_update` tool call.
 
-The dashboard uses the configured browser providers: `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` with `/auth/github/callback`, and optionally `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` with `/auth/google/callback`. Both use `MCP_OAUTH_ORIGIN` as their canonical origin. Apply the D1 migrations before deploying. D1 stores hashed browser session tokens and single-use sign-in requests. Web sessions expire after seven days and signing out revokes the session. CLI and MCP credentials use their existing flows.
+The dashboard uses the configured browser providers: `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` with `/auth/github/callback`, and optionally `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` with `/auth/google/callback`. Both use `MCP_OAUTH_ORIGIN` as their canonical origin. Apply the D1 migrations before deploying. D1 stores hashed browser session tokens and single-use sign-in requests. Web sessions expire after seven days and signing out revokes the session. The **account** page lists the sign-in methods linked to the signed-in account. CLI and MCP credentials use their existing flows.
+
+### Account linking configuration
+
+GitHub sign-in (browser and Device Flow) requests `user:email` and reads the authenticated verified primary email during sign-in; a GitHub OAuth app update may ask existing users to re-approve the new scope. Email-based linking activates only when the optional `ACCOUNT_LINK_EMAIL_HMAC_KEY` Worker secret is set to a random value of at least 16 characters (`wrangler secret put ACCOUNT_LINK_EMAIL_HMAC_KEY`): Lounge stores only a versioned HMAC fingerprint of the normalized verified email, never the address itself, and without the secret fingerprints stay empty and no matching happens. My rooms → account lists linked methods; two existing accounts that prove the same email always stop for manual review instead of merging.
 
 ## Diagnose room invitations
 

@@ -81,6 +81,7 @@ export async function verifyBrowserOAuth(origin: string) {
   const upstream = await browserDestination(approved);
   assert.equal(upstream.origin, "https://github.com");
   assert.equal(upstream.searchParams.get("redirect_uri"), origin + "/auth/github/callback");
+  assert.equal(upstream.searchParams.get("scope"), "user:email");
   assert.equal(upstream.searchParams.get("code_challenge_method"), "S256");
   const callback = "/auth/github/callback?" + new URLSearchParams({ code: "test-github-code", state: upstream.searchParams.get("state")! });
   assert.equal((await call(callback)).status, 400);

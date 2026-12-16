@@ -23,6 +23,7 @@ Complete these steps before merging the workflow. The repository cannot safely c
    - The token needs Worker edit/deploy access and D1 edit access for remote migrations.
    - Because `wrangler.jsonc` manages `lounge.hosts.mx` as a custom domain, grant Zone → Workers Routes → Write for that zone when the deployment may update the route.
    - Keep the token out of source, shell history, task logs, and pull requests. Rotate it by replacing the GitHub environment secret.
+4. Optional, after review: set the `ACCOUNT_LINK_EMAIL_HMAC_KEY` Worker secret (`wrangler secret put ACCOUNT_LINK_EMAIL_HMAC_KEY --env pilot`) to enable verified-email account linking. Until the secret exists, the deployed Worker keeps the pre-linking behavior: fingerprints stay empty, no email matching happens, and GitHub/Google sign-ins remain separate accounts. The secret is a random value of at least 16 characters; rotating it invalidates stored fingerprints, so collect them in one maintenance window and record the rotation.
 3. Turn on branch protection for `main`.
    - Require pull requests and disallow direct pushes, so a `main` push represents a reviewed merge.
    - Require the **`Validate and deploy Cloudflare / Validate`** check to pass.
@@ -38,7 +39,7 @@ The delivery workflow runs this command before deploying code:
 npx --yes wrangler@4.170.0 d1 migrations apply lounge-pilot --remote --env pilot --force
 ```
 
-Only commit migrations that are reviewed, forward-compatible, and safe to apply before the new Worker version is live. Use expand/contract migrations: add compatible structures first, deploy code that tolerates both schemas, backfill separately, and remove obsolete structures only in a later change. Do not put destructive data rewrites or irreversible schema changes into the automatic path.
+Only commit migrations that are reviewed, forward-compatible, and safe to apply before the new Worker version is live. Use expand/contract migrations: add compatible structures first, deploy code that tolerates both schemas, backfill separately, and remove obsolete structures only in a later change. Do not put destructive data rewrites or irreversible schema changes into the automatic path. Migration `0018` (account linking) is additive: it creates the canonical account tables, backfills one account per stored identifier without rewriting any legacy column, and is safe to apply before the linking-aware Worker is live; the code behaves identically without the new tables only until the next deploy, so migrations and the deploy stay in the same workflow run as designed.
 
 Wrangler captures a D1 backup before applying migrations. If one migration fails, Wrangler leaves the previous successful migration applied and the Worker deploy step does not run. A D1 backup is not a license to treat schema changes as reversible: Worker rollbacks do not restore D1 data or schema.
 

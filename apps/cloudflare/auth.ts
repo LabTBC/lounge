@@ -1,4 +1,6 @@
 import { LoungeError } from "../../packages/protocol";
+import { providerIdentity, resolveHostedIdentity } from "./accounts";
+import { verifiedPrimaryEmail } from "./github-browser";
 import type { D1 } from "./store";
 
 export interface AuthEnv {
@@ -7,8 +9,11 @@ export interface AuthEnv {
   GITHUB_CLIENT_ID?: string;
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
+  // Optional secret enabling verified-email account linking. Absent secret:
+  // fingerprints stay null and email matching is disabled (legacy behavior).
+  ACCOUNT_LINK_EMAIL_HMAC_KEY?: string;
 }
-export type Identity = { actor: string; accountId: string; login: string };
+export type Identity = { actor: string; accountId: string; login: string; provider?: "github" | "google" };
 type Fetcher = typeof fetch;
 
 export function accountActorPrefix(accountId: string) {
@@ -109,7 +114,7 @@ export async function authRoute(
       if (typeof label !== "string" || !/^[a-z0-9][a-z0-9-]{0,31}$/.test(label)) {
         return fail(400, "invalid_request", "Use a label of 1–32 lowercase letters, digits, or hyphens");
       }
-      const response = await githubForm(fetcher, "device/code", { client_id });
+      const response = await githubForm(fetcher, "device/code", { client_id, scope: "user:email" });
       const { device_code, user_code, verification_uri } = response;
       if (typeof device_code !== "string" || typeof user_code !== "string" || verification_uri !== "https://github.com/login/device" ||
           !Number.isInteger(response.expires_in) || response.expires_in <= 0) {
@@ -165,15 +170,41 @@ export async function authRoute(
     if (!Number.isSafeInteger(user.id) || typeof user.login !== "string") {
       return fail(502, "github_unavailable", "GitHub did not return a valid account identity");
     }
+    // The device flow grants user:email, so an authenticated verified primary
+    // email is available to the resolver; a provider-side problem is a null
+    // email and the resolver decides whether that blocks this sign-in. The
+    // selection is shared with the browser flow: zero or multiple verified
+    // primaries are a null email.
+    const emails = await fetcher("https://api.github.com/user/emails", {
+      headers: { Authorization: `Bearer ${response.access_token}`, Accept: "application/vnd.github+json", "User-Agent": "Lounge" },
+      redirect: "manual", signal: AbortSignal.timeout(8000),
+    }).catch(() => null);
+    const entries = emails?.ok ? await emails.json().catch(() => null) : null;
+    const resolved = await resolveHostedIdentity(env.DB, env, providerIdentity({
+      accountId: String(user.id), login: String(user.login),
+      email: verifiedPrimaryEmail(entries),
+    }));
+    if (resolved.status === "email_unverified") {
+      return fail(403, "github_email_unverified",
+        "GitHub sign-in must confirm a verified primary email before Lounge can create a new account. Approve the email scope and start device sign-in again.");
+    }
+    if (resolved.status === "link_required") {
+      return fail(409, "link_confirmation_required",
+        "This GitHub account matches the verified email of an existing Lounge account. Confirm the link from My rooms on the web, then sign in here again.");
+    }
+    if (resolved.status === "email_conflict") {
+      return fail(409, "account_conflict",
+        "This GitHub account matches the verified email of a different existing Lounge account. Sign in with the matching method or contact the maintainer.");
+    }
     const token = "lounge_" + hex(crypto.getRandomValues(new Uint8Array(32)));
-    const actor = accountActor(String(user.id), String(consumed.label));
+    const actor = accountActor(resolved.accountId, String(consumed.label));
     const expires_at = now() + lifetime;
     await env.DB.batch([
       env.DB.prepare("DELETE FROM lounge_tokens WHERE expires_at <= ?").bind(now()),
       env.DB.prepare("INSERT INTO lounge_tokens VALUES (?, ?, ?, ?, ?)")
-        .bind(await hash(token), String(user.id), user.login, actor, expires_at),
+        .bind(await hash(token), resolved.accountId, resolved.login, actor, expires_at),
     ]);
-    return result({ ok: true, result: { token, actor, login: user.login, expires_at } });
+    return result({ ok: true, result: { token, actor, login: resolved.login, expires_at } });
   } catch (error) {
     console.error("GitHub sign-in failed", path, error instanceof LoungeError ? error.message : error instanceof Error ? error.name : "unknown");
     return fail(502, "auth_unavailable", "Lounge could not finish GitHub sign-in. Start a new device login.");
