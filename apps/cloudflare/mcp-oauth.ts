@@ -1,5 +1,5 @@
 import {
-  AuthorizationError, OAuthAuthorizationServer, OAuthResourceServer,
+  AuthorizationError, OAuthAuthorizationServer, OAuthError, OAuthResourceServer,
   authorizationErrorRedirect, insufficientScope, type ConsentDescription,
 } from "@cloudflare/workers-oauth-provider";
 import { accountActor, type AuthEnv, type Identity } from "./auth";
@@ -65,6 +65,26 @@ function agentLabel(clientName: string | undefined) {
   return label && label !== "web" ? label : `mcp-${crypto.randomUUID().slice(0, 12)}`;
 }
 
+// Grants persisted before the provider-neutral identity refactor kept props
+// as { actor, githubId, login }; current grants persist Identity
+// { actor, accountId, login }. Normalize the legacy GitHub-only shape so
+// existing grants keep working, and refuse anything else instead of handing
+// a partial identity to D1-bound operations (a legacy grant reached room_list
+// with accountId undefined and failed with D1_TYPE_ERROR).
+function identityFromProps(props: unknown): Identity {
+  const invalid = "Saved sign-in identity is not recognized. Reconnect Lounge to refresh this grant.";
+  if (!props || typeof props !== "object" || Array.isArray(props)) {
+    throw new OAuthError("invalid_token", { description: invalid });
+  }
+  const saved = props as { actor?: unknown; accountId?: unknown; githubId?: unknown; login?: unknown };
+  const accountId = typeof saved.accountId === "string" && saved.accountId ? saved.accountId
+    : typeof saved.githubId === "string" && saved.githubId ? saved.githubId : null;
+  if (!accountId || typeof saved.actor !== "string" || !saved.actor || typeof saved.login !== "string" || !saved.login) {
+    throw new OAuthError("invalid_token", { description: invalid });
+  }
+  return { actor: saved.actor, accountId, login: saved.login };
+}
+
 export function createBrowserOAuth(
   origin: string, handleMcp: (request: Request, env: OAuthEnv, identity: Identity) => Promise<Response>,
   fetcher: typeof fetch = (input, init) => globalThis.fetch(input, init),
@@ -77,7 +97,10 @@ export function createBrowserOAuth(
   const mcp = new OAuthResourceServer<OAuthEnv, Identity>({
     resourceMetadata: { resource, authorization_servers: [origin], resource_name: "Lounge" },
     requiredScopes: [access],
-    validateToken: env => (audience, token) => issuer.validateToken<Identity>(audience, token, env),
+    validateToken: env => async (audience, token) => {
+      const validation = await issuer.validateToken<Identity>(audience, token, env);
+      return validation ? { ...validation, props: identityFromProps(validation.props) } : null;
+    },
     handler: { fetch(request, env, ctx) {
       if (!ctx.auth.scope.includes(access)) return insufficientScope(ctx.auth, [access]);
       return handleMcp(request, env, ctx.props);
