@@ -2,6 +2,7 @@ import { LoungeError } from "../../packages/protocol";
 
 export type InvitationSource = "api" | "mcp" | "web";
 export type InvitationAccess = "invited" | "member" | "owner";
+export type InvitationLinkOperation = "room_invite_link_create" | "room_invite_link_list" | "room_invite_link_revoke";
 export type InvitationFailureReason =
   | "account_banned"
   | "github_account_missing"
@@ -20,7 +21,15 @@ type InvitationEventName =
   | "room_invite_completed"
   | "room_invite_failed"
   | "room_invitations_listed"
-  | "room_invitations_list_failed";
+  | "room_invitations_list_failed"
+  | "room_invite_link_create_started"
+  | "room_invite_link_create_completed"
+  | "room_invite_link_create_failed"
+  | "room_invite_link_revoke_started"
+  | "room_invite_link_revoke_completed"
+  | "room_invite_link_revoke_failed"
+  | "room_invite_link_listed"
+  | "room_invite_link_list_failed";
 
 export type InvitationLogEvent = {
   event: InvitationEventName;
@@ -29,6 +38,8 @@ export type InvitationLogEvent = {
   room_id?: string;
   access?: InvitationAccess;
   pending_count?: number;
+  link_count?: number;
+  invitation_id?: string;
   reason?: InvitationFailureReason;
 };
 
@@ -83,10 +94,10 @@ export function invitationFailureReason(error: unknown): InvitationFailureReason
 }
 
 export function createInvitationDiagnostics(
-  operation: "room_invite" | "room_invitations", requestId: string, source: InvitationSource,
+  operation: "room_invite" | "room_invitations" | InvitationLinkOperation, requestId: string, source: InvitationSource,
   input: unknown, write: InvitationLogWriter = writeInvitationLog,
 ) {
-  const requestedRoom = operation === "room_invite" ? requestedRoomId(input) : undefined;
+  const requestedRoom = operation === "room_invitations" ? undefined : requestedRoomId(input);
   const base = (currentRoom = requestedRoom) => ({
     request_id: requestId,
     source,
@@ -97,8 +108,31 @@ export function createInvitationDiagnostics(
   return {
     started() {
       if (operation === "room_invite") emit("info", { event: "room_invite_started", ...base() });
+      if (operation === "room_invite_link_create") emit("info", { event: "room_invite_link_create_started", ...base() });
+      if (operation === "room_invite_link_revoke") emit("info", { event: "room_invite_link_revoke_started", ...base() });
     },
     completed(result: unknown) {
+      if (operation === "room_invite_link_list") {
+        if (!result || typeof result !== "object" || Array.isArray(result) ||
+            !Array.isArray((result as { links?: unknown }).links)) {
+          throw new InvitationError("internal_error", "Lounge could not complete the operation", "unexpected_internal");
+        }
+        emit("info", { event: "room_invite_link_listed", ...base(),
+          link_count: (result as { links: unknown[] }).links.length });
+        return;
+      }
+      if (operation === "room_invite_link_create" || operation === "room_invite_link_revoke") {
+        // Only the opaque management ID is allowlisted; the raw link, its URL,
+        // and its hash never reach a diagnostic field.
+        const link = result as Record<string, unknown>;
+        if (!link || typeof link !== "object" || Array.isArray(link) ||
+            typeof link.invitation !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(link.invitation)) {
+          throw new InvitationError("internal_error", "Lounge could not complete the operation", "unexpected_internal");
+        }
+        emit("info", { event: `${operation}_completed` as InvitationEventName, ...base(roomId(link.room) ?? requestedRoom),
+          invitation_id: link.invitation });
+        return;
+      }
       if (operation === "room_invitations") {
         if (!result || typeof result !== "object" || Array.isArray(result) ||
             !Array.isArray((result as { invitations?: unknown }).invitations)) {
@@ -123,8 +157,13 @@ export function createInvitationDiagnostics(
     },
     failed(error: unknown) {
       const reason = invitationFailureReason(error);
+      const event: InvitationEventName = operation === "room_invite" ? "room_invite_failed"
+        : operation === "room_invitations" ? "room_invitations_list_failed"
+        : operation === "room_invite_link_create" ? "room_invite_link_create_failed"
+        : operation === "room_invite_link_list" ? "room_invite_link_list_failed"
+        : "room_invite_link_revoke_failed";
       emit(reason === "unexpected_internal" ? "error" : "warn", {
-        event: operation === "room_invite" ? "room_invite_failed" : "room_invitations_list_failed",
+        event,
         ...base(),
         reason,
       });
