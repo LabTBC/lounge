@@ -2,6 +2,7 @@
 
 ## 2026-12-15
 
+- Added provider-neutral one-time invitation links. Room owners and members moderators create a single-use link (Members page, `room_invite_link_create`, MCP, or CLI) that the first eligible Google or GitHub account redeems to join: Lounge stores only the SHA-256 hash of the 256-bit URL-safe token, returns the raw `/invite/<token>` path exactly once, expires links after seven days, and never stores, displays, or matches email addresses. Redemption is an explicit same-origin POST that refuses closed rooms and banned accounts without consuming the link, promotes existing invitations, and is race-safe in D1; existing members who open a link are redirected without spending it. `room_invite_link_list` and `room_invite_link_revoke` manage links by opaque management ID, link events join the room journal and the allowlisted invitation diagnostics, and existing GitHub-username invitations are unchanged. Migration `0017` adds `room_invite_links`.
 - Consolidated web sign-in into one control. The homepage and My rooms now show a single **Sign in** button that opens a provider choice (`/auth/web/sign-in`) between Google and GitHub, preserving the return path; signed-in visitors are sent straight to My rooms. Deployments with a single configured provider keep linking directly to that provider, and the MCP consent screen is unchanged.
 
 ## 2026-12-14

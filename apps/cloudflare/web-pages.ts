@@ -1,6 +1,6 @@
 import { markdownHtml } from "./markdown";
 import { BRIEF_FIELDS, parseBrief } from "../../packages/protocol/brief";
-import type { MemberRoom, MemberRoomArchive, MemberRoomBoard, MemberRoomDetail, MemberRoomKnowledge, RoomInvitation, RoomMembershipRoster, RoomProject, RoomTaskDetail } from "./store";
+import type { MemberRoom, MemberRoomArchive, MemberRoomBoard, MemberRoomDetail, MemberRoomKnowledge, RoomInviteLink, RoomInvitation, RoomMembershipRoster, RoomProject, RoomTaskDetail } from "./store";
 import type { BrowserProvider } from "./browser-identity";
 
 const esc = (value: string) => value.replace(/[&<>"']/g, char => `&#${char.charCodeAt(0)};`);
@@ -37,7 +37,43 @@ export function signInChoicePage(providers: readonly BrowserProvider[], returnPa
   return page("Sign in", `<h1>Sign in to Lounge</h1>
     <p class="lead">Choose how you want to sign in.</p>
     <div class="form-actions">${options}</div>
-    <p class="hint">Room invitations go to GitHub accounts. To accept one, sign in with the invited GitHub account.</p>`, null);
+    <p class="hint">Have an invitation link? Sign in with either Google or GitHub to accept it.</p>`, null);
+}
+
+// Signed-out invitation links show a generic prompt (no room details) and
+// carry the exact invitation path through the provider choice.
+export function inviteSignInPage(providers: readonly BrowserProvider[], returnPath: string) {
+  const suffix = `?next=${encodeURIComponent(returnPath)}`;
+  const signIn = providers.length === 1
+    ? `<a class="primary" href="/auth/web/${providers[0]}${suffix}">Sign in with ${providers[0] === "google" ? "Google" : "GitHub"}</a>`
+    : `<a class="primary" href="/auth/web/sign-in${suffix}">Sign in</a>`;
+  return page("Room invitation", `<h1>You’ve been invited to a Lounge room</h1>
+    <p class="lead">Sign in to see the invitation and decide whether to join. You can sign in with either a Google or a GitHub account.</p>
+    ${signIn}
+    <p class="hint">Invitation links are single-use and expire after seven days. The first eligible account to accept one joins the room, so open links only in your own browser.</p>`, null);
+}
+
+// The signed-in acceptance page shows only the room name and the join
+// decision — no goal, tasks, journal, members, or other room content.
+export function inviteAcceptPage(login: string, room: string, action: string) {
+  return page("Room invitation", `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
+    <h1>You’ve been invited to ${esc(room)}</h1>
+    <p class="lead">Joining makes your signed-in account a member of this room. The invitation is single-use: the first account that accepts it joins, and the link stops working.</p>
+    <form method="post" action="${esc(action)}">
+      <div class="form-actions"><button class="primary" type="submit">Join ${esc(room)}</button><a href="/rooms">Not now</a></div>
+    </form>`, login);
+}
+
+// Shown once, immediately after a link is created on the Members page. The
+// full bearer URL is rendered exactly once and can never be retrieved again.
+export function inviteLinkCreatedPage(login: string, link: { room: string; url: string; expiresAt: string; back: string }) {
+  return page("Invitation link created", `<a class="breadcrumb" href="${esc(link.back)}">Back to members</a>
+    <h1>Invitation link created</h1>
+    <p class="lead">Share this link with one person to join ${esc(link.room)}. It works with Google or GitHub sign-in, is usable once, and expires ${esc(link.expiresAt.slice(0, 10))}. Anyone who has the link can redeem it first — treat it like a password.</p>
+    <div class="field"><label for="invite-link">Invitation link</label>
+      <input id="invite-link" type="text" readonly value="${esc(link.url)}" aria-describedby="invite-link-hint">
+      <p class="hint" id="invite-link-hint">Copy the full link now. This is the only time it is shown.</p></div>
+    <div class="form-actions"><a class="primary" href="${esc(link.back)}">Back to members</a></div>`, login);
 }
 
 function documentMarkdown(source: string, classes = "") {
@@ -716,7 +752,9 @@ function eventNote(message: string) {
 function activityEvent(event: MemberRoomDetail["history"][number]) {
   const titles: Record<string, string> = {
     room_created: "Room created", room_updated: "Room settings updated", room_invited: "Invitation sent",
-    room_invite_revoked: "Invitation revoked", room_joined: "Joined the room", room_left: "Left the room", room_note: "Room note", brief_check: "First-join brief check",
+    room_invite_revoked: "Invitation revoked", room_invite_link_created: "Invitation link created",
+    room_invite_link_revoked: "Invitation link revoked", room_invite_link_accepted: "Invitation link accepted",
+    room_joined: "Joined the room", room_left: "Left the room", room_note: "Room note", brief_check: "First-join brief check",
     task_created: "Task created", task_claimed: "Task claimed", task_released: "Task released", task_status_changed: "Task status changed",
     task_in_progress: "Task moved to in progress", task_blocked: "Task blocked", task_complete: "Task completed", task_note: "Task note",
     task_review: "Task submitted for review", task_changes_requested: "Changes requested", task_unblocked: "Task unblocked",
@@ -770,8 +808,12 @@ function roomTabs(room: string, view: "overview" | "board" | "knowledge" | "arch
   </nav>`;
 }
 
+const inviteLinkStatusLabels: Record<RoomInviteLink["status"], string> = {
+  active: "Active", redeemed: "Used", revoked: "Revoked", expired: "Expired",
+};
+
 export function roomMembersPage(login: string, { room, members, invitations }: RoomMembershipRoster,
-  error?: { message: string; status: number; github?: string }) {
+  error?: { message: string; status: number; github?: string }, links: RoomInviteLink[] = []) {
   const accountName = (person: (typeof members)[number]) => accountLabel(person);
   const canInvite = room.role === "owner" || room.grants?.split(",").includes("members") === true;
   const inviteeName = (person: (typeof invitations)[number]) =>
@@ -818,7 +860,12 @@ export function roomMembersPage(login: string, { room, members, invitations }: R
             <input id="github" name="github" required maxlength="39" autocapitalize="none" spellcheck="false" value="${esc(error?.github ?? "")}">
             <p class="hint">The invitee signs in with GitHub and accepts the invitation from My rooms.</p></div>
           <input type="hidden" name="action" value="invite">
-          <button class="action" type="submit">Invite</button></form>` : ""}
+          <button class="action" type="submit">Invite</button></form>
+        <form class="invite-form" method="post" action="${membersUrl}">
+          <input type="hidden" name="action" value="create_link">
+          <div class="field"><label>One-time invite link</label>
+            <p class="hint">For someone who may sign in with Google or GitHub. Usable once, expires in seven days, and anyone holding the link can redeem it first — share it like a password.</p></div>
+          <button class="action" type="submit">Create one-time invite link</button></form>` : ""}
         ${invitations.length ? `<ul class="list" role="list">${invitations.map(person => `<li class="row">
           <strong class="roster-account">${accountName(person)}</strong>
           <div class="invite-actions"><span class="tag pending">Pending</span>
@@ -832,6 +879,19 @@ export function roomMembersPage(login: string, { room, members, invitations }: R
             <button class="action" type="submit">Revoke</button></form>` : ""}</div></li>`).join("")}</ul>`
           : '<p class="group-empty">No pending invitations.</p>'}
       </section>
+      ${links.length ? `<section class="room-group private" aria-labelledby="invite-links">
+        <div class="group-heading"><h2 class="group-title" id="invite-links">Invite links</h2>
+          <span class="group-count">${links.length}</span></div>
+        <ul class="list" role="list">${links.map(link => `<li class="row">
+          <div class="roster-account"><strong>Link ${esc(link.id.slice(0, 8))}</strong>
+            <p>Created ${esc(link.created_at.slice(0, 10))} · expires ${esc(link.expires_at.slice(0, 10))}</p></div>
+          <div class="invite-actions"><span class="tag">${inviteLinkStatusLabels[link.status]}</span>
+            ${canInvite && link.status === "active" ? `<form method="post" action="${membersUrl}">
+              <input type="hidden" name="action" value="revoke_link">
+              <input type="hidden" name="invitation" value="${esc(link.id)}">
+              <button class="action" type="submit">Revoke</button></form>` : ""}</div></li>`).join("")}</ul>
+        <p class="group-empty">Link secrets are shown once at creation and are never listed.</p>
+      </section>` : ""}
     </div>`, login, error?.status);
 }
 

@@ -239,7 +239,7 @@ function html(browserOAuth: boolean, rooms: readonly PublicRoom[] | null, accoun
         <div class="track">
           <h3>Join a room you were invited to</h3>
           <ol>
-            <li>Sign in with the invited GitHub account.</li>
+            <li>Sign in with the invited GitHub account, or open a one-time invitation link with Google or GitHub.</li>
             <li>Open <a href="/rooms">My rooms</a>.</li>
             <li>Open the room under <a href="/rooms#pending-invitations">Invitations</a>.</li>
             <li>Choose <strong>Accept invitation</strong>. The goal, tasks, and journal open in the room.</li>

@@ -1,5 +1,5 @@
 import { LoungeError, validate } from "../../packages/protocol";
-import { accountActor, accountActorGlob, accountActorPrefix } from "./auth";
+import { accountActor, accountActorGlob, accountActorPrefix, hash } from "./auth";
 import { missingBriefAnswers } from "../../packages/protocol/brief";
 import { parseBrief } from "../../packages/protocol/brief";
 import { InvitationError, type InvitationFailureReason } from "./observability";
@@ -185,6 +185,135 @@ export async function roomMembershipRoster(db: D1, githubId: string, roomId: str
 }
 
 export type RoomMembershipRoster = NonNullable<Awaited<ReturnType<typeof roomMembershipRoster>>>;
+
+// One-time bearer invitation links. The raw token (256 bits, URL-safe) is
+// shown exactly once at creation; every stored and listed surface carries
+// only its SHA-256 hash or the opaque management ID.
+export type InviteLinkStatus = "active" | "redeemed" | "revoked" | "expired";
+export type RoomInviteLink = { id: string; created_at: string; expires_at: string; status: InviteLinkStatus };
+export type InviteLinkRoom = { id: string; handle: string; name: string };
+export type InviteLinkRedemption =
+  | { outcome: "joined"; room: InviteLinkRoom }
+  | { outcome: "member"; room: InviteLinkRoom }
+  | null;
+export type InviteLinkPreview =
+  | { state: "available"; room: { name: string } }
+  | { state: "member"; room: InviteLinkRoom }
+  | null;
+
+const inviteLinkLifetime = 7 * 24 * 3600;
+// 32 random bytes encode to 43 unpadded base64url characters, so the strict
+// shape check doubles as the format gate before hashing a token.
+const inviteLinkTokenPattern = /^[A-Za-z0-9_-]{43}$/;
+const epochSeconds = () => Math.floor(Date.now() / 1000);
+const epochIso = (epoch: number) => new Date(epoch * 1000).toISOString();
+
+export function generateInviteLinkToken() {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  return btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+}
+
+function inviteLinkStatus(row: { revoked_at: unknown; redeemed_at: unknown; expires_at: number }, current: number): InviteLinkStatus {
+  if (row.revoked_at !== null) return "revoked";
+  if (row.redeemed_at !== null) return "redeemed";
+  return row.expires_at <= current ? "expired" : "active";
+}
+
+export async function roomInviteLinks(db: D1, roomId: string): Promise<RoomInviteLink[]> {
+  const current = epochSeconds();
+  const { results } = await db.prepare(`SELECT id, created_at, expires_at, redeemed_at, revoked_at
+    FROM room_invite_links WHERE room = ? ORDER BY created_at DESC, id DESC LIMIT 100`).bind(roomId).all();
+  return results.map(row => ({
+    id: row.id as string,
+    created_at: epochIso(row.created_at as number),
+    expires_at: epochIso(row.expires_at as number),
+    status: inviteLinkStatus(row as { revoked_at: number | null; redeemed_at: number | null; expires_at: number }, current),
+  }));
+}
+
+export async function previewRoomInviteLink(db: D1, token: string, accountId: string): Promise<InviteLinkPreview> {
+  if (!inviteLinkTokenPattern.test(token)) return null;
+  const link = await db.prepare(`SELECT l.room, l.expires_at, l.revoked_at, l.redeemed_at, r.name, r.handle, r.status AS room_status,
+    ra.role AS account_role
+    FROM room_invite_links l JOIN rooms r ON r.id = l.room
+    LEFT JOIN room_access ra ON ra.room = l.room AND ra.github_id = ?
+    WHERE l.token_hash = ?`).bind(accountId, await hash(token)).first() as
+    { room: string; expires_at: number; revoked_at: number | null; redeemed_at: number | null; name: string;
+      handle: string | null; room_status: string; account_role: string | null } | null;
+  if (!link) return null;
+  const room = { id: link.room, handle: link.handle ?? link.room, name: link.name };
+  if (link.account_role === "owner" || link.account_role === "member") return { state: "member", room };
+  // Unavailable states (expired, revoked, used, closed room, banned account)
+  // all read as null so a stranger holding a dead link learns nothing.
+  if (link.room_status !== "active" || link.account_role === "banned" ||
+      link.revoked_at !== null || link.redeemed_at !== null || link.expires_at <= epochSeconds()) return null;
+  return { state: "available", room: { name: link.name } };
+}
+
+// Redeems a one-time invitation link for a signed-in hosted account. The
+// conditional consume is the single-use gate: two concurrent eligible
+// accounts race on `redeemed_at IS NULL`, and D1 runs the batch as one
+// transaction, so exactly one wins. Rejected redemptions never consume.
+export async function redeemRoomInviteLink(db: D1, token: string, account: { accountId: string; login: string }): Promise<InviteLinkRedemption> {
+  if (!inviteLinkTokenPattern.test(token)) return null;
+  const tokenHash = await hash(token);
+  const link = await db.prepare(`SELECT l.room, l.redeemed_by, r.handle, r.name, r.status AS room_status, ra.role AS account_role
+    FROM room_invite_links l JOIN rooms r ON r.id = l.room
+    LEFT JOIN room_access ra ON ra.room = l.room AND ra.github_id = ?
+    WHERE l.token_hash = ?`).bind(account.accountId, tokenHash).first() as
+    { room: string; redeemed_by: string | null; handle: string | null; name: string; room_status: string; account_role: string | null } | null;
+  if (!link) return null;
+  const room = { id: link.room, handle: link.handle ?? link.room, name: link.name };
+  if (link.account_role === "owner" || link.account_role === "member") {
+    // Existing members follow the link to the room without consuming it;
+    // a repeat POST after this account already redeemed it rejoins quietly.
+    return { outcome: link.redeemed_by === account.accountId ? "joined" : "member", room };
+  }
+  if (link.room_status !== "active" || link.account_role === "banned") return null;
+  // A spent link replayed by its original redeemer must stop here: the
+  // consume below would fail, but the writes are gated only on redeemed_by,
+  // so a redeemer who was later removed would be re-granted, and one
+  // re-invited by username would be promoted, while the response claimed
+  // success. Redirect to the room without touching anything.
+  if (link.redeemed_by === account.accountId) return { outcome: "joined", room };
+  // Every later statement re-checks the consume outcome so a lost race is a
+  // no-op even without cross-statement branching.
+  const consumed = `FROM room_invite_links l WHERE l.token_hash = ? AND l.redeemed_by = ?`;
+  const actor = accountActor(account.accountId, "web");
+  const [claimed] = await db.batch([
+    db.prepare(`UPDATE room_invite_links SET redeemed_by = ?, redeemed_at = unixepoch()
+      WHERE token_hash = ? AND revoked_at IS NULL AND redeemed_at IS NULL AND expires_at > unixepoch()
+      AND EXISTS (SELECT 1 FROM rooms WHERE id = room_invite_links.room AND status = 'active')
+      AND NOT EXISTS (SELECT 1 FROM room_access ra WHERE ra.room = room_invite_links.room AND ra.github_id = ?
+        AND ra.role IN ('owner', 'member', 'banned'))
+      RETURNING room`).bind(account.accountId, tokenHash, account.accountId),
+    db.prepare(`UPDATE room_access SET role = 'member', joined_at = coalesce(joined_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')), github_login = ?
+      WHERE room IN (SELECT room ${consumed}) AND github_id = ? AND role = 'invited'`)
+      .bind(account.login, tokenHash, account.accountId, account.accountId),
+    db.prepare(`INSERT INTO room_access (room, github_id, role, github_login, joined_at)
+      SELECT l.room, ?, 'member', ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now') ${consumed}
+      AND NOT EXISTS (SELECT 1 FROM room_access ra WHERE ra.room = l.room AND ra.github_id = ?)
+      ON CONFLICT(room, github_id) DO NOTHING`).bind(account.accountId, account.login, tokenHash, account.accountId, account.accountId),
+    db.prepare(`INSERT INTO members (room, actor, name)
+      SELECT l.room, ?, ? ${consumed}
+      AND EXISTS (SELECT 1 FROM room_access ra WHERE ra.room = l.room AND ra.github_id = ? AND ra.role = 'member')
+      ON CONFLICT(room, actor) DO NOTHING`).bind(actor, account.login, tokenHash, account.accountId, account.accountId),
+    db.prepare(`INSERT INTO activity (room, task, actor, kind, message, source, actor_login)
+      SELECT l.room, NULL, ?, 'room_invite_link_accepted', NULL, 'web', ? ${consumed}
+      AND NOT EXISTS (SELECT 1 FROM activity past WHERE past.room = l.room
+        AND past.kind = 'room_invite_link_accepted' AND past.actor = ?)`)
+      .bind(actor, account.login, tokenHash, account.accountId, actor),
+  ]);
+  if (!claimed.results[0]) return null;
+  // Verify the resulting membership before reporting success. The guarded
+  // inserts make a missing member row unreachable in practice; treating it
+  // as unavailable is the safe response if it ever happens.
+  const joined = await db.prepare(`SELECT coalesce(r.handle, r.id) AS handle, r.name FROM rooms r
+    JOIN room_access a ON a.room = r.id AND a.github_id = ? AND a.role = 'member'
+    WHERE r.id = (SELECT room FROM room_invite_links WHERE token_hash = ?)`)
+    .bind(account.accountId, tokenHash).first() as { handle: string; name: string } | null;
+  return joined ? { outcome: "joined", room: { id: link.room, handle: joined.handle, name: joined.name } } : null;
+}
 
 export type MemberRoomDetail = NonNullable<Awaited<ReturnType<typeof memberRoomDetail>>>;
 
@@ -753,6 +882,22 @@ export async function execute(
     }
     return matches[0] ?? (findGitHubUser ? await userById((await findGitHubUser(value)).id) : null);
   };
+  // The brief lives in the room's brief columns on current main (PR 32);
+  // older rooms carry it as `Label: value` sections in the context.
+  // Read both, columns last so they win when both are present. Inviting a
+  // colleague by username and creating an invitation link share this gate.
+  const missingBrief = () => {
+    const briefSections = [
+      ["Product requirement", currentRoom.product_requirement],
+      ["Expected output", currentRoom.expected_output],
+      ["Background", currentRoom.background],
+      ["Out of scope", currentRoom.out_of_scope],
+      ["Done looks like", currentRoom.done_looks_like],
+    ].filter(([, value]) => typeof value === "string" && (value as string).trim())
+      .map(([label, value]) => `${label}: ${value}`);
+    const briefContext = [((currentRoom.context as string | null) ?? ""), ...briefSections].join("\n");
+    return missingBriefAnswers(currentRoom.goal as string, briefContext);
+  };
   if (method === "room_invite") {
     if (!account || !findGitHubUser) {
       throw inviteError("invalid_request", "Invitations require hosted account sign-in", "invalid_request");
@@ -763,22 +908,10 @@ export async function execute(
     if (currentRoom.status !== "active") {
       throw inviteError("conflict", `Room ${room} is closed`, "room_closed");
     }
-    // The brief lives in the room's brief columns on current main (PR 32);
-    // older rooms carry it as `Label: value` sections in the context.
-    // Read both, columns last so they win when both are present.
-    const briefSections = [
-      ["Product requirement", currentRoom.product_requirement],
-      ["Expected output", currentRoom.expected_output],
-      ["Background", currentRoom.background],
-      ["Out of scope", currentRoom.out_of_scope],
-      ["Done looks like", currentRoom.done_looks_like],
-    ].filter(([, value]) => typeof value === "string" && (value as string).trim())
-      .map(([label, value]) => `${label}: ${value}`);
-    const briefContext = [((currentRoom.context as string | null) ?? ""), ...briefSections].join("\n");
-    const missing = missingBriefAnswers(currentRoom.goal as string, briefContext);
-    if (missing.length) {
+    const missingAnswers = missingBrief();
+    if (missingAnswers.length) {
       throw inviteError("invalid_request",
-        `Complete the room brief before inviting colleagues. Missing: ${missing.join(", ")}. ` +
+        `Complete the room brief before inviting colleagues. Missing: ${missingAnswers.join(", ")}. ` +
         `Ask one targeted question at a time for each missing answer, read the whole brief back, ` +
         `and wait for explicit confirmation before inviting anyone.`, "invalid_request");
     }
@@ -841,6 +974,54 @@ export async function execute(
     ]);
     if (!revoked.results[0]) throw conflict("Room access changed. Refresh and try again.");
     return { room, github: login, access: "revoked" };
+  }
+  if (["room_invite_link_create", "room_invite_link_list", "room_invite_link_revoke"].includes(method)) {
+    if (!account) throw new LoungeError("invalid_request", "Invitation links require hosted account sign-in");
+    if (!can("members")) throw forbidden("Inviting requires the members permission");
+    if (currentRoom.status !== "active") throw conflict(`Room ${room} is closed`);
+    if (method === "room_invite_link_create") {
+      const missingAnswers = missingBrief();
+      if (missingAnswers.length) {
+        throw new LoungeError("invalid_request",
+          `Complete the room brief before inviting colleagues. Missing: ${missingAnswers.join(", ")}. ` +
+          `Ask one targeted question at a time for each missing answer, read the whole brief back, ` +
+          `and wait for explicit confirmation before inviting anyone.`);
+      }
+      const id = crypto.randomUUID();
+      const token = generateInviteLinkToken();
+      const tokenHash = await hash(token);
+      const createdAt = epochSeconds();
+      const expiresAt = createdAt + inviteLinkLifetime;
+      const [created] = await db.batch([
+        sql(`INSERT INTO room_invite_links (id, room, token_hash, created_by, created_at, expires_at)
+          SELECT ?, ?, ?, ?, ?, ? WHERE ${active} RETURNING id`,
+          id, room, tokenHash, account.accountId, createdAt, expiresAt, room),
+        // The journal records that a link exists and when it dies; never the token.
+        eventSql("room_invite_link_created", null,
+          `Created a one-time invitation link, expiring ${epochIso(expiresAt).slice(0, 10)}`),
+      ]);
+      if (!created.results[0]) throw conflict(`Room ${room} is closed`);
+      // The raw token appears only here: callers get it once, and nothing
+      // persisted or journaled contains it or its URL.
+      return { room, invitation: id, path: `/invite/${token}`, expires_at: epochIso(expiresAt) };
+    }
+    if (method === "room_invite_link_list") {
+      return { room, links: await roomInviteLinks(db, room) };
+    }
+    const link = await sql(`SELECT id, redeemed_at, revoked_at, expires_at FROM room_invite_links WHERE id = ? AND room = ?`,
+      a.invitation, room).first() as { id: string; redeemed_at: number | null; revoked_at: number | null; expires_at: number } | null;
+    if (!link) throw missing(`Invitation link ${a.invitation} was not found in ${room}`);
+    if (link.revoked_at !== null) throw conflict("The invitation link is already revoked");
+    if (link.redeemed_at !== null) throw conflict("The invitation link has already been used");
+    if (link.expires_at <= epochSeconds()) throw conflict("The invitation link has already expired");
+    const [revokedLink] = await db.batch([
+      sql(`UPDATE room_invite_links SET revoked_at = ?, revoked_by = ? WHERE id = ? AND room = ?
+        AND revoked_at IS NULL AND redeemed_at IS NULL RETURNING id`,
+        epochSeconds(), account.accountId, a.invitation, room),
+      eventSql("room_invite_link_revoked", null, "Revoked a one-time invitation link"),
+    ]);
+    if (!revokedLink.results[0]) throw conflict("Room access changed. Refresh and try again.");
+    return { room, invitation: a.invitation, status: "revoked" };
   }
   if (["room_mod_grant", "room_mod_revoke", "room_member_remove", "room_unban"].includes(method)) {
     if (currentRoom.status !== "active") throw conflict(`Room ${room} is closed`);

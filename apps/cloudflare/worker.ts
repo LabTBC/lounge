@@ -130,9 +130,10 @@ export function createWorker(githubFetch?: typeof fetch, invitationLog: Invitati
       return correlated(Response.json({ ok: false, ...failure(invalid("Expected a JSON object")) }, { status: 400 }));
     }
     const source = path === "/mcp" ? "mcp" : "api";
+    const invitationOperations = new Set(["room_invite", "room_invitations", "room_invite_link_create", "room_invite_link_list", "room_invite_link_revoke"]);
     const run: Operation = async (method, args) => {
-      const diagnostics = method === "room_invite" || method === "room_invitations"
-        ? createInvitationDiagnostics(method, requestId, source, args, invitationLog)
+      const diagnostics = invitationOperations.has(method)
+        ? createInvitationDiagnostics(method as "room_invite", requestId, source, args, invitationLog)
         : undefined;
       diagnostics?.started();
       try {

@@ -155,6 +155,23 @@ export async function verifyRoomRoles(origin: string, credentials: RolesCredenti
   const revoked = await succeeds("full", "room_invite_revoke", { room, github: "plain-member" });
   assert.equal(revoked.access, "revoked");
 
+  // One-time invitation links share the invitation gate and never expose
+  // their secret through management operations.
+  await fails("content", "room_invite_link_create", { room }, "forbidden", 403);
+  await fails("content", "room_invite_link_list", { room }, "forbidden", 403);
+  const link = await succeeds("members", "room_invite_link_create", { room });
+  assert.equal(link.room, room);
+  assert.match(link.path, /^\/invite\/[A-Za-z0-9_-]{43}$/);
+  assert.match(link.expires_at, /^\d{4}-\d{2}-\d{2}T/);
+  const linkList = await succeeds("members", "room_invite_link_list", { room });
+  assert.ok(linkList.links.some((row: any) => row.id === link.invitation && row.status === "active"));
+  assert.doesNotMatch(JSON.stringify(linkList), /invite\/[A-Za-z0-9_-]{43}|token_hash/);
+  await fails("owner", "room_invite_link_revoke", { room, invitation: "not-a-uuid" }, "invalid_request", 400);
+  await fails("members", "room_invite_link_revoke", { room, invitation: crypto.randomUUID() }, "not_found", 404);
+  const revokedLink = await succeeds("members", "room_invite_link_revoke", { room, invitation: link.invitation });
+  assert.equal(revokedLink.status, "revoked");
+  await fails("members", "room_invite_link_revoke", { room, invitation: link.invitation }, "conflict", 409);
+
   // Google members are moderated through their Lounge account reference,
   // and their claims are released when they lose access, like anyone else.
   await succeeds("google", "room_join", { room });
@@ -181,7 +198,7 @@ export async function verifyRoomRoles(origin: string, credentials: RolesCredenti
   const journal = await succeeds("owner", "room_journal", { room });
   const kinds = new Set(journal.entries.map((entry: any) => entry.kind));
   for (const kind of ["room_mod_granted", "room_mod_revoked", "room_member_banned", "room_member_unbanned",
-    "room_invited", "room_invite_revoked",
+    "room_invited", "room_invite_revoked", "room_invite_link_created", "room_invite_link_revoked",
     "task_archived", "task_restored", "task_deleted", "task_project_changed",
     "project_created", "project_archived", "project_deleted"]) {
     assert.ok(kinds.has(kind), `The journal should record ${kind}`);
@@ -194,9 +211,15 @@ export async function verifyRoomRoles(origin: string, credentials: RolesCredenti
   assert.equal(newHandle.name, "Roles test renamed");
   await fails("owner", "room_create", { room: "room_roles-2026", name: "Collision", goal: "Test the room collision", "product-requirement": "Build the change together in one room", "expected-output": "A reviewed pull request merged to main", background: "The team needs one shared place", "out-of-scope": "none", "done-looks-like": "The change is merged and the room agrees" }, "conflict", 409);
   await succeeds("owner", "room_update", { room, status: "closed" });
+  await fails("owner", "room_invite_link_create", { room }, "conflict", 409);
 
   const publicRoom = { room: "public-join-test", name: "Public join", goal: "Try self-join together", "product-requirement": "Build the change together in one room", "expected-output": "A reviewed pull request merged to main", background: "The team needs one shared place", "out-of-scope": "none", "done-looks-like": "The change is merged and the room agrees", visibility: "public" };
   await succeeds("full", "room_create", publicRoom);
+  // Link management is room-scoped: a link created in another room (the now
+  // closed roles-test room) is invisible from the active public room.
+  const publicLink = await succeeds("full", "room_invite_link_create", { room: publicRoom.room });
+  assert.match(publicLink.path, /^\/invite\/[A-Za-z0-9_-]{43}$/);
+  await fails("full", "room_invite_link_revoke", { room: publicRoom.room, invitation: link.invitation }, "not_found", 404);
   const openView = await succeeds("joiner", "room_show", { room: publicRoom.room });
   assert.equal(openView.self_join, 1);
   assert.equal(openView.access, "visitor");

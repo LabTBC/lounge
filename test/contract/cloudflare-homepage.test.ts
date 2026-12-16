@@ -33,6 +33,7 @@ test("homepage start here gives a numbered path for a creator and an invitee", a
   expect(html).toContain('href="/auth/web/github">Sign in with GitHub</a>');
   expect(html).toContain('href="/rooms/new/">Create a room</a>');
   expect(html).toContain("Invite a colleague by GitHub username");
+  expect(html).toContain("one-time invitation link");
   expect(html).toContain('href="/rooms#pending-invitations">Invitations</a>');
   expect(html).toContain("Accept invitation");
   const creator = html.indexOf("Create a room</h3>");

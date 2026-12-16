@@ -5,8 +5,8 @@ import { browserAuthorizeUrl, browserCallbackPath, browserIdentity, browserProvi
 import { homepage } from "./homepage";
 import type { OAuthEnv } from "./mcp-oauth";
 import { createInvitationDiagnostics, writeInvitationLog, type InvitationLogWriter } from "./observability";
-import { archiveBoardTask, createBoardTask, createRoomProject, claimBoardTask, execute, findRoomHandle, joinableRoom, memberRooms, memberRoomArchive, memberRoomBoard, memberRoomDetail, memberRoomKnowledge, memberRoomTask, moveBoardTask, noteRoomTask, ownerRoomSettings, pendingRoomInvitations, publicRooms, restoreBoardTask, reviewRoomTask, roomMembershipRoster, setBoardTaskStatus, statusBoardTask, unblockBoardTask, type BoardStatus, type D1 } from "./store";
-import { createRoomPage, createRoomPath, docsPage, policyPage, roomArchivePage, roomArchiveUrl, roomJoinPage, roomMembersPage, roomBoardPage, roomBoardUrl, roomKnowledgePage, roomKnowledgeUrl, roomPage, roomSettingsPage, roomTaskPage, roomsPage, signInChoicePage, webMessage, type RoomDraft } from "./web-pages";
+import { archiveBoardTask, createBoardTask, createRoomProject, claimBoardTask, execute, findRoomHandle, joinableRoom, memberRooms, memberRoomArchive, memberRoomBoard, memberRoomDetail, memberRoomKnowledge, memberRoomTask, moveBoardTask, noteRoomTask, ownerRoomSettings, pendingRoomInvitations, previewRoomInviteLink, publicRooms, redeemRoomInviteLink, restoreBoardTask, reviewRoomTask, roomInviteLinks, roomMembershipRoster, setBoardTaskStatus, statusBoardTask, unblockBoardTask, type BoardStatus, type D1 } from "./store";
+import { createRoomPage, createRoomPath, docsPage, inviteAcceptPage, inviteLinkCreatedPage, inviteSignInPage, policyPage, roomArchivePage, roomArchiveUrl, roomJoinPage, roomMembersPage, roomBoardPage, roomBoardUrl, roomKnowledgePage, roomKnowledgeUrl, roomPage, roomSettingsPage, roomTaskPage, roomsPage, signInChoicePage, webMessage, type RoomDraft } from "./web-pages";
 
 // Loaded lazily so unit tests that import the web graph never parse markdown;
 // the wrangler Text rule bundles docs/README.md into the Worker as text.
@@ -18,6 +18,11 @@ const statePrefix = "lounge-web-";
 const loginLifetime = 600;
 const sessionLifetime = 7 * 86400;
 const roomPath = /^\/rooms\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})(?:\/(?:(board|knowledge|members|settings|archive)|tasks\/([A-Za-z0-9_.!~*'()%-]+)))?$/;
+// Invitation links are bearer credentials: 32 random bytes as 43 base64url
+// characters. The strict shape keeps them out of the OAuth return-path
+// allowlist and stops malformed tokens from reaching the hash lookup.
+const inviteLinkPath = /^\/invite\/([A-Za-z0-9_-]{43})$/;
+const returnPathAllowed = (next: string) => roomPath.test(next) || next === createRoomPath || inviteLinkPath.test(next);
 const boardStatuses: readonly BoardStatus[] = ["open", "in_progress", "review", "blocked", "complete"];
 const boardStatus = (value: string) => boardStatuses.find(lane => lane === value) ?? null;
 const random = () => (crypto.randomUUID() + crypto.randomUUID()).replaceAll("-", "");
@@ -251,17 +256,48 @@ async function handleRoomSettings(request: Request, db: D1, roomId: string, gith
   return redirect(`/rooms/${encodeURIComponent(draft.handle.toLowerCase())}`);
 }
 
-async function handleRoomMembers(request: Request, db: D1, roomId: string, githubId: string, login: string,
+async function handleRoomMembers(request: Request, url: URL, db: D1, roomId: string, githubId: string, login: string,
   env: OAuthEnv, fetcher: typeof fetch) {
   const roster = await roomMembershipRoster(db, githubId, roomId);
   if (!roster) return webMessage("Room not found", "This room view may be unavailable to your account.", 404, login);
-  if (request.method === "GET") return roomMembersPage(login, roster);
+  const links = await roomInviteLinks(db, roomId);
+  if (request.method === "GET") return roomMembersPage(login, roster, undefined, links);
   const form = await request.formData().catch(() => null);
   const fail = (message: string, status: number, github = "") =>
-    roomMembersPage(login, roster, { message, status, github });
+    roomMembersPage(login, roster, { message, status, github }, links);
   if (!form) return fail("Enter the invitation details and try again.", 400);
   const action = formText(form, "action");
   const github = formText(form, "github");
+  const errorStatus = (error: LoungeError) =>
+    error.code === "conflict" ? 409 : error.code === "not_found" ? 404 : error.code === "forbidden" ? 403 : 400;
+  const account = { accountId: githubId, login, actor: accountActor(githubId, "web") };
+  if (action === "create_link") {
+    try {
+      const created = await execute(db, "room_invite_link_create", { room: roomId }, account, undefined, "web") as
+        { invitation: string; path: string; expires_at: string };
+      const linkPage = inviteLinkCreatedPage(login, {
+        room: roster.room.name, url: url.origin + created.path, expiresAt: created.expires_at,
+        back: `/rooms/${encodeURIComponent(roster.room.handle)}/members`,
+      });
+      // The one-time URL is in the DOM; keep the token-bearing page no-referrer.
+      linkPage.headers.set("Referrer-Policy", "no-referrer");
+      return linkPage;
+    } catch (error) {
+      if (!(error instanceof LoungeError)) throw error;
+      return fail(error.message, errorStatus(error));
+    }
+  }
+  if (action === "revoke_link") {
+    const invitation = formText(form, "invitation");
+    if (!invitation) return fail("Choose an invitation link to revoke.", 400);
+    try {
+      await execute(db, "room_invite_link_revoke", { room: roomId, invitation }, account, undefined, "web");
+    } catch (error) {
+      if (!(error instanceof LoungeError)) throw error;
+      return fail(error.message, errorStatus(error));
+    }
+    return redirect(`/rooms/${encodeURIComponent(roster.room.handle)}/members`);
+  }
   if (action !== "invite" && action !== "resend" && action !== "revoke") return fail("Choose an invitation action.", 400, github);
   if (!github) return fail("Enter a GitHub username.", 400);
   const method = action === "invite" ? "room_invite" : action === "resend" ? "room_invite_resend" : "room_invite_revoke";
@@ -335,8 +371,40 @@ async function handleRoomKnowledge(request: Request, url: URL, db: D1, room: str
 
 const publicPolicyPaths = new Set(["/privacy", "/terms"]);
 
+// Recipient flow for a one-time invitation link. GET never mutates; the
+// token-bearing pages are no-store (page default) and no-referrer.
+async function handleInvite(request: Request, db: D1, token: string, user: Record<string, unknown> | null,
+  providers: readonly BrowserProvider[]) {
+  const action = `/invite/${token}`;
+  const noReferrer = (response: Response) => {
+    response.headers.set("Referrer-Policy", "no-referrer");
+    return response;
+  };
+  const unavailable = (login: string | null) => noReferrer(webMessage("Invitation unavailable",
+    "This invitation link can no longer be used. Ask the room owner for a new one.", 404, login));
+  if (!user) {
+    if (request.method === "POST") {
+      return noReferrer(webMessage("Sign in to continue",
+        "Your session may have expired. Sign in again and open your invitation link to continue.", 401));
+    }
+    return noReferrer(inviteSignInPage(providers, action));
+  }
+  const login = String(user.github_login);
+  const account = { accountId: String(user.github_id), login };
+  if (request.method === "POST") {
+    const redemption = await redeemRoomInviteLink(db, token, account);
+    if (!redemption) return unavailable(login);
+    return redirect(`/rooms/${encodeURIComponent(redemption.room.handle)}${redemption.outcome === "joined" ? "?joined=1" : ""}`);
+  }
+  const preview = await previewRoomInviteLink(db, token, account.accountId);
+  if (!preview) return unavailable(login);
+  if (preview.state === "member") return redirect(`/rooms/${encodeURIComponent(preview.room.handle)}`);
+  return noReferrer(inviteAcceptPage(login, preview.room.name, action));
+}
+
 export function isWebRequest(url: URL) {
   return publicPolicyPaths.has(url.pathname) || url.pathname === "/rooms" || url.pathname === "/docs" || url.pathname.startsWith("/rooms/") ||
+    url.pathname.startsWith("/invite/") ||
     url.pathname === "/auth/web/github" || url.pathname === "/auth/web/google" || url.pathname === "/auth/web/sign-in" ||
     url.pathname === "/auth/web/sign-out" ||
     (browserProviderForCallbackPath(url.pathname) !== null && url.searchParams.get("state")?.startsWith(statePrefix));
@@ -356,7 +424,8 @@ export async function handleWeb(
   const signOut = path === "/auth/web/sign-out";
   const newRoom = path === createRoomPath;
   const [, slug, view, taskId] = roomPath.exec(path) ?? [];
-  const methods = signOut ? ["POST"] : newRoom || slug ? ["GET", "POST"] : ["GET"];
+  const inviteMatch = inviteLinkPath.exec(path);
+  const methods = signOut ? ["POST"] : newRoom || slug || inviteMatch ? ["GET", "POST"] : ["GET"];
   if (!methods.includes(request.method)) return new Response(null, { status: 405, headers: { Allow: methods.join(", ") } });
   if (publicPolicyPaths.has(path)) return policyPage(path === "/privacy" ? "privacy" : "terms");
   if (!enabled && path !== "/") return webMessage("Web sign-in is unavailable", "Try again later or return to the Lounge homepage.", 503);
@@ -374,7 +443,7 @@ export async function handleWeb(
     if (signInProvider) {
       if (!providers.includes(signInProvider)) return new Response(null, { status: 404 });
       const next = url.searchParams.get("next") ?? "";
-      const returnPath = roomPath.test(next) || next === createRoomPath ? next : "/rooms";
+      const returnPath = returnPathAllowed(next) ? next : "/rooms";
       const verifier = random();
       const state = statePrefix + random();
       const callback = url.origin + browserCallbackPath(signInProvider);
@@ -390,7 +459,7 @@ export async function handleWeb(
       // One Sign in control: a signed-in visitor goes to My rooms, a single
       // provider links straight through, and several providers get a choice.
       const next = url.searchParams.get("next") ?? "";
-      const returnPath = roomPath.test(next) || next === createRoomPath ? next : "";
+      const returnPath = returnPathAllowed(next) ? next : "";
       if (sessionHash && await db.prepare("SELECT github_id FROM web_sessions WHERE token_hash = ? AND expires_at > ?")
         .bind(sessionHash, now()).first()) {
         return redirect("/rooms");
@@ -456,6 +525,7 @@ export async function handleWeb(
       } : null, providers);
     }
     if (path === "/docs") return docsPage(user ? String(user.github_login) : null, await docsGuide());
+    if (inviteMatch) return await handleInvite(request, db, inviteMatch[1], user, providers);
     if (!slug && !newRoom && path !== "/rooms") return webMessage("Room not found", "Check the room address and try again.", 404);
     if (!user) return request.method === "POST"
       ? webMessage("Sign in to continue", "Your session may have expired. Go to My rooms and sign in again.", 401)
@@ -624,7 +694,7 @@ export async function handleWeb(
     if (view === "archive") return await handleArchive(request, url, db, room.id, githubId, login);
     if (view === "knowledge") return await handleRoomKnowledge(request, url, db, room.id, githubId, login);
     if (view === "settings") return await handleRoomSettings(request, db, room.id, githubId, login);
-    if (view === "members") return await handleRoomMembers(request, db, room.id, githubId, login, env, fetcher);
+    if (view === "members") return await handleRoomMembers(request, url, db, room.id, githubId, login, env, fetcher);
     const cursor = Number(url.searchParams.get("before"));
     const before = Number.isSafeInteger(cursor) && cursor > 0 ? cursor : null;
     const detail = await memberRoomDetail(db, githubId, room.id, before);

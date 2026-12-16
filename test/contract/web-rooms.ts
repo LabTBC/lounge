@@ -656,6 +656,116 @@ export async function verifyWebRooms(origin: string) {
   assert.match(projectOverview, /\/rooms\/planning_room\/board\?project=/);
   assert.match(projectOverview, /Moved to Release planning/);
 
+  // Provider-neutral one-time invitation links: creation shows the bearer URL
+  // once, Google and GitHub accounts both redeem it, banned accounts cannot,
+  // dead links never consume, and one token has exactly one winner under
+  // concurrent redemptions.
+  const bannedVisitor = "__Host-lounge-session=" + "e".repeat(64);
+  const linkListed = async () => await (await callWith(rosterPath, cookie)).text();
+  const seededLinks = await linkListed();
+  assert.match(seededLinks, /Invite links[\s\S]*Expired/);
+  assert.match(seededLinks, /Invite links[\s\S]*Revoked/);
+  for (const deadToken of ["E".repeat(43), "R".repeat(43)]) {
+    assert.match(await (await callWith(`/invite/${deadToken}`, visitor)).text(), /no longer be used/);
+    assert.equal((await call(`/invite/${deadToken}`, { method: "POST", headers: { Origin: origin, Cookie: visitor } })).status, 404);
+  }
+  const createdLink = await call(rosterPath, {
+    method: "POST", headers: { Origin: origin, Cookie: cookie }, body: new URLSearchParams({ action: "create_link" }),
+  });
+  assert.equal(createdLink.status, 200);
+  const createdLinkHtml = await createdLink.text();
+  const inviteToken = /value="[^"]*\/invite\/([A-Za-z0-9_-]{43})"/.exec(createdLinkHtml)?.[1];
+  assert.ok(inviteToken);
+  assert.equal([...createdLinkHtml.matchAll(new RegExp(inviteToken, "g"))].length, 1);
+  assert.match(createdLinkHtml, /Copy the full link now/);
+  const inviteUrl = `/invite/${inviteToken}`;
+  const freshRoster = await linkListed();
+  assert.match(freshRoster, /Invite links[\s\S]*Active/);
+  assert.doesNotMatch(freshRoster, new RegExp(inviteToken));
+
+  // A banned account never reaches the acceptance page and never consumes.
+  assert.match(await (await callWith(inviteUrl, bannedVisitor)).text(), /no longer be used/);
+  assert.equal((await call(inviteUrl, { method: "POST", headers: { Origin: origin, Cookie: bannedVisitor } })).status, 404);
+
+  // Existing members are redirected to the room without consuming the link.
+  // The room handle at this point in the scenario is planning_room.
+  const memberVisit = await callWith(inviteUrl, cookie);
+  assert.equal(memberVisit.status, 303);
+  assert.equal(memberVisit.headers.get("Location"), "/rooms/planning_room");
+  const memberPost = await call(inviteUrl, { method: "POST", headers: { Origin: origin, Cookie: cookie } });
+  assert.equal(memberPost.status, 303);
+  assert.equal(memberPost.headers.get("Location"), "/rooms/planning_room");
+
+  // Signed-out recipients keep the exact invitation path through the chooser.
+  const invitePrompt = await call(inviteUrl);
+  assert.equal(invitePrompt.headers.get("Referrer-Policy"), "no-referrer");
+  const promptHtml = await invitePrompt.text();
+  assert.match(promptHtml, /href="\/auth\/web\/sign-in\?next=%2Finvite%2F/);
+  assert.doesNotMatch(promptHtml, /Owned room/);
+  const chooserForInvite = await (await call(`/auth/web/sign-in?next=${encodeURIComponent(inviteUrl)}`)).text();
+  assert.match(chooserForInvite, /href="\/auth\/web\/google\?next=%2Finvite%2F/);
+  const inviteGoogle = await call(`/auth/web/google?next=${encodeURIComponent(inviteUrl)}`);
+  const googleInviteState = new URL(inviteGoogle.headers.get("Location")!).searchParams.get("state")!;
+  const googleInviteLogin = sessionCookie(inviteGoogle, "__Host-lounge-web-login");
+  const inviteGoogleReturn = await callWith(`/auth/google/callback?${new URLSearchParams({ state: googleInviteState, code: "test-google-code" })}`, googleInviteLogin);
+  assert.equal(inviteGoogleReturn.status, 303);
+  assert.equal(inviteGoogleReturn.headers.get("Location"), inviteUrl);
+  const googleInviteSession = sessionCookie(inviteGoogleReturn, "__Host-lounge-session");
+  const inviteAccept = await callWith(inviteUrl, googleInviteSession);
+  assert.equal(inviteAccept.headers.get("Referrer-Policy"), "no-referrer");
+  const inviteAcceptHtml = await inviteAccept.text();
+  assert.match(inviteAcceptHtml, /been invited to Renamed project room/);
+  assert.doesNotMatch(inviteAcceptHtml, /Get the build ready|Confirm/);
+  const googleAccepted = await call(inviteUrl, { method: "POST", headers: { Origin: origin, Cookie: googleInviteSession } });
+  assert.equal(googleAccepted.status, 303);
+  assert.equal(googleAccepted.headers.get("Location"), "/rooms/planning_room?joined=1");
+  const googleJoinedHtml = await (await callWith("/rooms/planning_room?joined=1", googleInviteSession)).text();
+  assert.match(googleJoinedHtml, /Your brief for this room[\s\S]*Get the build ready/);
+  assert.match(googleJoinedHtml, /Invitation link accepted/);
+  assert.match(await linkListed(), /4 joined[\s\S]*@google-test/);
+
+  // Single-use: another eligible account is refused and the status is Used.
+  assert.equal((await call(inviteUrl, { method: "POST", headers: { Origin: origin, Cookie: visitor } })).status, 404);
+  assert.match(await linkListed(), /Used/);
+
+  // Two concurrent eligible accounts race: exactly one joins, and the GitHub
+  // winner proves the same provider-neutral link works for GitHub accounts.
+  const raceLink = await call(rosterPath, {
+    method: "POST", headers: { Origin: origin, Cookie: cookie }, body: new URLSearchParams({ action: "create_link" }),
+  });
+  const raceToken = /value="[^"]*\/invite\/([A-Za-z0-9_-]{43})"/.exec(await raceLink.text())?.[1];
+  assert.ok(raceToken);
+  const [raceFirst, raceSecond] = await Promise.all([
+    call(`/invite/${raceToken}`, { method: "POST", headers: { Origin: origin, Cookie: visitor } }),
+    call(`/invite/${raceToken}`, { method: "POST", headers: { Origin: origin, Cookie: secondInvitee } }),
+  ]);
+  assert.deepEqual([raceFirst.status, raceSecond.status].sort(), [303, 404]);
+  const raceWinner = raceFirst.status === 303 ? visitor : secondInvitee;
+  const raceLoser = raceFirst.status === 303 ? secondInvitee : visitor;
+  assert.equal((await callWith("/rooms/planning_room", raceWinner)).status, 200);
+  assert.equal((await callWith("/rooms/planning_room", raceLoser)).status, 404);
+  assert.match(await linkListed(), /5 joined/);
+
+  // Revoking from the Members page stops further redemption.
+  const thirdLink = await call(rosterPath, {
+    method: "POST", headers: { Origin: origin, Cookie: cookie }, body: new URLSearchParams({ action: "create_link" }),
+  });
+  const thirdToken = /value="[^"]*\/invite\/([A-Za-z0-9_-]{43})"/.exec(await thirdLink.text())?.[1];
+  assert.ok(thirdToken);
+  const thirdId = /name="invitation" value="([0-9a-f-]{36})"/.exec(await linkListed())?.[1];
+  assert.ok(thirdId);
+  const webRevoked = await call(rosterPath, {
+    method: "POST", headers: { Origin: origin, Cookie: cookie },
+    body: new URLSearchParams({ action: "revoke_link", invitation: thirdId }),
+  });
+  assert.equal(webRevoked.status, 303);
+  assert.match(await linkListed(), /Revoked/);
+  // A revoked link cannot be redeemed; the banned account still sees only the
+  // neutral unavailable page, and the race winner (a member) is redirected.
+  assert.equal((await call(`/invite/${thirdToken}`, { method: "POST", headers: { Origin: origin, Cookie: bannedVisitor } })).status, 404);
+  assert.equal((await call(`/invite/${thirdToken}`, { method: "POST", headers: { Origin: origin, Cookie: visitor } })).status, 303);
+  assert.equal((await call(inviteUrl, { method: "POST", headers: { Origin: origin } })).status, 401);
+
   const mcp = await call("/mcp", {
     method: "POST", headers: { Cookie: cookie, "Content-Type": "application/json" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),

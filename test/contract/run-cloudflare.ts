@@ -166,10 +166,17 @@ try {
     INSERT INTO web_sessions (token_hash, github_id, github_login, expires_at) VALUES
       ('${new Bun.CryptoHasher("sha256").update("b".repeat(64)).digest("hex")}', '504', 'web-visitor', unixepoch() + 3600),
       ('${new Bun.CryptoHasher("sha256").update("c".repeat(64)).digest("hex")}', '503', 'pending-invitee', unixepoch() + 3600),
-      ('${new Bun.CryptoHasher("sha256").update("d".repeat(64)).digest("hex")}', '506', 'second-invitee', unixepoch() + 3600);
+      ('${new Bun.CryptoHasher("sha256").update("d".repeat(64)).digest("hex")}', '506', 'second-invitee', unixepoch() + 3600),
+      ('${new Bun.CryptoHasher("sha256").update("e".repeat(64)).digest("hex")}', '510', 'banned-visitor', unixepoch() + 3600);
     INSERT INTO room_access (room, github_id, github_login, role) VALUES
       ('web-owned','502','teammate','member'), ('web-owned','503','pending-invitee','invited'),
-      ('web-owned','506','second-invitee','invited'), ('web-member','505','joined-room-invitee','invited');
+      ('web-owned','506','second-invitee','invited'), ('web-owned','510','banned-visitor','banned'),
+      ('web-member','505','joined-room-invitee','invited');
+    INSERT INTO room_invite_links (id, room, token_hash, created_by, created_at, expires_at) VALUES
+      ('00000000-0000-4000-8000-000000000001', 'web-owned', '${new Bun.CryptoHasher("sha256").update("E".repeat(43)).digest("hex")}', '501', unixepoch() - 7200, unixepoch() - 3600),
+      ('00000000-0000-4000-8000-000000000002', 'web-owned', '${new Bun.CryptoHasher("sha256").update("R".repeat(43)).digest("hex")}', '501', unixepoch() - 7200, unixepoch() + 3600);
+    UPDATE room_invite_links SET revoked_at = unixepoch() - 1800, revoked_by = '501'
+      WHERE id = '00000000-0000-4000-8000-000000000002';
     WITH RECURSIVE old_events(n) AS (VALUES (1) UNION ALL SELECT n + 1 FROM old_events WHERE n < 31)
     INSERT INTO activity (room, actor, kind, message)
       SELECT 'web-closed', 'legacy-agent', 'room_note', 'Archived entry ' || n FROM old_events;

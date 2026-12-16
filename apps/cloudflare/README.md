@@ -94,6 +94,11 @@ After an authorized pilot deployment, invitation diagnostics appear in **Cloudfl
 The expected sequences are:
 
 - `room_invite_started`, followed by exactly one of `room_invite_completed` or `room_invite_failed`. A completion has `access=invited`, `member`, or `owner`; `member` and `owner` mean the account already had access.
+- `room_invite_link_create_started`, followed by exactly one of `room_invite_link_create_completed` (with the opaque `invitation_id`) or `room_invite_link_create_failed`.
+- `room_invite_link_listed` with `link_count`, including `0`, or `room_invite_link_list_failed` with a safe reason code.
+- `room_invite_link_revoke_started`, followed by exactly one of `room_invite_link_revoke_completed` (with `invitation_id`) or `room_invite_link_revoke_failed`.
+
+Link diagnostics never include the link URL, the raw token, or its hash; only the opaque management ID is allowlisted.
 - `room_invitations_listed` with `pending_count`, including `0`, or `room_invitations_list_failed` with a safe reason code. This covers both the hosted `room_invitations` operation and the My rooms dashboard.
 
 The pilot enables persisted application logs at full head sampling and real-time Workers Issues. Automatic invocation logs are intentionally disabled: the allowlisted application events above are sufficient for invitation diagnosis and avoid relying on generic request logging.

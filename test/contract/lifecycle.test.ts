@@ -159,6 +159,9 @@ test("members archive, restore, and delete tasks with a durable journal record",
       ["project", "create", "--room", "arch", "--name", "X"],
       ["task", "move", "--room", "arch", "--task", keep.id, "--actor", "agent-a"],
       ["room", "member", "remove", "--room", "arch", "--github", "octocat"],
+      ["room", "invite_link_create", "--room", "arch"],
+      ["room", "invite_link_list", "--room", "arch"],
+      ["room", "invite_link_revoke", "--room", "arch", "--invitation", "00000000-0000-4000-8000-000000000000"],
       ["room", "create", "--room", "sj", "--name", "SJ", "--goal", "No self-join locally", "--self-join"],
     ];
     for (const command of hostedOnlyCommands) {

@@ -118,7 +118,7 @@ export function openStore(path: string) {
 
   function execute(method: string, input: unknown) {
     const a = validate(method, input);
-    const hostedOnly = ["room_invite", "room_invite_resend", "room_invite_revoke", "room_invitations", "room_mod_grant", "room_mod_revoke", "room_member_remove", "room_unban",
+    const hostedOnly = ["room_invite", "room_invite_resend", "room_invite_revoke", "room_invitations", "room_invite_link_create", "room_invite_link_list", "room_invite_link_revoke", "room_mod_grant", "room_mod_revoke", "room_member_remove", "room_unban",
       "project_create", "project_archive", "project_restore", "project_delete"];
     if (a.handle !== undefined) throw new LoungeError("invalid_request", "Renaming a room handle is available on hosted Lounge");
     // task_move is hosted-only for projects, but a parent-only move works locally.
@@ -127,7 +127,7 @@ export function openStore(path: string) {
     }
     if (hostedOnly.includes(method) || a.visibility !== undefined ||
         a["public-description"] !== undefined || a["self-join"] !== undefined) {
-      throw new LoungeError("invalid_request", "Room visibility, self-join, roles, projects, and GitHub invitations are available on hosted Lounge");
+      throw new LoungeError("invalid_request", "Room visibility, self-join, roles, projects, and invitations are available on hosted Lounge");
     }
     const { actor, name, goal, context, status, title, description, message } = a;
     let room = a.room;

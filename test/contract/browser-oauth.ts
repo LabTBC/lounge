@@ -154,6 +154,9 @@ export async function verifyBrowserOAuth(origin: string) {
   assert.ok(result.tools.some((tool: { name: string }) => tool.name === "room_invitations"));
   assert.ok(result.tools.some((tool: { name: string }) => tool.name === "room_invite_resend"));
   assert.ok(result.tools.some((tool: { name: string }) => tool.name === "room_invite_revoke"));
+  assert.ok(result.tools.some((tool: { name: string }) => tool.name === "room_invite_link_create"));
+  assert.ok(result.tools.some((tool: { name: string }) => tool.name === "room_invite_link_list"));
+  assert.ok(result.tools.some((tool: { name: string }) => tool.name === "room_invite_link_revoke"));
   // Stateless handler: re-initializing mid-test is safe today; if a
   // re-initialization guard is ever added, this call must move to setup.
   const handshake = await (await rpc(access_token, "initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } })).json();
