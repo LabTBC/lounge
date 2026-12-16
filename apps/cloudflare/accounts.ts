@@ -100,16 +100,19 @@ export function providerIdentity(identity: { accountId: string; login: string; e
 // An email key is refreshed when the provider reports a new verified email.
 // The stable provider identity stays linked even when its email changes.
 // One canonical account per fingerprint (unique index on account_email_keys):
-// an update that would collide with another account's proof is rejected and
-// the identity keeps its previous proof.
-async function recordIdentityEmailKey(db: D1, accountId: string, provider: Provider, subject: string, fingerprint: string) {
+// a fingerprint owned by a different canonical account yields "conflict" so
+// the caller surfaces the explicit manual-review outcome instead of
+// silently keeping or replacing either proof. A lost concurrent claim whose
+// winner rolled back leaves no owner and keeps the previous proof.
+async function recordIdentityEmailKey(db: D1, accountId: string, provider: Provider, subject: string,
+  fingerprint: string): Promise<"ok" | "conflict"> {
   const identity = await db.prepare("SELECT email_key FROM account_identities WHERE provider = ? AND subject = ?")
     .bind(provider, subject).first() as { email_key: string | null } | null;
   const previous = identity?.email_key ?? null;
-  if (previous === fingerprint) return;
+  if (previous === fingerprint) return "ok";
   const owner = await db.prepare("SELECT account_id FROM account_email_keys WHERE email_key = ?")
     .bind(fingerprint).first() as { account_id: string } | null;
-  if (owner && owner.account_id !== accountId) return;
+  if (owner && owner.account_id !== accountId) return "conflict";
   try {
     await db.batch([
       // The constrained insert runs first so a concurrently claimed
@@ -125,13 +128,24 @@ async function recordIdentityEmailKey(db: D1, accountId: string, provider: Provi
         .bind(accountId, previous),
     ]);
   } catch {
-    // Lost a concurrent claim for this fingerprint: keep the previous proof.
+    // Lost a concurrent claim for this fingerprint. A committed winner moved
+    // ownership to another account: that is the explicit conflict outcome,
+    // never a silently swallowed collision. A rolled-back loser leaves no
+    // owner, so the previous proof stands.
+    const winner = await db.prepare("SELECT account_id FROM account_email_keys WHERE email_key = ?")
+      .bind(fingerprint).first() as { account_id: string } | null;
+    if (winner && winner.account_id !== accountId) return "conflict";
   }
+  return "ok";
 }
 
 // Central resolution used by web sign-in, MCP browser OAuth, and GitHub
 // Device Flow:
-// - a known identity resolves to its canonical account;
+// - a known identity resolves to its canonical account, unless it presents a
+//   verified-email fingerprint owned by a different canonical account: that
+//   duplicate-account state (e.g. a legacy account without a fingerprint
+//   alongside a newer account that provisioned the same verified email)
+//   stops for manual review instead of silently keeping both usable;
 // - an unknown identity without a verified email is refused (a declined
 //   scope must never strand a linkless account);
 // - an unknown identity whose email fingerprint matches exactly one account
@@ -160,18 +174,45 @@ const fingerprintOwner = (db: D1, fingerprint: string) =>
     JOIN accounts a ON a.id = k.account_id WHERE k.email_key = ?`).bind(fingerprint)
     .first() as Promise<{ account_id: string; login: string | null } | null>;
 
+// The explicit manual-review outcome for a verified-email fingerprint owned
+// by a different canonical account: two canonical accounts for one verified
+// email are never merged, linked, or silently kept both usable. Null when no
+// other account owns the fingerprint (e.g. a lost race rolled back).
+async function emailConflictFor(db: D1, fingerprint: string, accountId: string,
+  fallbackLogin: string): Promise<Resolution | null> {
+  const owner = await fingerprintOwner(db, fingerprint);
+  if (owner && owner.account_id !== accountId) {
+    return { status: "email_conflict", accountId: owner.account_id, login: owner.login ?? fallbackLogin };
+  }
+  return null;
+}
+
 export async function resolveHostedIdentity(db: D1, env: AccountLinkEnv, identity: ProviderIdentityInput): Promise<Resolution> {
   const current = now();
   const known = await db.prepare("SELECT account_id FROM account_identities WHERE provider = ? AND subject = ?")
     .bind(identity.provider, identity.subject).first() as { account_id: string } | null;
   const fingerprint = await emailFingerprint(env, identity.email);
   if (known) {
+    if (fingerprint) {
+      // Detect the cross-account proof before any write, so the blocked
+      // sign-in leaves no trace and never mints a link request.
+      const conflict = await emailConflictFor(db, fingerprint, known.account_id, identity.login);
+      if (conflict) return conflict;
+    }
     await db.batch([
       db.prepare("UPDATE accounts SET login = ? WHERE id = ?").bind(identity.login, known.account_id),
       db.prepare("UPDATE room_access SET github_login = ? WHERE github_id = ? AND github_login IS NOT ?")
         .bind(identity.login, known.account_id, identity.login),
     ]);
-    if (fingerprint) await recordIdentityEmailKey(db, known.account_id, identity.provider, identity.subject, fingerprint);
+    if (fingerprint) {
+      // Re-checked inside: the fingerprint can be claimed between the check
+      // above and this recording; a new owner is the same explicit conflict.
+      const recorded = await recordIdentityEmailKey(db, known.account_id, identity.provider, identity.subject, fingerprint);
+      if (recorded === "conflict") {
+        const conflict = await emailConflictFor(db, fingerprint, known.account_id, identity.login);
+        if (conflict) return conflict;
+      }
+    }
     return { status: "known", accountId: known.account_id, login: identity.login };
   }
   if (!identity.email) return { status: "email_unverified", reason: "missing" };
@@ -227,7 +268,13 @@ export async function resolveHostedIdentity(db: D1, env: AccountLinkEnv, identit
       db.prepare("UPDATE room_access SET github_login = ? WHERE github_id = ? AND github_login IS NOT ?")
         .bind(identity.login, accountId, identity.login),
     ]);
-    if (fingerprint) await recordIdentityEmailKey(db, accountId, identity.provider, identity.subject, fingerprint);
+    if (fingerprint) {
+      const recorded = await recordIdentityEmailKey(db, accountId, identity.provider, identity.subject, fingerprint);
+      if (recorded === "conflict") {
+        const conflict = await emailConflictFor(db, fingerprint, accountId, identity.login);
+        if (conflict) return conflict;
+      }
+    }
     return { status: "known", accountId, login: identity.login };
   }
   return { status: "provisioned", accountId, login: identity.login };

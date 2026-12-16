@@ -549,7 +549,7 @@ test("a fingerprint claimed between the ownership check and provisioning re-reso
   }
 });
 
-test("a known identity's email change to another account's address is rejected, keeping the previous proof", async () => {
+test("a known identity presenting another account's verified email stops for review, keeping its previous proof", async () => {
   const f = fixtures();
   try {
     expect((await f.signIn("github")).callback.status).toBe(303);
@@ -558,17 +558,26 @@ test("a known identity's email change to another account's address is rejected, 
     expect((await f.signIn("github")).callback.status).toBe(303);
     const pioneerKey = await f.fingerprintOf(sharedEmail);
     const otherKey = await f.fingerprintOf("user900@link.test");
-    // The pioneer's provider now reports the address 900 already proves.
+    // The pioneer's provider now reports the address 900 already proves:
+    // two canonical accounts for one verified email, so the sign-in stops
+    // for manual review instead of silently keeping both usable.
     f.githubUserId = 700;
     f.githubEmail = "user900@link.test";
-    expect((await f.signIn("github")).callback.status).toBe(303);
-    // The colliding proof is rejected: the pioneer keeps the previous key
-    // and 900 stays the single owner of its address.
+    const blocked = await f.signIn("github");
+    expect(blocked.callback.status).toBe(409);
+    const page = await blocked.callback.text();
+    expect(page).toContain("matches a different Lounge account");
+    expect(page).toContain("contact the maintainer");
+    expect(page).not.toContain("user900@link.test");
+    // The colliding proof is rejected: the pioneer keeps the previous key,
+    // 900 stays the single owner of its address, and no link request was
+    // minted for the blocked attempt.
     expect(f.db.query("SELECT email_key FROM account_identities WHERE provider = 'github' AND subject = '700'").get())
       .toEqual({ email_key: pioneerKey });
     expect(f.db.query("SELECT account_id FROM account_email_keys WHERE email_key = ?").get(otherKey))
       .toEqual({ account_id: "900" });
     expect(f.db.query("SELECT COUNT(*) AS n FROM account_email_keys WHERE account_id = '700'").get()).toEqual({ n: 1 });
+    expect(f.db.query("SELECT COUNT(*) AS n FROM account_link_requests").get()).toEqual({ n: 0 });
     expect(f.wholeDatabaseText()).not.toContain("user900@link.test");
   } finally {
     f.db.close();
@@ -578,7 +587,8 @@ test("a known identity's email change to another account's address is rejected, 
 test("a pending link request whose email proof moved to another account refuses to attach", async () => {
   const f = fixtures();
   try {
-    expect((await f.signIn("github")).callback.status).toBe(303);
+    const githubSignIn = await f.signIn("github");
+    expect(githubSignIn.callback.status).toBe(303);
     f.googleProfile = { sub: "google-stale", email: sharedEmail, email_verified: true, name: "Stale" };
     const freshGoogle = await f.signIn("google");
     const linkToken = /%2Fauth%2Flink%2F([A-Za-z0-9_-]{43})/.exec(await freshGoogle.callback.text())?.[1];
@@ -588,8 +598,14 @@ test("a pending link request whose email proof moved to another account refuses 
     f.db.exec(`UPDATE account_identities SET email_key = NULL WHERE provider = 'github' AND subject = '700';
       DELETE FROM account_email_keys WHERE account_id = '700';
       INSERT INTO account_email_keys (account_id, email_key, added_at) VALUES ('900', '${key}', 3)`);
-    const proof = await f.signIn("github", `/auth/link/${linkToken}`);
-    const confirmed = await f.confirmLink(linkToken!, [proof.session!]);
+    // A fresh GitHub sign-in now stops for review: the known identity
+    // presents a fingerprint another account owns.
+    const blocked = await f.signIn("github");
+    expect(blocked.callback.status).toBe(409);
+    expect(await blocked.callback.text()).toContain("matches a different Lounge account");
+    // The still-valid session for the target account cannot complete the
+    // stale request either: the moved proof refuses to attach.
+    const confirmed = await f.confirmLink(linkToken!, [githubSignIn.session!]);
     expect(confirmed.status).toBe(404);
     expect(await confirmed.text()).toContain("already used or has expired");
     expect(f.db.query("SELECT COUNT(*) AS n FROM account_identities WHERE provider = 'google'").get()).toEqual({ n: 0 });
@@ -719,6 +735,58 @@ test("resolution is idempotent under repeated and racing calls", async () => {
     expect(f.db.query("SELECT COUNT(*) AS n FROM account_link_requests").get()).toEqual({ n: 2 });
     expect(f.db.query("SELECT COUNT(*) AS n FROM accounts").get()).toEqual({ n: 3 });
     expect(f.db.query("SELECT COUNT(*) AS n FROM account_identities WHERE provider = 'google'").get()).toEqual({ n: 0 });
+  } finally {
+    f.db.close();
+  }
+});
+
+test("the rollout collision: Google provisions a legacy account's verified email, then the GitHub re-sign-in stops for review", async () => {
+  const f = fixtures();
+  try {
+    // Legacy state right after migration: the GitHub identity exists with
+    // no email fingerprint anywhere.
+    expect(f.db.query("SELECT email_key FROM account_identities WHERE provider = 'github' AND subject = '700'").get())
+      .toEqual({ email_key: null });
+    expect(f.db.query("SELECT COUNT(*) AS n FROM account_email_keys").get()).toEqual({ n: 0 });
+    // Before the legacy identity ever re-consents to the email scope, a new
+    // Google identity provisions its own canonical account with the same
+    // verified email.
+    f.googleProfile = { sub: "google-early", email: sharedEmail, email_verified: true, name: "Early Google" };
+    const earlyGoogle = await f.signIn("google");
+    expect(earlyGoogle.callback.status).toBe(303);
+    const key = await f.fingerprintOf(sharedEmail);
+    expect(f.db.query("SELECT account_id FROM account_email_keys WHERE email_key = ?").get(key))
+      .toEqual({ account_id: "google:google-early" });
+    // The legacy GitHub identity signs in with the same verified email: the
+    // collision is detected and the sign-in stops for manual review.
+    const blocked = await f.signIn("github");
+    expect(blocked.callback.status).toBe(409);
+    const page = await blocked.callback.text();
+    expect(page).toContain("matches a different Lounge account");
+    expect(page).toContain("contact the maintainer");
+    expect(page).not.toContain(sharedEmail);
+    // Device flow blocks with the same explicit outcome and no token.
+    const deviceBlocked = await f.deviceSignIn("rollout-review");
+    expect(deviceBlocked.status).toBe(409);
+    const deviceBody = await deviceBlocked.json() as { code: string; message: string };
+    expect(deviceBody.code).toBe("account_conflict");
+    expect(deviceBody.message).toContain("contact the maintainer");
+    expect(deviceBody.message).not.toContain(sharedEmail);
+    // Nothing was attached, merged, or minted: both canonical accounts stand
+    // unreconciled for review, the legacy identity still proves nothing, and
+    // the blocked attempts issued no link request, session, or CLI token.
+    expect(f.db.query("SELECT email_key FROM account_identities WHERE provider = 'github' AND subject = '700'").get())
+      .toEqual({ email_key: null });
+    expect(f.db.query("SELECT account_id FROM account_email_keys WHERE email_key = ?").get(key))
+      .toEqual({ account_id: "google:google-early" });
+    expect(f.db.query("SELECT COUNT(*) AS n FROM account_link_requests").get()).toEqual({ n: 0 });
+    expect(f.db.query("SELECT COUNT(*) AS n FROM accounts").get()).toEqual({ n: 4 });
+    expect(f.db.query("SELECT COUNT(*) AS n FROM web_sessions WHERE github_id = '700'").get()).toEqual({ n: 0 });
+    expect(f.db.query("SELECT COUNT(*) AS n FROM lounge_tokens").get()).toEqual({ n: 0 });
+    // The account that owns the verified email can still sign in with it.
+    const ownerSignIn = await f.signIn("google");
+    expect(ownerSignIn.callback.status).toBe(303);
+    expect(f.wholeDatabaseText()).not.toContain(sharedEmail);
   } finally {
     f.db.close();
   }
