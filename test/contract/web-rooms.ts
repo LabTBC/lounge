@@ -787,7 +787,20 @@ export async function verifyWebRooms(origin: string) {
   assert.equal(mcp.status, 401);
   const foreign = await call("/auth/web/sign-out", { method: "POST", headers: { Cookie: cookie, Origin: "https://example.com" } });
   assert.equal(foreign.status, 403);
-  const signedOut = await call("/auth/web/sign-out", { method: "POST", headers: { Cookie: cookie, Origin: origin } });
+  // A supplied foreign or null Origin must never fall through to Referer.
+  const foreignWithTrustedReferer = await call("/auth/web/sign-out", {
+    method: "POST", headers: { Cookie: cookie, Origin: "https://example.com", Referer: origin + "/rooms" },
+  });
+  assert.equal(foreignWithTrustedReferer.status, 403);
+  const nullOriginWithTrustedReferer = await call("/auth/web/sign-out", {
+    method: "POST", headers: { Cookie: cookie, Origin: "null", Referer: origin + "/rooms" },
+  });
+  assert.equal(nullOriginWithTrustedReferer.status, 403);
+  const noSourceProof = await call("/auth/web/sign-out", { method: "POST", headers: { Cookie: cookie } });
+  assert.equal(noSourceProof.status, 403);
+  // Some browser form submits omit Origin; a trusted same-origin Referer is
+  // the bounded compatibility fallback.
+  const signedOut = await call("/auth/web/sign-out", { method: "POST", headers: { Cookie: cookie, Referer: origin + "/rooms" } });
   assert.equal(signedOut.status, 303);
   assert.match(await (await callWith("/rooms", cookie)).text(), /href="\/auth\/web\/sign-in">Sign in<\/a>/);
   console.log("Web rooms passed: sign-in, invitations, membership roster, room creation and renaming, board projects and tasks, nested ticket tree, and sign-out.");

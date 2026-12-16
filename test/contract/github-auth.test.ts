@@ -504,11 +504,24 @@ test("homepage selects the first action from a current web session", async () =>
     db.query("UPDATE web_sessions SET expires_at = 0").run();
     expect(await (await worker.fetch(request(), env)).text()).toBe(anonymous);
     db.query("UPDATE web_sessions SET expires_at = ?").run(Math.floor(Date.now() / 1000) + 600);
+    // Origin serialization may include HTTPS's default port; it is still the
+    // same origin as the request URL.
     const signedOut = await worker.fetch(new Request(new URL("/auth/web/sign-out", url), {
-      method: "POST", headers: { ...headers, Origin: new URL(url).origin },
+      method: "POST", headers: { ...headers, Origin: new URL(url).origin + ":443" },
     }), env);
     expect(signedOut.status).toBe(303);
     expect(signedOut.headers.get("set-cookie")).toContain("Max-Age=0");
+    expect(await (await worker.fetch(request(), env)).text()).toBe(anonymous);
+    // A session again: the homepage sign-out fallback needs the same-origin
+    // Referer the page's Referrer-Policy allows when a browser omits Origin.
+    db.query("INSERT INTO web_sessions VALUES (?, ?, ?, ?)").run(
+      await hash(token), "103", "teammate", Math.floor(Date.now() / 1000) + 600,
+    );
+    const refererSignOut = await worker.fetch(new Request(new URL("/auth/web/sign-out", url), {
+      method: "POST", headers: { ...headers, Referer: url },
+    }), env);
+    expect(refererSignOut.status).toBe(303);
+    expect(refererSignOut.headers.get("set-cookie")).toContain("Max-Age=0");
     expect(await (await worker.fetch(request(), env)).text()).toBe(anonymous);
   } finally {
     db.close();

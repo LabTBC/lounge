@@ -63,6 +63,29 @@ function setCookie(name: string, value: string, age: number) {
   return `${name}=${value}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${age}`;
 }
 
+// Some browser form submissions omit Origin. Accept their same-origin Referer
+// only when Origin is absent; a supplied malformed, null, or foreign Origin
+// must never fall through to Referer.
+function sameOriginPost(request: Request, url: URL) {
+  const origin = request.headers.get("Origin");
+  if (origin !== null) {
+    try {
+      const candidate = new URL(origin);
+      return candidate.origin === url.origin && candidate.pathname === "/" &&
+        !candidate.search && !candidate.hash && !candidate.username && !candidate.password;
+    } catch {
+      return false;
+    }
+  }
+  const referer = request.headers.get("Referer");
+  if (!referer) return false;
+  try {
+    return new URL(referer).origin === url.origin;
+  } catch {
+    return false;
+  }
+}
+
 function redirect(location: string, cookies: string[] = []) {
   const headers = new Headers({ Location: location, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
   for (const value of cookies) headers.append("Set-Cookie", value);
@@ -512,7 +535,7 @@ export async function handleWeb(
   if (!methods.includes(request.method)) return new Response(null, { status: 405, headers: { Allow: methods.join(", ") } });
   if (publicPolicyPaths.has(path)) return policyPage(path === "/privacy" ? "privacy" : "terms");
   if (!enabled && path !== "/") return webMessage("Web sign-in is unavailable", "Try again later or return to the Lounge homepage.", 503);
-  if (request.method === "POST" && request.headers.get("Origin") !== url.origin) {
+  if (request.method === "POST" && !sameOriginPost(request, url)) {
     return new Response(null, { status: 403 });
   }
   const db = env.DB;
