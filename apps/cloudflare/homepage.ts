@@ -415,7 +415,10 @@ export function homepage(browserOAuth = false, rooms: readonly PublicRoom[] | nu
       "Cache-Control": "no-store",
       "Vary": "Cookie",
       "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' https: http:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
-      "Referrer-Policy": "no-referrer",
+      // Same-origin keeps cross-origin referrers suppressed while letting the
+      // sign-out POST's Referer serve as the CSRF fallback when a browser
+      // omits Origin.
+      "Referrer-Policy": "same-origin",
       "X-Content-Type-Options": "nosniff",
     },
   });

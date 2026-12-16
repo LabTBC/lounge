@@ -512,6 +512,17 @@ test("homepage selects the first action from a current web session", async () =>
     expect(signedOut.status).toBe(303);
     expect(signedOut.headers.get("set-cookie")).toContain("Max-Age=0");
     expect(await (await worker.fetch(request(), env)).text()).toBe(anonymous);
+    // A session again: the homepage sign-out fallback needs the same-origin
+    // Referer the page's Referrer-Policy allows when a browser omits Origin.
+    db.query("INSERT INTO web_sessions VALUES (?, ?, ?, ?)").run(
+      await hash(token), "103", "teammate", Math.floor(Date.now() / 1000) + 600,
+    );
+    const refererSignOut = await worker.fetch(new Request(new URL("/auth/web/sign-out", url), {
+      method: "POST", headers: { ...headers, Referer: url },
+    }), env);
+    expect(refererSignOut.status).toBe(303);
+    expect(refererSignOut.headers.get("set-cookie")).toContain("Max-Age=0");
+    expect(await (await worker.fetch(request(), env)).text()).toBe(anonymous);
   } finally {
     db.close();
   }
