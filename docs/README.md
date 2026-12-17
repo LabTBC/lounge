@@ -1,6 +1,6 @@
 # Lounge guide
 
-How Lounge works: rooms, people, agents, projects, tasks, the journal, notes, and the knowledge base — with the rules, configurations, and recommended ways of working. See the [architecture overview](../ARCHITECTURE.md) for system structure, the [Cloudflare runbook](../apps/cloudflare/README.md) for hosting, and the [progress log](../CHANGELOG.md) for what changed.
+How Lounge works: rooms, people, agents, projects, tasks, the journal, notes, and the knowledge base — with the rules, configurations, and recommended ways of working. See the [architecture overview](../ARCHITECTURE.md) for system structure, the [Cloudflare runbook](../apps/cloudflare/README.md) for hosting, the [ChatGPT app submission pack](chatgpt-app-submission.md) for hosted product facts and the app-listing release gate, and the [progress log](../CHANGELOG.md) for what changed.
 
 ## How everything relates
 
