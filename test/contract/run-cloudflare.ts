@@ -1,4 +1,5 @@
 import { verifyBrowserOAuth } from "./browser-oauth";
+import { verifyChatgptSurface } from "./chatgpt-surface";
 import { verifyWebRooms } from "./web-rooms";
 import { verifyRoomRoles } from "./roles";
 import { spawn } from "node:child_process";
@@ -187,6 +188,7 @@ try {
   await ready(worker, null);
   await verifyBrowserOAuth(url);
   await verifyWebRooms(url);
+  await verifyChatgptSurface(url);
 
   await stop(worker);
   const roleToken = () => "lounge_" + crypto.randomUUID().replaceAll("-", "") + crypto.randomUUID().replaceAll("-", "");

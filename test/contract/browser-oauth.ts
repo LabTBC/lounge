@@ -6,7 +6,7 @@ function cookie(response: Response, prefix: string) {
   return pair;
 }
 
-async function browserDestination(response: Response) {
+export async function browserDestination(response: Response) {
   assert.equal(response.status, 200);
   assert.equal(response.headers.get("Location"), null);
   const policy = response.headers.get("Content-Security-Policy") ?? "";
