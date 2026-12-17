@@ -121,8 +121,13 @@ export function createBrowserOAuth(
   const issuer = new OAuthAuthorizationServer<OAuthEnv>({
     // The read-only surface is a second declared resource with its own scope;
     // defaultResource keeps resource-less /authorize requests resolving to
-    // /mcp exactly as before the second resource existed.
-    issuer: origin, resources: [resource, chatgptResource], defaultResource: resource,
+    // /mcp exactly as before the second resource existed. legacyGrantResource
+    // keeps /mcp the implicit destination for grants and access tokens issued
+    // before resource binding: with two resources the provider no longer
+    // falls back to a sole resource, and an unbound record is rejected without
+    // a migration destination (@cloudflare/workers-oauth-provider 1.4.0,
+    // resolveStoredTokenAudience and resolveGrantBinding).
+    issuer: origin, resources: [resource, chatgptResource], defaultResource: resource, legacyGrantResource: resource,
     clientRegistrationEndpoint: "/oauth/register",
     clientIdMetadataDocumentEnabled: true, scopesSupported: [access, chatgptScope], accessTokenTTL: 3600,
   });

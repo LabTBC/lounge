@@ -108,7 +108,7 @@ function fixtures() {
   // The same authorization-server options as mcp-oauth.ts, so grants minted
   // directly here reproduce what production persists.
   const oauth = new OAuthAuthorizationServer({
-    issuer: origin, resources: [mcpResource, chatgptResource], defaultResource: mcpResource,
+    issuer: origin, resources: [mcpResource, chatgptResource], defaultResource: mcpResource, legacyGrantResource: mcpResource,
     clientRegistrationEndpoint: "/oauth/register",
     clientIdMetadataDocumentEnabled: true, scopesSupported: ["mcp:access", "chatgpt:read"], accessTokenTTL: 3600,
   }).getOAuthApi(env);
@@ -389,6 +389,71 @@ test("an /authorize request without a resource parameter still resolves to /mcp"
     expect(consent.status).toBe(200);
     const consentHtml = await consent.text();
     expect(consentHtml).toContain("view your Lounge rooms and manage their tasks and journals");
+  } finally {
+    f.db.close();
+  }
+});
+
+test("a read-only caller cannot supply a mismatched actor to read another participant's knowledge", async () => {
+  const f = fixtures();
+  try {
+    // A second participant with a private room of their own, and a knowledge
+    // entry in each room. The caller's account (501) belongs to reader-room
+    // only: other-room and its entry are unreachable without impersonating
+    // the other participant's actor.
+    f.db.exec(`
+      INSERT INTO room_access (room, github_id, role, grants, mod_rank, github_login) VALUES
+        ('reader-room', '502', 'member', NULL, 0, 'other-login');
+      INSERT INTO members (room, actor) VALUES ('reader-room', 'github:502:other-agent');
+      INSERT INTO rooms (id, name, goal, product_requirement, expected_output, background, out_of_scope, done_looks_like, context, status, visibility) VALUES
+        ('other-room', 'Other room', 'Keep non-member data private',
+          'Never leak to non-members', 'No leak', 'none', 'none', 'No leak', 'none', 'active', 'private');
+      INSERT INTO room_access (room, github_id, role, grants, mod_rank, github_login) VALUES
+        ('other-room', '502', 'owner', NULL, 0, 'other-login');
+      INSERT INTO members (room, actor) VALUES ('other-room', 'github:502:other-agent');
+      INSERT INTO room_knowledge (id, room, title, keywords, body, search_text, updated_by, updated_at) VALUES
+        ('shared-entry', 'reader-room', 'Other participant note', 'private',
+          'Another participant private working notes',
+          'other participant note private another participant private working notes',
+          'github:502:other-agent', '2026-12-17T00:00:00Z'),
+        ('secret-entry', 'other-room', 'Other room secret', 'private',
+          'Other room private working notes',
+          'other room secret private other room private working notes',
+          'github:502:other-agent', '2026-12-17T00:00:00Z');
+    `);
+    const clientId = await f.registerClient();
+    const token = await f.browserGrantToken(clientId, chatgptResource, "chatgpt:read");
+
+    // Control: with the caller's own identity the shared room entry is
+    // readable, and the other room stays hidden — knowledge is room-scoped,
+    // so the boundary is membership, not the actor argument.
+    const ownRead = await (await f.rpc("/mcp/chatgpt", token, "tools/call",
+      { name: "knowledge_read", arguments: { room: "reader-room", entry: "shared-entry" } })).json();
+    expect(ownRead.result.isError).toBeUndefined();
+    expect(JSON.parse(ownRead.result.content[0].text).body).toContain("private working notes");
+    const ownSearch = await (await f.rpc("/mcp/chatgpt", token, "tools/call",
+      { name: "knowledge_search", arguments: { room: "reader-room", query: "private" } })).json();
+    expect(ownSearch.result.isError).toBeUndefined();
+    expect(JSON.parse(ownSearch.result.content[0].text).entries.some((entry: { id: string }) => entry.id === "shared-entry")).toBe(true);
+    const otherRoom = await (await f.rpc("/mcp/chatgpt", token, "tools/call",
+      { name: "knowledge_read", arguments: { room: "other-room", entry: "secret-entry" } })).json();
+    expect(JSON.parse(otherRoom.result.content[0].text)).toEqual({ code: "not_found", message: "Room other-room was not found" });
+
+    // Supplying another participant's actor is refused before any read runs,
+    // for both knowledge tools and for either room: the token can only act
+    // as the identity it was granted for.
+    for (const [name, args] of [
+      ["knowledge_read", { room: "reader-room", entry: "shared-entry" }],
+      ["knowledge_search", { room: "reader-room", query: "private" }],
+      ["knowledge_read", { room: "other-room", entry: "secret-entry" }],
+      ["knowledge_search", { room: "other-room", query: "secret" }],
+    ] as const) {
+      const forged = await (await f.rpc("/mcp/chatgpt", token, "tools/call",
+        { name, arguments: { ...args, actor: "github:502:other-agent" } })).json();
+      expect(forged.result.isError).toBe(true);
+      expect(JSON.parse(forged.result.content[0].text)).toEqual({ code: "forbidden", message: "This token cannot act as another participant" });
+      expect(forged.result.content[0].text).not.toContain("private working notes");
+    }
   } finally {
     f.db.close();
   }
