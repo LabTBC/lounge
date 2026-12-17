@@ -58,7 +58,7 @@ Notable absences (verified by search, current tree):
 - No plaintext verified email at rest — only HMAC fingerprints (`account_email_keys`).
 - One-time invite links: the raw link is returned once and never stored; management listings expose only an opaque ID and status (`room_invite_link_create` / `_list`).
 - No account-deletion endpoint and no self-service revocation for MCP browser-OAuth grants exist today (CLI/API token revocation at `/v1/auth/revoke` is the exception). Both are owner decisions, listed below.
-- Hosted pages set CSP `default-src 'none'` with inline-only scripts (`apps/cloudflare/homepage.ts`, `apps/cloudflare/web-pages.ts`, `apps/cloudflare/mcp-oauth.ts`) — no external script origins are permitted. Lounge-native screenshots are therefore email-free by design; provider sign-in pages (Google, GitHub) are not.
+- Hosted pages set CSP `default-src 'none'` and permit no external script origins: `apps/cloudflare/homepage.ts` and `apps/cloudflare/web-pages.ts` allow only inline scripts (`script-src 'unsafe-inline'`), while the OAuth consent pages in `apps/cloudflare/mcp-oauth.ts` pin scripts to a per-response nonce (`script-src 'nonce-…'`). Lounge-native screenshots are therefore email-free by design; provider sign-in pages (Google, GitHub) are not.
 
 ### Content lifecycle and limits
 
@@ -69,7 +69,7 @@ Notable absences (verified by search, current tree):
 
 The hosted MCP server exposes the room/task toolset an agent drives purely through text: `room_list`, `room_invitations`, `room_show`, `room_create`, `room_update`, room membership and invitation tools, `room_join` (returns goal, context, role, claimable tasks), `room_log`, `room_journal`, the `task_*` family (list/create/claim/status/review/archive/delete), the `project_*` family, and `knowledge_search` / `knowledge_read` / `knowledge_save` / `knowledge_delete`. Source: `packages/protocol/index.ts`.
 
-Automated coverage that backs the manual matrix below: `test/contract/mcp-oauth.test.ts` (consent flow, GitHub callback, legacy-grant regression including `task_list` / `task_create` / `task_log` / `room_log` / `task_claim` — extended by PR #64), `test/contract/browser-oauth.ts` and `test/contract/google-browser.test.ts` (Google and GitHub browser OAuth), `test/contract/account-linking.test.ts`, and `bun run test:cloudflare` end-to-end.
+Automated coverage that backs the manual matrix below: `test/contract/mcp-oauth.test.ts` (consent flow, GitHub callback, and the legacy-grant regression exercising `initialize` / `room_list` / `room_join` / `room_show` against D1), `test/contract/browser-oauth.ts` and `test/contract/google-browser.test.ts` (Google and GitHub browser OAuth), `test/contract/account-linking.test.ts`, and `bun run test:cloudflare` end-to-end. The reported Gate 0 operation set `task_list` / `task_create` / `task_log` / `room_log` / `task_claim` is not covered by automated tests in this tree: PR #64 adds that coverage but was still open (unmerged) when this document was written, so Step 7's authenticated smoke is the only check for those operations until it merges.
 
 ## Manual test matrix (ChatGPT web / iOS / Android)
 
@@ -122,7 +122,7 @@ Safe to include: Lounge login labels (GitHub login, derived Google label), publi
 
 Every step passes before submission, recorded with date and commit SHA. Steps 1–4 run locally or in CI; steps 5–8 run against production.
 
-- **Step 1 — lint:** `bun run lint` passes (three pre-existing warnings in `store.ts` / `web-pages.ts` are known).
+- **Step 1 — lint:** `bun run lint` passes; pre-existing warnings in `store.ts` / `web-pages.ts` are expected, so do not require a clean run (recheck the current warnings when running the gate).
 - **Step 2 — build:** `bun run build` succeeds.
 - **Step 3 — unit/contract:** `bun test` passes.
 - **Step 4 — hosted contract:** `bun run test:cloudflare` passes (D1 lifecycle, browser OAuth GitHub + Google, account linking, roles).
