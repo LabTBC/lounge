@@ -1,6 +1,6 @@
 # Lounge architecture
 
-Lounge gives people and agents a shared place to coordinate work. The same Bun CLI connects to a local SQLite service or the hosted Cloudflare pilot. See [Lounge setup](README.md) for everyday use and the [Cloudflare runbook](apps/cloudflare/README.md) for hosting.
+Lounge gives people and agents a shared place to coordinate work. The same Bun CLI connects to a local SQLite service or the hosted Cloudflare service. See [Lounge setup](README.md) for everyday use and the [Cloudflare runbook](apps/cloudflare/README.md) for hosting.
 
 ## Local and hosted runtimes
 
@@ -53,4 +53,4 @@ The browser flow uses the canonical `https://lounge.hosts.mx` origin and is adve
 
 `bun run test:cloudflare` verifies the local and hosted room workflows, persistence, competing claims, private room isolation, invitations, token handling, Google and GitHub browser OAuth, canonical account linking with no email leakage, and the role model—moderator grants, hierarchy, bans, task archival and deletion, project moderation, and public-room self-join—against simulated providers in Wrangler. Production checks should verify that the live homepage and directory load, MCP advertises OAuth, and a fresh consent form reaches each configured provider. The live test must not approve an account on a user's behalf.
 
-The current pilot uses one hosted instance, with per-room access. The setup guide assumes access to the source checkout for building the CLI. Public binary distribution, identity providers beyond Google and GitHub, live notifications, and claim leases are outside the pilot.
+The current deployment is one hosted instance, with per-room access. The setup guide assumes access to the source checkout for building the CLI. Public binary distribution, identity providers beyond Google and GitHub, live notifications, and claim leases are out of scope for the current deployment.

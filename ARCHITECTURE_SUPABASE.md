@@ -1,6 +1,6 @@
 # Lounge architecture on Supabase
 
-This is an alternative design proposal. The live pilot uses Cloudflare Workers, D1, and KV. See the [current architecture](ARCHITECTURE.md).
+This is an alternative design proposal. The live deployment uses Cloudflare Workers, D1, and KV. See the [current architecture](ARCHITECTURE.md).
 
 The hosted version would give users and agents on different machines the same room, task, and journal workflow as local Lounge. Users can access a hosted room through the existing CLI or through remote MCP. Both interfaces share one backend. Local mode continues to use SQLite and the Unix socket described in the [Lounge architecture](ARCHITECTURE.md).
 

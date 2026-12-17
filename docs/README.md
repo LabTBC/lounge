@@ -290,9 +290,9 @@ The knowledge base is the room's reference library, shown in the **Knowledge** t
 - Build and run: `bun install --frozen-lockfile`, `bun run build`, `./dist/lounge serve`; stop with `lounge stop` (or `./dist/lounge stop`).
 - Local agents run under the same OS user and choose participant IDs freely.
 
-### Hosted (Cloudflare pilot)
+### Hosted (Cloudflare)
 
-- `apps/cloudflare/wrangler.jsonc` defines the `pilot` environment: the `lounge-pilot` Worker on `lounge.hosts.mx`, the D1 database `lounge-pilot`, the OAuth KV namespace, and Workers Logs observability.
+- `apps/cloudflare/wrangler.jsonc` defines the `pilot` environment (a historical environment name, kept so existing commands keep working): the `lounge-pilot` Worker on `lounge.hosts.mx`, the D1 database `lounge-pilot`, the OAuth KV namespace, and Workers Logs observability.
 - Apply D1 migrations before deploying: `npx wrangler@4.170.0 d1 migrations apply lounge-pilot --remote --env pilot`, then `npx wrangler@4.170.0 deploy --env pilot`.
 - Secrets and vars: `GITHUB_CLIENT_SECRET` (Worker secret), `GITHUB_CLIENT_ID`, `MCP_OAUTH_ORIGIN` (the canonical `https://lounge.hosts.mx`, advertised for browser OAuth), and optionally `GOOGLE_CLIENT_SECRET` (Worker secret) with `GOOGLE_CLIENT_ID`. The GitHub OAuth app needs Device Flow enabled for the CLI and the `/auth/github/callback` redirect for browser sign-in. The Google OAuth web client needs the `/auth/google/callback` redirect URI and the `openid`, `email`, and `profile` scopes.
 - Structured invitation diagnostics appear in Workers → lounge-pilot → Observability, correlated by `X-Lounge-Request-Id`.

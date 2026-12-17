@@ -1,6 +1,6 @@
 # Automated Cloudflare deployment runbook
 
-The repository uses Cloudflare's supported external CI/CD path: GitHub Actions runs the pinned Wrangler CLI against the existing `pilot` Worker. A merge to `main` automatically starts the delivery workflow; it does **not** use Cloudflare Workers Builds.
+The repository uses Cloudflare's supported external CI/CD path: GitHub Actions runs the pinned Wrangler CLI against the existing production Worker. A merge to `main` automatically starts the delivery workflow; it does **not** use Cloudflare Workers Builds. The Worker and its D1 database are named `lounge-pilot` and deploy from the `pilot` Wrangler environment in `apps/cloudflare/wrangler.jsonc`; those names are historical and are kept unchanged so existing commands and scripts keep working.
 
 ## What runs
 
