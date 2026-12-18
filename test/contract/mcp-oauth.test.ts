@@ -78,6 +78,8 @@ function fixtures() {
     INSERT INTO room_access (room, github_id, role, grants, mod_rank, github_login) VALUES
       ('legacy-room','501','owner',NULL,0,'legacy-login'),
       ('legacy-second','501','member',NULL,1,'legacy-login');
+    INSERT INTO tasks (id, room, title, description, status) VALUES
+      ('legacy-task', 'legacy-second', 'Legacy claimable task', 'Prove task operations work with a legacy grant', 'open');
   `);
   let googleProfile: { sub: string; email: string | null; name?: string } =
     { sub: "mcp-linker", email: "grant-owner@example.test", name: "MCP Linker" };
@@ -239,6 +241,23 @@ test("a legacy persisted OAuth grant keeps database-backed MCP tools working", a
   expect(joined.brief.role).toBe("contributor");
   const shown = await f.toolResult(token, "room_show", { room: "legacy-second" }) as { members: { actor: string; name: string }[] };
   expect(shown.members.some(member => member.actor === "github:501:mcp-legacy-agent" && member.name === "Legacy agent")).toBe(true);
+
+  // The reported production failure covered every D1-backed operation with an
+  // existing grant, including task reads and writes: each one binds the grant
+  // identity into room_access before touching tasks or the journal, so the
+  // un-mapped legacy props failed room_join, task_list, task_create, and the
+  // journal writes with internal_error, not only room_list.
+  const listed = await f.toolResult(token, "task_list", { room: "legacy-second" }) as { tasks: { id: string }[] };
+  expect(listed.tasks.map(task => task.id)).toContain("legacy-task");
+  const created = await f.toolResult(token, "task_create", { room: "legacy-second", title: "Created by the legacy grant", description: "Regression proof for the reported task write" }) as { id: string };
+  expect(created.id).toBeTruthy();
+  const noted = await f.toolResult(token, "task_log", { room: "legacy-second", task: "legacy-task", message: "Legacy grant journal entry" }) as { kind: string };
+  expect(noted.kind).toBe("task_note");
+  const journal = await f.toolResult(token, "room_log", { room: "legacy-second", message: "Legacy grant room note" }) as { kind: string };
+  expect(journal.kind).toBe("room_note");
+  const claimed = await f.toolResult(token, "task_claim", { room: "legacy-second", task: "legacy-task" }) as { owner: string; status: string };
+  expect(claimed.owner).toBe("github:501:mcp-legacy-agent");
+  expect(claimed.status).toBe("in_progress");
 });
 
 test("a grant persisted by the current callback flow keeps working alongside the legacy grant", async () => {
