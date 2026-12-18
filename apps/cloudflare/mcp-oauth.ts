@@ -14,10 +14,10 @@ export interface OAuthEnv extends AuthEnv {
 }
 
 const access = "mcp:access";
-// The read-only hosted MCP surface: its own canonical resource, so tokens are
-// audience-bound to it in both directions, and its own least-privilege scope.
+// ChatGPT has its own canonical resource and scope. Tokens remain
+// audience-bound in both directions while exposing the full Lounge contract.
 export const chatgptMcpPath = "/mcp/chatgpt";
-export const chatgptScope = "chatgpt:read";
+export const chatgptScope = "chatgpt:access";
 const encode = (value: string) => value.replace(/[&<>"']/g, char => `&#${char.charCodeAt(0)};`);
 function render(title: string, content: string, headers = new Headers(), status = 200, scriptNonce?: string) {
   headers.set("Content-Type", "text/html; charset=utf-8");
@@ -32,7 +32,7 @@ function render(title: string, content: string, headers = new Headers(), status 
     <main><a href="/">Lounge</a><h1>${encode(title)}</h1>${content}</main></html>`, { status, headers });
 }
 
-function consentPage(details: ConsentDescription, handle: string, headers: Headers, providers: readonly BrowserProvider[], readOnly: boolean) {
+function consentPage(details: ConsentDescription, handle: string, headers: Headers, providers: readonly BrowserProvider[]) {
   const name = encode(details.clientName);
   const publisher = details.clientDomain
     ? `Client publisher: <strong>${encode(details.clientDomain)}</strong>.`
@@ -41,10 +41,7 @@ function consentPage(details: ConsentDescription, handle: string, headers: Heade
   const providerButtons = providers.map(provider =>
     `<button type="submit" name="decision" value="${provider}">Continue with ${browserProviderLabel(provider)}</button>`,
   ).join("");
-  const accessSentence = readOnly
-    ? "read your Lounge rooms, their tasks and journals, and their knowledge base"
-    : "view your Lounge rooms and manage their tasks and journals with your permissions";
-  return render("Connect your agent", `<p>Allow <strong>${name}</strong> to ${accessSentence}.</p>
+  return render("Connect your agent", `<p>Allow <strong>${name}</strong> to view and manage Lounge rooms, membership, tasks, invitations, projects, and knowledge with your existing permissions.</p>
     <p>${publisher} The connection will return to ${destination}.</p>
     <form method="post" action="/authorize">
       <input type="hidden" name="handle" value="${encode(handle)}">
@@ -119,7 +116,7 @@ export function createBrowserOAuth(
   const chatgptResource = `${origin}${chatgptMcpPath}`;
   const chatgptMetadataPath = `/.well-known/oauth-protected-resource${chatgptMcpPath}`;
   const issuer = new OAuthAuthorizationServer<OAuthEnv>({
-    // The read-only surface is a second declared resource with its own scope;
+    // ChatGPT is a second declared resource with its own full-access scope;
     // defaultResource keeps resource-less /authorize requests resolving to
     // /mcp exactly as before the second resource existed. legacyGrantResource
     // keeps /mcp the implicit destination for grants and access tokens issued
@@ -145,7 +142,7 @@ export function createBrowserOAuth(
     } },
   });
   const chatgpt = new OAuthResourceServer<OAuthEnv, Identity>({
-    resourceMetadata: { resource: chatgptResource, authorization_servers: [origin], resource_name: "Lounge (read-only)" },
+    resourceMetadata: { resource: chatgptResource, authorization_servers: [origin], resource_name: "Lounge for ChatGPT" },
     requiredScopes: [chatgptScope],
     validateToken: validate,
     handler: { fetch(request, env, ctx) {
@@ -170,7 +167,7 @@ export function createBrowserOAuth(
         const parsed = await oauth.parseAuthRequest(request);
         const details = await oauth.describeConsent(parsed);
         const consent = await oauth.beginConsent(parsed);
-        return consentPage(details, consent.handle, consent.headers, browserProviders(env), parsed.resource === chatgptResource);
+        return consentPage(details, consent.handle, consent.headers, browserProviders(env));
       }
       if (url.pathname === "/authorize" && request.method === "POST") {
         const form = await request.formData();
@@ -237,7 +234,8 @@ export function createBrowserOAuth(
         const grantUserId = user.provider === "google" ? `google.${user.accountId.slice("google:".length)}` : user.accountId;
         step = "client_grant";
         // Each surface grants only its own scope, whatever the client asked
-        // for: the read-only resource never receives full-access credentials.
+        // for. The resource server then enforces the matching audience and
+        // scope before either MCP handler runs.
         const grantedScope = upstream.request.resource === chatgptResource ? [chatgptScope] : [access];
         const granted = await oauth.completeAuthorization({
           request: upstream.request, userId: grantUserId, scope: grantedScope, metadata: {},

@@ -1,6 +1,6 @@
 # Lounge on Cloudflare
 
-One Worker serves the CLI API at `/v1/operations` and MCP over Streamable HTTP at `/mcp`, plus a read-only OAuth-only MCP surface at `/mcp/chatgpt`. Both use D1 for room discovery and lifecycle, working context, membership, task claims, task states, handoffs, and journal entries. Claims and journal writes commit together. KV stores OAuth grants and browser handoff state.
+One Worker serves the CLI API at `/v1/operations` and MCP over Streamable HTTP at `/mcp`, plus a full-function OAuth-only ChatGPT MCP surface at `/mcp/chatgpt`. Both use D1 for room discovery and lifecycle, working context, membership, task claims, task states, handoffs, and journal entries. Claims and journal writes commit together. KV stores OAuth grants and browser handoff state.
 
 ## Run and test locally
 
@@ -33,7 +33,7 @@ With Wrangler bound to loopback and a generated test token, run the proxy from t
 bun apps/cloudflare/tunnel-proxy.ts
 ```
 
-Then run `cloudflared tunnel --url http://127.0.0.1:8788` and use its HTTPS origin in the CLI profile. Use a separate empty cloudflared config if your default config has custom ingress rules. The proxy exposes only the Lounge routes and keeps the Wrangler inspector private. The allowlist covers the CLI and `/mcp` routes; the OAuth browser flow and the read-only `/mcp/chatgpt` surface are not exposed through it, because their sign-in endpoints are deliberately not tunneled. The hostname and availability depend on the running tunnel, proxy, and local Worker. [Cloudflare Quick Tunnels](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/)
+Then run `cloudflared tunnel --url http://127.0.0.1:8788` and use its HTTPS origin in the CLI profile. Use a separate empty cloudflared config if your default config has custom ingress rules. The proxy exposes only the Lounge routes and keeps the Wrangler inspector private. The allowlist covers the CLI and `/mcp` routes; the OAuth browser flow and the OAuth-only `/mcp/chatgpt` surface are not exposed through it, because their sign-in endpoints are deliberately not tunneled. The hostname and availability depend on the running tunnel, proxy, and local Worker. [Cloudflare Quick Tunnels](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/)
 
 ## Connect to the hosted service
 
@@ -46,11 +46,11 @@ codex mcp login lounge
 
 If adding the server already opens the browser, complete that sign-in. Replace any earlier Lounge configuration that sets a manual bearer token.
 
-### Read-only surface for ChatGPT
+### Full-function ChatGPT surface
 
-`https://lounge.hosts.mx/mcp/chatgpt` is a second MCP resource for read-only clients such as ChatGPT connectors. It uses the same browser OAuth sign-in (Google or GitHub) with its own least-privilege scope, `chatgpt:read`, and its own RFC 9728 metadata at `/.well-known/oauth-protected-resource/mcp/chatgpt`. It is OAuth-only: CLI and demo bearer tokens are not accepted on it, and it exposes no prompts.
+`https://lounge.hosts.mx/mcp/chatgpt` is a second MCP resource for ChatGPT. It uses the same browser OAuth sign-in (Google or GitHub), its own full-access scope (`chatgpt:access`), and its own RFC 9728 metadata at `/.well-known/oauth-protected-resource/mcp/chatgpt`. It is OAuth-only: CLI and demo bearer tokens are not accepted on it.
 
-Its tools are a server-side default-deny allowlist of eight read operations: `room_list`, `room_invitations`, `room_show`, `room_journal`, `task_list`, `task_show`, `knowledge_search`, `knowledge_read`. Every other operation is rejected as an unknown tool. The tool list carries `readOnlyHint` annotations, but the allowlist, not the annotations, is what the server enforces. Tool results include the standard text content plus a `structuredContent` object where the result is an object. Tokens are audience-bound per surface in both directions: a `/mcp` token is not valid on `/mcp/chatgpt` and a `/mcp/chatgpt` token is not valid on `/mcp`.
+It exposes the same MCP tools and prompts as `/mcp`, including room, member, task, project, invitation, and knowledge writes. Explicit MCP safety annotations let ChatGPT distinguish reads from writes, destructive changes, and GitHub account lookups, so ChatGPT can request confirmation where appropriate. Lounge applies the same existing room roles and permissions on both endpoints; the ChatGPT resource does not grant extra access or bypass actor binding. Tokens are audience-bound per surface in both directions: a `/mcp` token is not valid on `/mcp/chatgpt` and a `/mcp/chatgpt` token is not valid on `/mcp`.
 
 ### CLI sign-in or manually configured MCP
 

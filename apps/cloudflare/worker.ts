@@ -1,4 +1,4 @@
-import { LoungeError, chatgptInstructions, operations, serverInstructions } from "../../packages/protocol";
+import { LoungeError, operations, serverInstructions } from "../../packages/protocol";
 
 import { execute, publicRooms } from "./store";
 import { actingAs, authenticate, authRoute, type Identity } from "./auth";
@@ -14,18 +14,35 @@ function authenticatedArgs(method: string, identity: Identity | "demo", args: un
   return schema && Object.hasOwn(schema.properties, "actor") ? actingAs(identity, args) : args;
 }
 
-const tools = Object.entries(operations).map(([name, operation]) => ({
-  name, description: operation.summary, inputSchema: operation.schema,
-}));
-// The read-only hosted MCP surface: a default-deny allowlist of operations
-// that only observe a room. The tool annotations below are hints for clients;
-// the allowlist is enforced again on every tools/call, so a withheld
-// operation is rejected as unknown whatever a client believes the hints say.
-const chatgptAllowlist = new Set([
-  "room_list", "room_invitations", "room_show", "room_journal",
+// These MCP safety hints let clients such as ChatGPT distinguish harmless
+// reads from writes that need confirmation. They never replace Lounge's
+// server-side role checks, argument validation, or actor binding.
+const readOnlyTools = new Set([
+  "room_list", "room_invitations", "room_show", "room_journal", "room_invite_link_list",
   "task_list", "task_show", "knowledge_search", "knowledge_read",
 ]);
-const chatgptAnnotations = { readOnlyHint: true, destructiveHint: false };
+const destructiveTools = new Set([
+  "room_update", "room_invite", "room_invite_revoke", "room_invite_link_create", "room_invite_link_revoke",
+  "room_leave", "room_mod_grant", "room_mod_revoke", "room_member_remove", "room_unban",
+  "task_update", "task_takeover", "task_status", "task_review", "task_archive", "task_delete", "task_move",
+  "project_archive", "project_delete", "knowledge_save", "knowledge_delete",
+]);
+// These operations can resolve a user-provided GitHub account through the
+// public GitHub API when the room has no existing record for it.
+const openWorldTools = new Set([
+  "room_invite", "room_invite_resend", "room_invite_revoke",
+  "room_mod_grant", "room_mod_revoke", "room_member_remove", "room_unban",
+]);
+const tools = Object.entries(operations).map(([name, operation]) => ({
+  name, description: operation.summary, inputSchema: operation.schema,
+  annotations: {
+    readOnlyHint: readOnlyTools.has(name),
+    destructiveHint: destructiveTools.has(name),
+    openWorldHint: openWorldTools.has(name),
+  },
+}));
+// Hosted OAuth clients never choose a participant ID. Lounge removes the
+// actor field from the public schema and binds it to the authenticated grant.
 const stripActor = (tool: typeof tools[number]) => {
   const { actor, ...properties } = tool.inputSchema.properties;
   return { ...tool, inputSchema: { ...tool.inputSchema, properties, required: tool.inputSchema.required.filter(key => key !== "actor") } };
@@ -40,7 +57,7 @@ function failure(error: unknown) {
 
 type Operation = (method: string, args: unknown) => Promise<unknown>;
 
-async function mcp(identity: Identity | "demo", request: Record<string, unknown>, run: Operation, surface: "hosted" | "chatgpt" = "hosted") {
+async function mcp(identity: Identity | "demo", request: Record<string, unknown>, run: Operation) {
   const { id, method } = request;
   const params = request.params as Record<string, unknown> | undefined;
   const reply = (body: object) => Response.json({ jsonrpc: "2.0", id: id ?? null, ...body });
@@ -52,36 +69,30 @@ async function mcp(identity: Identity | "demo", request: Record<string, unknown>
     const requested = params?.protocolVersion;
     return reply({ result: {
       protocolVersion: typeof requested === "string" && versions.includes(requested) ? requested : versions[0],
-      capabilities: surface === "chatgpt" ? { tools: {} } : { tools: {}, prompts: {} },
-      instructions: surface === "chatgpt" ? chatgptInstructions() : serverInstructions("hosted"),
+      capabilities: { tools: {}, prompts: {} },
+      instructions: serverInstructions("hosted"),
       serverInfo: { name: "lounge-cloudflare-prototype", version: "0.1.0" },
     } });
   }
   if (method === "ping") return reply({ result: {} });
-  if (surface === "hosted" && method === "prompts/list") return reply({ result: { prompts: [{
+  if (method === "prompts/list") return reply({ result: { prompts: [{
     name: "how_lounge_works",
     description: "The full Lounge guide: rooms, access, tasks and the review workflow, journal, notes, and the knowledge base.",
     arguments: [],
   }] } });
-  if (surface === "hosted" && method === "prompts/get") {
+  if (method === "prompts/get") {
     if (params?.name !== "how_lounge_works") return error(-32602, "Unknown Lounge prompt");
     const { docsGuide } = await import("./docs-source");
     return reply({ result: { messages: [{ role: "user", content: { type: "text", text: docsGuide } }] } });
   }
-  if (method === "tools/list") return reply({ result: { tools: surface === "chatgpt"
-    ? tools.filter(tool => chatgptAllowlist.has(tool.name))
-      .map(tool => ({ ...stripActor(tool), annotations: chatgptAnnotations }))
-    : identity === "demo" ? tools : tools.map(stripActor) } });
+  if (method === "tools/list") return reply({ result: { tools: identity === "demo" ? tools : tools.map(stripActor) } });
   if (method !== "tools/call") return error(-32601, "Method not found");
   const name = params?.name;
-  if (typeof name !== "string" || !Object.hasOwn(operations, name) ||
-    (surface === "chatgpt" && !chatgptAllowlist.has(name))) return error(-32602, "Unknown Lounge tool");
+  if (typeof name !== "string" || !Object.hasOwn(operations, name)) return error(-32602, "Unknown Lounge tool");
 
   try {
     const data = await run(name, params?.arguments ?? {});
-    return reply({ result: surface === "chatgpt" && data && typeof data === "object" && !Array.isArray(data)
-      ? { content: [{ type: "text", text: JSON.stringify(data) }], structuredContent: data }
-      : { content: [{ type: "text", text: JSON.stringify(data) }] } });
+    return reply({ result: { content: [{ type: "text", text: JSON.stringify(data) }] } });
   } catch (err) {
     return reply({ result: { isError: true, content: [{ type: "text", text: JSON.stringify(failure(err)) }] } });
   }
@@ -180,9 +191,10 @@ export function createWorker(githubFetch?: typeof fetch, invitationLog: Invitati
     }
   }
 
-  // The read-only surface is OAuth-only: no CLI or demo bearer credential
-  // can reach it, so it never consults authenticate(). The OAuth resource
-  // server validates the audience and scope before this handler runs.
+  // The ChatGPT surface is OAuth-only: no CLI or demo bearer credential can
+  // reach it. The OAuth resource server validates its audience and scope
+  // before this handler runs; this route then executes the same MCP contract
+  // as /mcp with the grant-derived identity.
   async function chatgptRequest(request: Request, env: Env, identity: Identity) {
     const requestId = crypto.randomUUID();
     const correlated = (response: Response) => {
@@ -200,7 +212,7 @@ export function createWorker(githubFetch?: typeof fetch, invitationLog: Invitati
     } catch {
       return correlated(Response.json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Expected a JSON request" } }, { status: 400 }));
     }
-    return correlated(await mcp(identity, body, operationRunner(env, identity, requestId, "mcp"), "chatgpt"));
+    return correlated(await mcp(identity, body, operationRunner(env, identity, requestId, "mcp")));
   }
 
   return { async fetch(request: Request, env: Env, ctx?: Parameters<ReturnType<typeof createBrowserOAuth>>[2]) {

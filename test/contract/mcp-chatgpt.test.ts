@@ -3,25 +3,25 @@ import { OAuthAuthorizationServer } from "@cloudflare/workers-oauth-provider";
 import { Database } from "bun:sqlite";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { operations } from "../../packages/protocol";
 import { hash } from "../../apps/cloudflare/auth";
 import type { D1 } from "../../apps/cloudflare/store";
 import { createWorker } from "../../apps/cloudflare/worker";
 
-// The read-only ChatGPT MCP surface at /mcp/chatgpt: its own OAuth resource
-// and scope, a server-side default-deny tool allowlist, no prompts, and
-// audience isolation from the full /mcp surface in both directions.
+// /mcp/chatgpt is a dedicated OAuth-only ChatGPT resource, but it deliberately
+// runs the same complete MCP contract as /mcp. Its separate audience prevents
+// cross-surface token reuse; it does not limit Lounge operations.
 
 const origin = "https://lounge.example";
 const mcpResource = `${origin}/mcp`;
 const chatgptResource = `${origin}/mcp/chatgpt`;
 const chatgptMetadataPath = "/.well-known/oauth-protected-resource/mcp/chatgpt";
-const chatgptAllowlist = ["room_list", "room_invitations", "room_show", "room_journal",
-  "task_list", "task_show", "knowledge_search", "knowledge_read"];
+const chatgptScope = "chatgpt:access";
 const redirectUri = "https://mcp-client.example/callback";
 const codeVerifier = "0123456789".repeat(6);
 const codeChallenge = new Bun.CryptoHasher("sha256").update(codeVerifier).digest("base64url");
-// A CLI bearer credential that is valid on /mcp; the read-only surface must
-// refuse it because it is OAuth-only.
+// A CLI bearer credential is valid on /mcp; ChatGPT is OAuth-only and must
+// refuse it even though both surfaces have the same Lounge functionality.
 const cliToken = "lounge_" + "1".repeat(64);
 const cliTokenHash = await hash(cliToken);
 
@@ -76,16 +76,16 @@ function fixtures() {
   applyMigrations(db);
   db.exec(`
     INSERT INTO rooms (id, name, goal, product_requirement, expected_output, background, out_of_scope, done_looks_like, context, status, visibility) VALUES
-      ('reader-room', 'Reader room', 'Keep the read-only surface honest',
-        'Prove the allowlisted tools read real data', 'Reads succeed and writes are refused',
-        'The read-only fixture', 'none', 'Every read passes', 'Member-only working notes', 'active', 'private');
+      ('reader-room', 'Reader room', 'Exercise the complete ChatGPT surface',
+        'Prove the ChatGPT resource executes the full hosted contract', 'Reads and writes succeed with normal permissions',
+        'The full-function fixture', 'none', 'Every supported operation remains reachable', 'Member-only working notes', 'active', 'private');
     INSERT INTO room_access (room, github_id, role, grants, mod_rank, github_login) VALUES
       ('reader-room','501','owner',NULL,0,'reader-login');
     INSERT INTO members (room, actor) VALUES ('reader-room', 'github:501:reader-agent');
     INSERT INTO tasks (id, room, title, description, status, owner) VALUES
-      ('reader-task', 'reader-room', 'Read-only task', 'A task the read-only surface can show', 'open', 'github:501:reader-agent');
+      ('reader-task', 'reader-room', 'ChatGPT task', 'A task the ChatGPT surface can change', 'open', NULL);
     INSERT INTO activity (room, task, actor, kind, message) VALUES
-      ('reader-room', NULL, 'github:501:reader-agent', 'room_note', 'A journal entry the read-only surface can read');
+      ('reader-room', NULL, 'github:501:reader-agent', 'room_note', 'A journal entry the full ChatGPT surface can read');
     INSERT INTO lounge_tokens (token_hash, github_id, github_login, actor, expires_at) VALUES
       ('${cliTokenHash}', '501', 'reader-login', 'github:501:cli', unixepoch() + 3600);
   `);
@@ -110,7 +110,7 @@ function fixtures() {
   const oauth = new OAuthAuthorizationServer({
     issuer: origin, resources: [mcpResource, chatgptResource], defaultResource: mcpResource, legacyGrantResource: mcpResource,
     clientRegistrationEndpoint: "/oauth/register",
-    clientIdMetadataDocumentEnabled: true, scopesSupported: ["mcp:access", "chatgpt:read"], accessTokenTTL: 3600,
+    clientIdMetadataDocumentEnabled: true, scopesSupported: ["mcp:access", chatgptScope], accessTokenTTL: 3600,
   }).getOAuthApi(env);
   const registerClient = async () => {
     const registration = await fetchApp("/oauth/register", {
@@ -143,7 +143,7 @@ function fixtures() {
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
   });
   // One full browser consent + GitHub callback round for one resource.
-  const browserGrantToken = async (clientId: string, resource: string, scope: string) => {
+  const browserGrantTokens = async (clientId: string, resource: string, scope: string) => {
     const consent = await fetchApp(`/authorize?${authorizeParams(clientId, resource, scope)}`);
     expect(consent.status).toBe(200);
     const handle = /name="handle" value="([^"]+)"/.exec(await consent.text())?.[1];
@@ -160,9 +160,9 @@ function fixtures() {
     expect(returned.status).toBe(302);
     const code = new URL(returned.headers.get("Location")!).searchParams.get("code");
     expect(code).toBeTruthy();
-    return await exchange(code!, clientId, resource);
+    return await exchangeTokens(code!, clientId, resource);
   };
-  return { db, worker, env, fetchApp, oauth, registerClient, authorizeParams, exchange, exchangeTokens, rpc, browserGrantToken };
+  return { db, worker, env, fetchApp, oauth, registerClient, authorizeParams, exchange, exchangeTokens, rpc, browserGrantTokens };
 }
 
 function cookie(response: Response) {
@@ -179,23 +179,32 @@ async function browserDestination(response: Response) {
   return new URL(href!.replace(/&#(\d+);/g, (_, code) => String.fromCharCode(Number(code))));
 }
 
-test("the read-only surface publishes its own OAuth resource and scope, and /mcp keeps its own", async () => {
+async function toolResult(f: ReturnType<typeof fixtures>, token: string, name: string, args: Record<string, unknown> = {}) {
+  const response = await f.rpc("/mcp/chatgpt", token, "tools/call", { name, arguments: args });
+  expect(response.status).toBe(200);
+  const body = await response.json() as { result?: { isError?: boolean; content: { text: string }[] }; error?: unknown };
+  expect(body.error).toBeUndefined();
+  if (body.result?.isError) throw new Error(`${name} failed: ${body.result.content[0]?.text}`);
+  return JSON.parse(body.result!.content[0].text) as Record<string, unknown>;
+}
+
+test("the full-function ChatGPT surface publishes its own OAuth resource and scope, while /mcp remains unchanged", async () => {
   const f = fixtures();
   try {
     const challenge = await f.rpc("/mcp/chatgpt", null, "tools/list");
     expect(challenge.status).toBe(401);
     const www = challenge.headers.get("WWW-Authenticate") ?? "";
     expect(www).toContain(`resource_metadata="${origin}${chatgptMetadataPath}"`);
-    expect(www).toContain('scope="chatgpt:read"');
+    expect(www).toContain(`scope="${chatgptScope}"`);
 
     const metadata = await (await f.fetchApp(chatgptMetadataPath)).json() as Record<string, unknown>;
     expect(metadata.resource).toBe(chatgptResource);
     expect(metadata.authorization_servers).toEqual([origin]);
-    expect(metadata.scopes_supported).toEqual(["chatgpt:read"]);
+    expect(metadata.scopes_supported).toEqual([chatgptScope]);
     expect(metadata.bearer_methods_supported).toEqual(["header"]);
-    expect(metadata.resource_name).toBe("Lounge (read-only)");
+    expect(metadata.resource_name).toBe("Lounge for ChatGPT");
 
-    // The full surface keeps its own document and challenge unchanged.
+    // The legacy full surface keeps its discovery document and scope.
     const mcpChallenge = await f.rpc("/mcp", null, "tools/list");
     expect(mcpChallenge.status).toBe(401);
     expect(mcpChallenge.headers.get("WWW-Authenticate") ?? "")
@@ -205,24 +214,23 @@ test("the read-only surface publishes its own OAuth resource and scope, and /mcp
     expect(mcpMetadata.scopes_supported).toEqual(["mcp:access"]);
     expect(mcpMetadata.resource_name).toBe("Lounge");
 
-    // One authorization server issues tokens for both resources.
     const server = await (await f.fetchApp("/.well-known/oauth-authorization-server")).json() as Record<string, unknown>;
     expect(server.protected_resources).toEqual([mcpResource, chatgptResource]);
-    expect(server.scopes_supported).toEqual(["mcp:access", "chatgpt:read"]);
+    expect(server.scopes_supported).toEqual(["mcp:access", chatgptScope]);
   } finally {
     f.db.close();
   }
 });
 
-test("a browser grant for the read-only surface reaches only the allowlisted tools", async () => {
+test("a ChatGPT grant has the same MCP contract and write capabilities as /mcp", async () => {
   const f = fixtures();
   try {
     const clientId = await f.registerClient();
-    const consent = await f.fetchApp(`/authorize?${f.authorizeParams(clientId, chatgptResource, "chatgpt:read")}`);
+    const consent = await f.fetchApp(`/authorize?${f.authorizeParams(clientId, chatgptResource, chatgptScope)}`);
     expect(consent.status).toBe(200);
     const consentHtml = await consent.text();
-    expect(consentHtml).toContain("read your Lounge rooms, their tasks and journals, and their knowledge base");
-    expect(consentHtml).not.toContain("manage their tasks and journals");
+    expect(consentHtml).toContain("view and manage Lounge rooms, membership, tasks, invitations, projects, and knowledge");
+    expect(consentHtml).not.toContain("read-only");
     const handle = /name="handle" value="([^"]+)"/.exec(consentHtml)?.[1];
     expect(handle).toBeTruthy();
     const approved = await f.fetchApp("/authorize", {
@@ -236,115 +244,127 @@ test("a browser grant for the read-only surface reaches only the allowlisted too
     expect(returned.status).toBe(302);
     const code = new URL(returned.headers.get("Location")!).searchParams.get("code");
     expect(code).toBeTruthy();
-    const granted = await f.exchangeTokens(code!, clientId, chatgptResource);
-    const token = granted.access_token;
-    expect(granted.refresh_token).toBeTruthy();
+    const chatgptGrant = await f.exchangeTokens(code!, clientId, chatgptResource);
+    expect(chatgptGrant.refresh_token).toBeTruthy();
+    const chatgptToken = chatgptGrant.access_token;
+    const mcpToken = (await f.browserGrantTokens(clientId, mcpResource, "mcp:access")).access_token;
 
-    const handshake = await (await f.rpc("/mcp/chatgpt", token, "initialize", {
+    const chatgptHandshake = await (await f.rpc("/mcp/chatgpt", chatgptToken, "initialize", {
       protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" },
     })).json();
-    expect(handshake.result.capabilities).toEqual({ tools: {} });
-    expect(handshake.result.instructions).toContain("read-only");
+    const mcpHandshake = await (await f.rpc("/mcp", mcpToken, "initialize", {
+      protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" },
+    })).json();
+    expect(chatgptHandshake.result.capabilities).toEqual({ tools: {}, prompts: {} });
+    expect(chatgptHandshake.result).toEqual(mcpHandshake.result);
 
-    const listed = await (await f.rpc("/mcp/chatgpt", token, "tools/list")).json();
-    expect(listed.result.tools.map((tool: { name: string }) => tool.name).sort()).toEqual([...chatgptAllowlist].sort());
-    for (const tool of listed.result.tools as { name: string; annotations: object; inputSchema: { properties: Record<string, unknown>; required: string[] } }[]) {
-      expect(tool.annotations).toEqual({ readOnlyHint: true, destructiveHint: false });
+    const chatgptTools = await (await f.rpc("/mcp/chatgpt", chatgptToken, "tools/list")).json();
+    const mcpTools = await (await f.rpc("/mcp", mcpToken, "tools/list")).json();
+    expect(chatgptTools.result.tools).toEqual(mcpTools.result.tools);
+    expect(chatgptTools.result.tools.map((tool: { name: string }) => tool.name).sort()).toEqual(Object.keys(operations).sort());
+    for (const tool of chatgptTools.result.tools as { inputSchema: { properties: Record<string, unknown>; required: string[] } }[]) {
       expect(Object.hasOwn(tool.inputSchema.properties, "actor")).toBe(false);
       expect(tool.inputSchema.required).not.toContain("actor");
     }
+    const annotations = new Map((chatgptTools.result.tools as { name: string; annotations: object }[])
+      .map(tool => [tool.name, tool.annotations]));
+    expect(annotations.get("room_list")).toEqual({ readOnlyHint: true, destructiveHint: false, openWorldHint: false });
+    expect(annotations.get("room_create")).toEqual({ readOnlyHint: false, destructiveHint: false, openWorldHint: false });
+    expect(annotations.get("room_invite")).toEqual({ readOnlyHint: false, destructiveHint: true, openWorldHint: true });
+    expect(annotations.get("room_invite_link_create")).toEqual({ readOnlyHint: false, destructiveHint: true, openWorldHint: false });
+    expect(annotations.get("task_delete")).toEqual({ readOnlyHint: false, destructiveHint: true, openWorldHint: false });
 
-    const prompts = await (await f.rpc("/mcp/chatgpt", token, "prompts/list")).json();
-    expect(prompts.error.code).toBe(-32601);
+    const chatgptPrompts = await (await f.rpc("/mcp/chatgpt", chatgptToken, "prompts/list")).json();
+    const mcpPrompts = await (await f.rpc("/mcp", mcpToken, "prompts/list")).json();
+    expect(chatgptPrompts.result).toEqual(mcpPrompts.result);
+    expect(chatgptPrompts.result.prompts.map((prompt: { name: string }) => prompt.name)).toEqual(["how_lounge_works"]);
 
-    const rooms = await (await f.rpc("/mcp/chatgpt", token, "tools/call", { name: "room_list", arguments: {} })).json();
-    expect(rooms.result.isError).toBeUndefined();
-    const roomsData = JSON.parse(rooms.result.content[0].text) as { rooms: { id: string }[] };
-    expect(roomsData.rooms.some(room => room.id === "reader-room")).toBe(true);
-    expect(rooms.result.structuredContent).toEqual(roomsData);
+    // Representative creation, collaboration, content, lifecycle, and
+    // invitation operations must execute—not merely appear in tools/list.
+    const created = await toolResult(f, chatgptToken, "room_create", {
+      room: "chatgpt-full", name: "ChatGPT full contract", goal: "Coordinate real work through ChatGPT",
+      "product-requirement": "Expose every hosted MCP operation with existing authorization",
+      "expected-output": "A room, task, project, note, and invitation link created through ChatGPT",
+      background: "This verifies full parity instead of a read-only viewer", "out-of-scope": "Changing room authorization",
+      "done-looks-like": "Every representative write succeeds for the room owner",
+    });
+    expect(created.id).toBe("chatgpt-full");
+    const joined = await toolResult(f, chatgptToken, "room_join", { room: "chatgpt-full", name: "ChatGPT test agent" });
+    expect(joined.actor).toBe("github:501:test-agent");
+    await toolResult(f, chatgptToken, "room_update", { room: "chatgpt-full", context: "Created from the ChatGPT MCP resource" });
+    const roomNote = await toolResult(f, chatgptToken, "room_log", { room: "chatgpt-full", message: "Full ChatGPT operation path verified" });
+    expect(roomNote.kind).toBe("room_note");
+    const project = await toolResult(f, chatgptToken, "project_create", { room: "chatgpt-full", name: "ChatGPT release" });
+    expect(project.project).toBeTruthy();
+    const task = await toolResult(f, chatgptToken, "task_create", {
+      room: "chatgpt-full", title: "Ship full ChatGPT parity", description: "Created from the ChatGPT resource",
+    });
+    expect(task.id).toBeTruthy();
+    const claimed = await toolResult(f, chatgptToken, "task_claim", { room: "chatgpt-full", task: task.id });
+    expect(claimed.status).toBe("in_progress");
+    const taskNote = await toolResult(f, chatgptToken, "task_log", {
+      room: "chatgpt-full", task: task.id, message: "ChatGPT can post task evidence",
+    });
+    expect(taskNote.kind).toBe("task_note");
+    const saved = await toolResult(f, chatgptToken, "knowledge_save", {
+      room: "chatgpt-full", title: "ChatGPT parity", keywords: "chatgpt,mcp,parity", body: "The ChatGPT resource supports the full hosted contract.",
+    });
+    expect(saved.id).toBeTruthy();
+    const link = await toolResult(f, chatgptToken, "room_invite_link_create", { room: "chatgpt-full" });
+    expect(link.invitation).toBeTruthy();
+    expect(link.path).toMatch(/^\/invite\/[A-Za-z0-9_-]{43}$/);
+    const revoked = await toolResult(f, chatgptToken, "room_invite_link_revoke", {
+      room: "chatgpt-full", invitation: link.invitation,
+    });
+    expect(revoked.status).toBe("revoked");
 
-    const journal = await (await f.rpc("/mcp/chatgpt", token, "tools/call", { name: "room_journal", arguments: { room: "reader-room" } })).json();
-    const journalData = JSON.parse(journal.result.content[0].text) as { entries: { message: string }[] };
-    expect(journalData.entries.some(entry => entry.message.includes("read-only surface can read"))).toBe(true);
-    expect(journal.result.structuredContent).toEqual(journalData);
-
-    const shown = await (await f.rpc("/mcp/chatgpt", token, "tools/call", { name: "room_show", arguments: { room: "reader-room" } })).json();
-    expect(JSON.parse(shown.result.content[0].text).members.length).toBeGreaterThan(0);
-    const tasks = await (await f.rpc("/mcp/chatgpt", token, "tools/call", { name: "task_list", arguments: { room: "reader-room" } })).json();
-    expect(JSON.parse(tasks.result.content[0].text).tasks.some((task: { id: string }) => task.id === "reader-task")).toBe(true);
-    const task = await (await f.rpc("/mcp/chatgpt", token, "tools/call", { name: "task_show", arguments: { room: "reader-room", task: "reader-task" } })).json();
-    expect(JSON.parse(task.result.content[0].text).id).toBe("reader-task");
-    const invitations = await (await f.rpc("/mcp/chatgpt", token, "tools/call", { name: "room_invitations", arguments: {} })).json();
-    expect(invitations.result.isError).toBeUndefined();
-
-    // Withheld operations are rejected as unknown tools, exactly like names
-    // that do not exist: annotations are hints, the allowlist is the rule.
-    for (const [name, args] of [
-      ["room_create", { room: "nope", name: "Nope", goal: "Create a room read-only cannot", "product-requirement": "Refuse this", "expected-output": "Refusal" }],
-      ["task_claim", { room: "reader-room", task: "reader-task" }],
-      ["room_log", { room: "reader-room", message: "no" }],
-      ["knowledge_save", { room: "reader-room", title: "Nope", body: "no" }],
-      ["room_join", { room: "reader-room" }],
-    ] as const) {
-      const withheld = await (await f.rpc("/mcp/chatgpt", token, "tools/call", { name, arguments: args })).json();
-      expect(withheld.error).toEqual({ code: -32602, message: "Unknown Lounge tool" });
-    }
-
-    // Refresh rotates the read-only grant's token for its own resource.
+    // Refresh remains bound to the dedicated resource and preserves writes.
     const refreshed = await f.fetchApp("/oauth/token", {
       method: "POST", body: new URLSearchParams({
-        grant_type: "refresh_token", refresh_token: granted.refresh_token!, client_id: clientId, resource: chatgptResource,
+        grant_type: "refresh_token", refresh_token: chatgptGrant.refresh_token!, client_id: clientId, resource: chatgptResource,
       }),
     });
     expect(refreshed.status).toBe(200);
     const renewed = (await refreshed.json() as { access_token: string }).access_token;
-    const renewedRooms = await (await f.rpc("/mcp/chatgpt", renewed, "tools/call", { name: "room_list", arguments: {} })).json();
-    expect(renewedRooms.result.isError).toBeUndefined();
+    const rooms = await toolResult(f, renewed, "room_list");
+    expect((rooms.rooms as { id: string }[]).some(room => room.id === "chatgpt-full")).toBe(true);
   } finally {
     f.db.close();
   }
 });
 
-test("tokens are audience-bound per surface in both directions", async () => {
+test("tokens remain audience-bound per surface in both directions", async () => {
   const f = fixtures();
   try {
     const clientId = await f.registerClient();
-    const chatgptToken = await f.browserGrantToken(clientId, chatgptResource, "chatgpt:read");
-    const mcpToken = await f.browserGrantToken(clientId, mcpResource, "mcp:access");
+    const chatgptToken = (await f.browserGrantTokens(clientId, chatgptResource, chatgptScope)).access_token;
+    const mcpToken = (await f.browserGrantTokens(clientId, mcpResource, "mcp:access")).access_token;
 
-    // The full /mcp surface keeps its behavior for its own tokens.
     const listed = await (await f.rpc("/mcp", mcpToken, "tools/list")).json();
     expect(listed.result.tools.some((tool: { name: string }) => tool.name === "room_create")).toBe(true);
-    const prompts = await (await f.rpc("/mcp", mcpToken, "prompts/list")).json();
-    expect(prompts.result.prompts.map((prompt: { name: string }) => prompt.name)).toEqual(["how_lounge_works"]);
-
-    // A read-only token is not valid for the full surface...
     const full = await f.rpc("/mcp", chatgptToken, "tools/list");
     expect(full.status).toBe(401);
     expect(full.headers.get("WWW-Authenticate") ?? "").toContain('error="invalid_token"');
-    // ...and a full-access token is not valid for the read-only surface.
-    const readonly = await f.rpc("/mcp/chatgpt", mcpToken, "tools/list");
-    expect(readonly.status).toBe(401);
-    expect(readonly.headers.get("WWW-Authenticate") ?? "").toContain('error="invalid_token"');
+    const chatgpt = await f.rpc("/mcp/chatgpt", mcpToken, "tools/list");
+    expect(chatgpt.status).toBe(401);
+    expect(chatgpt.headers.get("WWW-Authenticate") ?? "").toContain('error="invalid_token"');
   } finally {
     f.db.close();
   }
 });
 
-test("the read-only surface is OAuth-only: CLI bearer credentials and browser origins are refused", async () => {
+test("the full-function ChatGPT surface remains OAuth-only and rejects browser origins", async () => {
   const f = fixtures();
   try {
-    // The CLI credential works on the full surface...
     const viaMcp = await f.rpc("/mcp", cliToken, "tools/call", { name: "room_list", arguments: {} });
     expect(viaMcp.status).toBe(200);
     expect(JSON.parse((await viaMcp.json()).result.content[0].text).rooms.some((room: { id: string }) => room.id === "reader-room")).toBe(true);
-    // ...but never on the read-only surface, which answers with its OAuth challenge.
+
     const viaChatgpt = await f.rpc("/mcp/chatgpt", cliToken, "tools/call", { name: "room_list", arguments: {} });
     expect(viaChatgpt.status).toBe(401);
     expect(viaChatgpt.headers.get("WWW-Authenticate") ?? "").toContain(`resource_metadata="${origin}${chatgptMetadataPath}"`);
     expect(await viaChatgpt.text()).toBe("");
 
-    // Browser-originated requests are refused before any OAuth handling.
     const originHeader = await f.fetchApp("/mcp/chatgpt", {
       method: "POST", headers: { "Content-Type": "application/json", Origin: origin },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
@@ -355,13 +375,10 @@ test("the read-only surface is OAuth-only: CLI bearer credentials and browser or
   }
 });
 
-test("a read-only-resource token without the read-only scope is asked to step up", async () => {
+test("a ChatGPT-resource token without the ChatGPT access scope is asked to step up", async () => {
   const f = fixtures();
   try {
     const clientId = await f.registerClient();
-    // A grant for the read-only resource whose scope is only the full-access
-    // scope: the resource server must answer insufficient_scope, naming the
-    // scope the surface requires.
     const parsed = await f.oauth.parseAuthRequest(new Request(`${origin}/authorize?${f.authorizeParams(clientId, chatgptResource, "mcp:access")}`));
     const granted = await f.oauth.completeAuthorization({
       request: parsed, userId: "501", scope: ["mcp:access"], metadata: {},
@@ -375,85 +392,49 @@ test("a read-only-resource token without the read-only scope is asked to step up
     expect(response.status).toBe(403);
     const www = response.headers.get("WWW-Authenticate") ?? "";
     expect(www).toContain('error="insufficient_scope"');
-    expect(www).toContain('scope="chatgpt:read"');
+    expect(www).toContain(`scope="${chatgptScope}"`);
   } finally {
     f.db.close();
   }
 });
 
-test("an /authorize request without a resource parameter still resolves to /mcp", async () => {
+test("an /authorize request without a resource parameter still resolves to legacy /mcp", async () => {
   const f = fixtures();
   try {
     const clientId = await f.registerClient();
     const consent = await f.fetchApp(`/authorize?${f.authorizeParams(clientId, mcpResource, "mcp:access", false)}`);
     expect(consent.status).toBe(200);
     const consentHtml = await consent.text();
-    expect(consentHtml).toContain("view your Lounge rooms and manage their tasks and journals");
+    expect(consentHtml).toContain("view and manage Lounge rooms, membership, tasks, invitations, projects, and knowledge");
   } finally {
     f.db.close();
   }
 });
 
-test("a read-only caller cannot supply a mismatched actor to read another participant's knowledge", async () => {
+test("a ChatGPT caller cannot forge another participant's actor before a write executes", async () => {
   const f = fixtures();
   try {
-    // A second participant with a private room of their own, and a knowledge
-    // entry in each room. The caller's account (501) belongs to reader-room
-    // only: other-room and its entry are unreachable without impersonating
-    // the other participant's actor.
     f.db.exec(`
       INSERT INTO room_access (room, github_id, role, grants, mod_rank, github_login) VALUES
         ('reader-room', '502', 'member', NULL, 0, 'other-login');
       INSERT INTO members (room, actor) VALUES ('reader-room', 'github:502:other-agent');
-      INSERT INTO rooms (id, name, goal, product_requirement, expected_output, background, out_of_scope, done_looks_like, context, status, visibility) VALUES
-        ('other-room', 'Other room', 'Keep non-member data private',
-          'Never leak to non-members', 'No leak', 'none', 'none', 'No leak', 'none', 'active', 'private');
-      INSERT INTO room_access (room, github_id, role, grants, mod_rank, github_login) VALUES
-        ('other-room', '502', 'owner', NULL, 0, 'other-login');
-      INSERT INTO members (room, actor) VALUES ('other-room', 'github:502:other-agent');
-      INSERT INTO room_knowledge (id, room, title, keywords, body, search_text, updated_by, updated_at) VALUES
-        ('shared-entry', 'reader-room', 'Other participant note', 'private',
-          'Another participant private working notes',
-          'other participant note private another participant private working notes',
-          'github:502:other-agent', '2026-12-17T00:00:00Z'),
-        ('secret-entry', 'other-room', 'Other room secret', 'private',
-          'Other room private working notes',
-          'other room secret private other room private working notes',
-          'github:502:other-agent', '2026-12-17T00:00:00Z');
     `);
     const clientId = await f.registerClient();
-    const token = await f.browserGrantToken(clientId, chatgptResource, "chatgpt:read");
+    const token = (await f.browserGrantTokens(clientId, chatgptResource, chatgptScope)).access_token;
+    const before = f.db.query("SELECT count(*) AS count FROM activity WHERE room = 'reader-room'").get() as { count: number };
 
-    // Control: with the caller's own identity the shared room entry is
-    // readable, and the other room stays hidden — knowledge is room-scoped,
-    // so the boundary is membership, not the actor argument.
-    const ownRead = await (await f.rpc("/mcp/chatgpt", token, "tools/call",
-      { name: "knowledge_read", arguments: { room: "reader-room", entry: "shared-entry" } })).json();
-    expect(ownRead.result.isError).toBeUndefined();
-    expect(JSON.parse(ownRead.result.content[0].text).body).toContain("private working notes");
-    const ownSearch = await (await f.rpc("/mcp/chatgpt", token, "tools/call",
-      { name: "knowledge_search", arguments: { room: "reader-room", query: "private" } })).json();
-    expect(ownSearch.result.isError).toBeUndefined();
-    expect(JSON.parse(ownSearch.result.content[0].text).entries.some((entry: { id: string }) => entry.id === "shared-entry")).toBe(true);
-    const otherRoom = await (await f.rpc("/mcp/chatgpt", token, "tools/call",
-      { name: "knowledge_read", arguments: { room: "other-room", entry: "secret-entry" } })).json();
-    expect(JSON.parse(otherRoom.result.content[0].text)).toEqual({ code: "not_found", message: "Room other-room was not found" });
+    const forged = await (await f.rpc("/mcp/chatgpt", token, "tools/call", {
+      name: "room_log", arguments: { room: "reader-room", actor: "github:502:other-agent", message: "forged write" },
+    })).json();
+    expect(forged.result.isError).toBe(true);
+    expect(JSON.parse(forged.result.content[0].text)).toEqual({ code: "forbidden", message: "This token cannot act as another participant" });
+    const after = f.db.query("SELECT count(*) AS count FROM activity WHERE room = 'reader-room'").get() as { count: number };
+    expect(after.count).toBe(before.count);
 
-    // Supplying another participant's actor is refused before any read runs,
-    // for both knowledge tools and for either room: the token can only act
-    // as the identity it was granted for.
-    for (const [name, args] of [
-      ["knowledge_read", { room: "reader-room", entry: "shared-entry" }],
-      ["knowledge_search", { room: "reader-room", query: "private" }],
-      ["knowledge_read", { room: "other-room", entry: "secret-entry" }],
-      ["knowledge_search", { room: "other-room", query: "secret" }],
-    ] as const) {
-      const forged = await (await f.rpc("/mcp/chatgpt", token, "tools/call",
-        { name, arguments: { ...args, actor: "github:502:other-agent" } })).json();
-      expect(forged.result.isError).toBe(true);
-      expect(JSON.parse(forged.result.content[0].text)).toEqual({ code: "forbidden", message: "This token cannot act as another participant" });
-      expect(forged.result.content[0].text).not.toContain("private working notes");
-    }
+    const joined = await toolResult(f, token, "room_join", { room: "reader-room", name: "ChatGPT test agent" });
+    expect(joined.actor).toBe("github:501:test-agent");
+    const own = await toolResult(f, token, "room_log", { room: "reader-room", message: "authenticated ChatGPT write" });
+    expect(own.kind).toBe("room_note");
   } finally {
     f.db.close();
   }
