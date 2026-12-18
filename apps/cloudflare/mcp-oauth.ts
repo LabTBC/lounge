@@ -14,6 +14,10 @@ export interface OAuthEnv extends AuthEnv {
 }
 
 const access = "mcp:access";
+// ChatGPT has its own canonical resource and scope. Tokens remain
+// audience-bound in both directions while exposing the full Lounge contract.
+export const chatgptMcpPath = "/mcp/chatgpt";
+export const chatgptScope = "chatgpt:access";
 const encode = (value: string) => value.replace(/[&<>"']/g, char => `&#${char.charCodeAt(0)};`);
 function render(title: string, content: string, headers = new Headers(), status = 200, scriptNonce?: string) {
   headers.set("Content-Type", "text/html; charset=utf-8");
@@ -37,7 +41,7 @@ function consentPage(details: ConsentDescription, handle: string, headers: Heade
   const providerButtons = providers.map(provider =>
     `<button type="submit" name="decision" value="${provider}">Continue with ${browserProviderLabel(provider)}</button>`,
   ).join("");
-  return render("Connect your agent", `<p>Allow <strong>${name}</strong> to view your Lounge rooms and manage their tasks and journals with your permissions.</p>
+  return render("Connect your agent", `<p>Allow <strong>${name}</strong> to view and manage Lounge rooms, membership, tasks, invitations, projects, and knowledge with your existing permissions.</p>
     <p>${publisher} The connection will return to ${destination}.</p>
     <form method="post" action="/authorize">
       <input type="hidden" name="handle" value="${encode(handle)}">
@@ -105,28 +109,51 @@ function authorizeRestartUrl(request: AuthRequest) {
 
 export function createBrowserOAuth(
   origin: string, handleMcp: (request: Request, env: OAuthEnv, identity: Identity) => Promise<Response>,
+  handleChatgpt: (request: Request, env: OAuthEnv, identity: Identity) => Promise<Response>,
   fetcher: typeof fetch = (input, init) => globalThis.fetch(input, init),
 ) {
   const resource = `${origin}/mcp`;
+  const chatgptResource = `${origin}${chatgptMcpPath}`;
+  const chatgptMetadataPath = `/.well-known/oauth-protected-resource${chatgptMcpPath}`;
   const issuer = new OAuthAuthorizationServer<OAuthEnv>({
-    issuer: origin, resources: [resource], clientRegistrationEndpoint: "/oauth/register",
-    clientIdMetadataDocumentEnabled: true, scopesSupported: [access], accessTokenTTL: 3600,
+    // ChatGPT is a second declared resource with its own full-access scope;
+    // defaultResource keeps resource-less /authorize requests resolving to
+    // /mcp exactly as before the second resource existed. legacyGrantResource
+    // keeps /mcp the implicit destination for grants and access tokens issued
+    // before resource binding: with two resources the provider no longer
+    // falls back to a sole resource, and an unbound record is rejected without
+    // a migration destination (@cloudflare/workers-oauth-provider 1.4.0,
+    // resolveStoredTokenAudience and resolveGrantBinding).
+    issuer: origin, resources: [resource, chatgptResource], defaultResource: resource, legacyGrantResource: resource,
+    clientRegistrationEndpoint: "/oauth/register",
+    clientIdMetadataDocumentEnabled: true, scopesSupported: [access, chatgptScope], accessTokenTTL: 3600,
   });
+  const validate = (env: OAuthEnv) => async (audience: string, token: string) => {
+    const validation = await issuer.validateToken<Identity>(audience, token, env);
+    return validation ? { ...validation, props: identityFromProps(validation.props) } : null;
+  };
   const mcp = new OAuthResourceServer<OAuthEnv, Identity>({
     resourceMetadata: { resource, authorization_servers: [origin], resource_name: "Lounge" },
     requiredScopes: [access],
-    validateToken: env => async (audience, token) => {
-      const validation = await issuer.validateToken<Identity>(audience, token, env);
-      return validation ? { ...validation, props: identityFromProps(validation.props) } : null;
-    },
+    validateToken: validate,
     handler: { fetch(request, env, ctx) {
       if (!ctx.auth.scope.includes(access)) return insufficientScope(ctx.auth, [access]);
       return handleMcp(request, env, ctx.props);
     } },
   });
+  const chatgpt = new OAuthResourceServer<OAuthEnv, Identity>({
+    resourceMetadata: { resource: chatgptResource, authorization_servers: [origin], resource_name: "Lounge for ChatGPT" },
+    requiredScopes: [chatgptScope],
+    validateToken: validate,
+    handler: { fetch(request, env, ctx) {
+      if (!ctx.auth.scope.includes(chatgptScope)) return insufficientScope(ctx.auth, [chatgptScope]);
+      return handleChatgpt(request, env, ctx.props);
+    } },
+  });
 
   return async (request: Request, env: OAuthEnv, ctx: Parameters<typeof issuer.fetch>[2]) => {
     const url = new URL(request.url);
+    if (url.pathname === chatgptMcpPath || url.pathname === chatgptMetadataPath) return chatgpt.fetch(request, env, ctx);
     if (url.pathname === "/mcp" || url.pathname.startsWith("/.well-known/oauth-protected-resource")) {
       return mcp.fetch(request, env, ctx);
     }
@@ -206,8 +233,12 @@ export function createBrowserOAuth(
         // provider-scoped Lounge account ID unchanged in encrypted props.
         const grantUserId = user.provider === "google" ? `google.${user.accountId.slice("google:".length)}` : user.accountId;
         step = "client_grant";
+        // Each surface grants only its own scope, whatever the client asked
+        // for. The resource server then enforces the matching audience and
+        // scope before either MCP handler runs.
+        const grantedScope = upstream.request.resource === chatgptResource ? [chatgptScope] : [access];
         const granted = await oauth.completeAuthorization({
-          request: upstream.request, userId: grantUserId, scope: [access], metadata: {},
+          request: upstream.request, userId: grantUserId, scope: grantedScope, metadata: {},
           props: identity, revokeExistingGrants: false,
         });
         return redirect(granted.redirectTo, upstream.headers);

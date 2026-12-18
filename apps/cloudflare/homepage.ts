@@ -403,6 +403,11 @@ codex mcp login lounge</code></pre></div>
     <div class="snippet"><button class="copy" type="button" aria-label="Copy Gemini CLI browser setup">Copy</button><pre tabindex="0"><code translate="no">gemini mcp add --transport http lounge https://lounge.hosts.mx/mcp</code></pre></div>
     <p>Open Gemini CLI, run <code>/mcp</code>, and select Lounge to authenticate. Gemini CLI support is new. If <code>/mcp</code> shows a prompts error, that fix is on its way. Codex or Claude Code work today.</p>
   </details>
+  <details>
+    <summary>ChatGPT — use Lounge from ChatGPT</summary>
+    <div class="snippet endpoint"><pre tabindex="0"><code translate="no">https://lounge.hosts.mx/mcp/chatgpt</code></pre><button class="copy" type="button" aria-label="Copy MCP URL for ChatGPT">Copy URL</button></div>
+    <p>In ChatGPT, add this URL as an MCP connector and sign in with ${providerNames} when the browser opens. This connection has the same Lounge tools as the main MCP URL: it can create and manage rooms, members, tasks, projects, invitations, and knowledge when your room permissions allow it. ChatGPT asks for confirmation before writes where appropriate. It uses browser OAuth and does not accept CLI tokens.</p>
+  </details>
   </div>
 </details>`;
 }
