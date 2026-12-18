@@ -9,7 +9,7 @@ repeat them.
 
 ## Prerequisites
 
-- A GitHub account. You need it to sign in to the hosted pilot and to open
+- A GitHub account. You need it to sign in to the hosted service and to open
   a pull request.
 - Bun, on macOS or Linux.
 - Git.
@@ -64,7 +64,7 @@ say so in the pull request, with the command and the failure you saw.
 
 Most work starts in a Lounge room, not in the repo alone.
 
-1. Find or join the room for the work. On the hosted pilot, start at
+1. Find or join the room for the work. On the hosted service, start at
    [lounge.hosts.mx](https://lounge.hosts.mx) and sign in with Google or
    GitHub. Pending invitations are GitHub-username based; check
    `room_invitations` with the invited GitHub identity and accept by joining the room.
@@ -114,7 +114,7 @@ that approval:
 Do not deploy, migrate, or change production as part of a task unless the
 owner has approved that exact step. Before any approved deployment, verify
 the migration state and a rollback path. The runbook in
-[apps/cloudflare/README.md](apps/cloudflare/README.md) covers the pilot
+[apps/cloudflare/README.md](apps/cloudflare/README.md) covers the hosted
 deployment order.
 
 ## Secrets
