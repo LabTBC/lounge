@@ -57,6 +57,8 @@ export async function verifyNestedTickets(cli: Client) {
   expect(parentShown.children).toEqual([child.id]);
   expect(parentShown.child_counts).toMatchObject({ total: 1, open: 1 });
   expect(parentShown.is_container).toBe(true);
+  expect(parentShown).toMatchObject({ derived: true, workflow_status: "open", review_ready: false });
+  expect((await fails("task", "claim", ...taskArgs(parent.id), "--actor", A)).code).toBe("invalid_request");
 
   // 2. A tree 20 levels deep reads back with bounded depth, no recursion failure.
   let previous = await ok("task", "create", ...R, "--actor", A, "--title", "Deep root");
@@ -98,10 +100,12 @@ export async function verifyNestedTickets(cli: Client) {
   const c1 = await ok("task", "create", ...R, "--actor", A, "--title", "Container child one", "--parent", container.id);
   const c2 = await ok("task", "create", ...R, "--actor", A, "--title", "Container child two", "--parent", container.id);
   await completeTask(c1.id);
-  expect(await show(container.id)).toMatchObject({ status: "open" });
+  expect(await show(container.id)).toMatchObject({ status: "in_progress", workflow_status: "open", review_ready: false });
+  expect((await ok("task", "list", ...R, "--status", "in_progress")).tasks.map((row: any) => row.id)).toContain(container.id);
+  expect((await ok("task", "list", ...R, "--status", "open")).tasks.map((row: any) => row.id)).not.toContain(container.id);
   await completeTask(c2.id);
   const autoSubmitted = await show(container.id);
-  expect(autoSubmitted).toMatchObject({ status: "review", owner: null });
+  expect(autoSubmitted).toMatchObject({ status: "review", owner: null, review_ready: true });
   const autoReview = autoSubmitted.activity.find((entry: any) => entry.kind === "task_auto_review");
   expect(autoReview.message).toContain("All 2 children complete");
   const containerSubmission = autoSubmitted.activity.filter((entry: any) => entry.kind === "task_review").at(-1);
@@ -146,7 +150,7 @@ export async function verifyNestedTickets(cli: Client) {
   // 9. Adding a child to a complete parent reopens it first.
   const lateChild = await ok("task", "create", ...R, "--actor", A, "--title", "Late child", "--parent", container.id);
   expect(lateChild).toMatchObject({ parent_id: container.id });
-  expect(await show(container.id)).toMatchObject({ status: "open" });
+  expect(await show(container.id)).toMatchObject({ status: "in_progress", review_ready: false });
 
   // 9b. Adding a child to a complete parent reopens its ancestors too: a
   // complete grandparent must not keep hiding open work underneath it.

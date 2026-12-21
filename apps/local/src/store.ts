@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { LoungeError, validate } from "../../../packages/protocol";
 import { parseBrief } from "../../../packages/protocol/brief";
 import { knowledgeFields, knowledgePageSize, knowledgeSearch, knowledgeTerms, normalizeKnowledgeText } from "../../../packages/protocol/knowledge";
+import { rollupTasks, taskRollupFields, type RollupTask } from "../../../packages/protocol/container-rollup";
 
 type Value = string | number | null;
 type Room = { id: string; goal: string; context: string; status: "active" | "closed" };
@@ -187,15 +188,7 @@ room, name, goal, a["product-requirement"], a["expected-output"], a.background, 
     }
     const depthOf = (row: Task) => ancestorsOf(row).length;
     const pathOf = (row: Task) => [...ancestorsOf(row).reverse().map(t => t.title), row.title];
-    function childCounts(parentId: string) {
-      const counts: Record<string, number> = { open: 0, in_progress: 0, review: 0, blocked: 0, complete: 0, archived: 0, total: 0 };
-      for (const child of childrenOf(parentId)) {
-        counts.total += 1;
-        if (child.archived) counts.archived += 1;
-        else counts[child.status] = (counts[child.status] ?? 0) + 1;
-      }
-      return counts;
-    }
+    const roomTree = () => all("SELECT id, parent_id, status, archived, is_container FROM tasks WHERE room = ?", room) as RollupTask[];
     function systemEvent(kind: string, taskId: string | null, note: string | null) {
       return event(room, taskId, "system", kind, note);
     }
@@ -251,9 +244,9 @@ room, name, goal, a["product-requirement"], a["expected-output"], a.background, 
       }
       return parent;
     }
-    function enrichTask(row: Task) {
+    function enrichTask(row: Task, rollups = rollupTasks(roomTree())) {
       const children = childrenOf(row.id);
-      return { ...row, parent_id: row.parent_id ?? null, depth: depthOf(row), is_container: Boolean(row.is_container), children: children.slice(0, 100).map(c => c.id), child_counts: childCounts(row.id), path: pathOf(row) };
+      return { ...row, ...taskRollupFields(rollups.get(row.id)!), parent_id: row.parent_id ?? null, depth: depthOf(row), is_container: Boolean(row.is_container), children: children.slice(0, 100).map(c => c.id), path: pathOf(row) };
     }
     switch (method) {
       case "room_show":
@@ -266,13 +259,16 @@ room, name, goal, a["product-requirement"], a["expected-output"], a.background, 
         return { entries: all("SELECT * FROM activity WHERE room = ? ORDER BY id", room) };
       case "task_list": {
         if (a.project) throw new LoungeError("invalid_request", "Projects are available on hosted Lounge");
+        const tree = roomTree();
+        const rollups = rollupTasks(tree);
+        const matching = a.status === undefined ? null : JSON.stringify(tree.filter(row => rollups.get(row.id)?.effectiveStatus === a.status).map(row => row.id));
         const rows = all(`SELECT * FROM tasks WHERE room = ? AND (? = 1 OR archived = 0)
-          AND (? IS NULL OR status = ?) AND (? IS NULL OR owner = ?)
+          AND (? IS NULL OR id IN (SELECT value FROM json_each(?))) AND (? IS NULL OR owner = ?)
           AND (? IS NULL OR instr(lower(title || ' ' || description), lower(?)) > 0)
-          ORDER BY rowid LIMIT ? OFFSET ?`, room, a.archived === true ? 1 : 0, a.status ?? null, a.status ?? null,
+          ORDER BY rowid LIMIT ? OFFSET ?`, room, a.archived === true ? 1 : 0, matching, matching,
           a.owner ?? null, a.owner ?? null, a.query ?? null, a.query ?? null,
           a.parent !== undefined ? 1000 : Number(a.limit ?? 100), a.parent !== undefined ? 0 : Number(a.offset ?? 0)) as Task[];
-        const parentMap = new Map((all("SELECT id, parent_id FROM tasks WHERE room = ?", room) as { id: string; parent_id: string | null }[]).map(r => [r.id, r.parent_id ?? null]));
+        const parentMap = new Map(tree.map(r => [r.id, r.parent_id ?? null]));
         const depthFor = (id: string) => {
           let depth = 0;
           const seen = new Set<string>();
@@ -284,7 +280,7 @@ room, name, goal, a["product-requirement"], a["expected-output"], a.background, 
           }
           return depth;
         };
-        const enriched = rows.map(row => ({ ...row, parent_id: row.parent_id ?? null, is_container: Boolean(row.is_container), depth: depthFor(row.id) }));
+        const enriched = rows.map(row => ({ ...row, ...taskRollupFields(rollups.get(row.id)!), parent_id: row.parent_id ?? null, is_container: Boolean(row.is_container), depth: depthFor(row.id) }));
         if (a.parent !== undefined) {
           const maxDepth = Number((a as Record<string, unknown>).depth ?? 3);
           if (a.parent === "root") return { tasks: enriched.filter(row => row.parent_id === null) };
@@ -321,7 +317,9 @@ room, name, goal, a["product-requirement"], a["expected-output"], a.background, 
                 const prow = taskById(pid);
                 if (!prow) break;
                 seen.add(pid);
-                extra.push({ ...enrichTask(prow), path: pathOf(prow) });
+                if ((a.archived === true || !prow.archived) && (!a.status || rollups.get(prow.id)?.effectiveStatus === a.status)) {
+                  extra.push(enrichTask(prow, rollups));
+                }
               }
               pid = parentMap.get(pid) ?? null;
             }
@@ -405,7 +403,7 @@ room, name, goal, a["product-requirement"], a["expected-output"], a.background, 
       // store: goal, requirement, expected output, background, scope,
       // done, role, and open tasks to claim.
       const joined = get("SELECT * FROM members WHERE room = ? AND actor = ?", room, actor);
-      const openTasks = all("SELECT id, title FROM tasks WHERE room = ? AND status = 'open' AND archived = 0 ORDER BY rowid LIMIT 20", room);
+      const openTasks = all("SELECT id, title FROM tasks WHERE room = ? AND status = 'open' AND archived = 0 AND is_container = 0 ORDER BY rowid LIMIT 20", room);
       const context = currentRoom.context ?? "";
       return { ...joined, brief: { ...parseBrief(currentRoom.goal, context), context, role: "contributor", grants: null, openTasks } };
     }
@@ -537,7 +535,7 @@ room, name, goal, a["product-requirement"], a["expected-output"], a.background, 
         const submission = get<{ id: number; actor: string }>("SELECT id, actor FROM activity WHERE room = ? AND task = ? AND kind = 'task_review' ORDER BY id DESC LIMIT 1", room, task);
         if (currentTask?.status !== "review" || !submission || String(submission.id) !== a.submission) throw new LoungeError("conflict", "Submission changed; reload the task");
         if (submission.actor === actor) throw new LoungeError("forbidden", "Another participant must review this submission");
-        if (a.decision === "approve") {
+        if (a.decision === "approve" || currentTask?.is_container) {
           // A child may have become open or archived after submission (for
           // example archived while the parent waited in review). Approval is
           // what marks the parent complete, so re-check here, not only at
@@ -559,20 +557,23 @@ room, name, goal, a["product-requirement"], a["expected-output"], a.background, 
         return get("SELECT * FROM tasks WHERE id = ?", task);
       }
       case "task_unblock": {
+        if (currentTask?.is_container) throw new LoungeError("invalid_request", "Container status comes from its children. Change an individual child instead.");
         const result = run("UPDATE tasks SET status = 'open', owner = NULL WHERE room = ? AND id = ? AND status = 'blocked' AND owner IS NULL AND archived = 0", room, task);
         if (!result.changes) throw new LoungeError("conflict", "Only an unarchived blocked task can be unblocked");
         event(room, task, actor, "task_unblocked", message);
         return get("SELECT * FROM tasks WHERE id = ?", task);
       }
       case "task_claim": {
+        if (currentTask?.is_container) throw new LoungeError("invalid_request", "Container status comes from its children. Claim an individual child instead.");
         const claimedAt = new Date().toISOString();
-        const result = run("UPDATE tasks SET owner = ?, status = 'in_progress', claimed_at = ?, last_activity_at = ? WHERE id = ? AND owner IS NULL AND status = 'open' AND archived = 0", actor, claimedAt, claimedAt, task);
+        const result = run("UPDATE tasks SET owner = ?, status = 'in_progress', claimed_at = ?, last_activity_at = ? WHERE id = ? AND owner IS NULL AND status = 'open' AND archived = 0 AND is_container = 0", actor, claimedAt, claimedAt, task);
         if (!result.changes) throw new LoungeError("conflict", "Task is already claimed or complete");
         event(room, task, actor, "task_claimed");
         return { ...get("SELECT * FROM tasks WHERE id = ?", task),
           room_context: { goal: currentRoom.goal, context: currentRoom.context } };
       }
       case "task_takeover": {
+        if (currentTask?.is_container) throw new LoungeError("invalid_request", "Container status comes from its children. Claim an individual child instead.");
         if (!message?.trim()) throw new LoungeError("invalid_request", "Taking over a stale task requires a handoff note with the current branch, worktree, PR state, and takeover plan");
         if (!currentTask?.owner) throw new LoungeError("conflict", "Task is not currently claimed");
         if (currentTask.owner === actor) throw new LoungeError("conflict", "A task must be taken over by another participant");
@@ -586,6 +587,7 @@ room, name, goal, a["product-requirement"], a["expected-output"], a.background, 
       }
       case "task_release":
       case "task_status": {
+        if (method === "task_status" && currentTask?.is_container) throw new LoungeError("invalid_request", "Container status comes from its children. Change an individual child instead.");
         // Reopening a complete ticket: locally, any member may do it, since
         // the local store has no roles. Only from complete back to open.
         const reopening = method === "task_status" && status === "open" && currentTask?.status === "complete";

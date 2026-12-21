@@ -535,7 +535,15 @@ export async function verifyWebRooms(origin: string) {
   assert.equal(containerChild.status, 303);
   const expandedAgain = await loadBoard(boardPath + "?expand=" + prepareId);
   assert.match(expandedAgain, /Release checklist/);
-  assert.match(expandedAgain, /<span class="chip">Container<\/span>/);
+  assert.match(expandedAgain, /<span class="chip">Container · automatic status<\/span>/);
+  const containerId = /<li class="board-card child-card" draggable="false" data-task="([^"]+)"[^>]*>[\s\S]*?<a class="task-link"[^>]*>Release checklist<\/a>/.exec(expandedAgain)?.[1];
+  assert.ok(containerId);
+  const forbiddenClaim = await boardPost({ action: "task_claim", task: containerId });
+  assert.equal(forbiddenClaim.status, 400);
+  assert.match(await forbiddenClaim.text(), /Container status comes from its children/);
+  const forbiddenDrag = await boardPost({ action: "task_status", task: containerId, status: "in_progress" });
+  assert.equal(forbiddenDrag.status, 400);
+  assert.match(await forbiddenDrag.text(), /Container status comes from its children/);
   assert.match(expandedAgain, /2 children: 0 complete, 0 in progress, 2 open, 0 in review, 0 blocked/);
 
   // Direct status control: the room owner sets any status from the board and the

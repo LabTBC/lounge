@@ -163,6 +163,9 @@ async function handleBoard(request: Request, url: URL, db: D1, room: string, git
   if (action === "task_status") {
     const task = formText(form, "task");
     if (!task) return fail("Choose a task to update.", 400);
+    if (board.tasks.find(item => item.id === task)?.is_container) {
+      return fail("Container status comes from its children. Change an individual child instead.", 400);
+    }
     if (!board.tasks.some(item => item.id === task)) {
       return fail("The task changed before it could be updated. Refresh the board to see its current state.", 409);
     }
@@ -181,6 +184,9 @@ async function handleBoard(request: Request, url: URL, db: D1, room: string, git
   if (action === "task_claim" || action === "task_block" || action === "task_submit" || action === "task_unblock") {
     const task = formText(form, "task");
     if (!task) return fail("Choose a task to update.", 400);
+    if (board.tasks.find(item => item.id === task)?.is_container) {
+      return fail("Container status comes from its children. Choose an individual child instead.", 400);
+    }
     if ((action === "task_block" || action === "task_submit" || action === "task_unblock") && !draft.description) {
       return fail(action === "task_block"
         ? "Describe what is blocking the task so the room can help."
@@ -707,6 +713,9 @@ export async function handleWeb(
         const action = form?.get("action");
         const submission = Number(form?.get("submission"));
         const message = formText(form ?? new FormData(), "message");
+        if (task.is_container && (action === "task_status" || action === "task_submit" || action === "task_block" || action === "task_unblock")) {
+          return webMessage("Container status is automatic", "Container status comes from its children. Change an individual child instead.", 400, login);
+        }
         if (action === "create_child") {
           const title = formText(form ?? new FormData(), "title");
           if (!title) return webMessage("Child task could not be created", "Enter a child task title.", 400, login);
