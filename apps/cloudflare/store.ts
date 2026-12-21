@@ -318,7 +318,7 @@ export async function redeemRoomInviteLink(db: D1, token: string, account: { acc
 export type MemberRoomDetail = NonNullable<Awaited<ReturnType<typeof memberRoomDetail>>>;
 
 export type RoomProject = { id: string; name: string; status: string };
-type BoardTask = RoomTask & { id: string; project_id: string | null; owner_name: string | null; parent_id: string | null; is_container: number };
+type BoardTask = RoomTask & { id: string; project_id: string | null; owner_name: string | null; parent_id: string | null; is_container: number; tags: string[] };
 export type RoomOverviewTask = { id: string; title: string; status: string; project_id: string | null; owner: string | null; owner_name: string | null; parent_id: string | null };
 export type RoomTaskChildCount = { parent_id: string; status: string; n: number };
 
@@ -340,7 +340,12 @@ export async function memberRoomTask(db: D1, githubId: string, roomId: string, t
   const history = await db.prepare(`SELECT id, actor, actor_login, kind, message, created_at, source FROM activity
     WHERE room = ? AND task = ? ORDER BY id`).bind(roomId, taskId).all();
   const projects = await db.prepare(`SELECT id, name FROM room_projects WHERE room = ? AND status = 'active' ORDER BY name`).bind(roomId).all();
-  return { ...task, canReview: Boolean(access && ["owner", "member"].includes(access.role)), canStatus: contentModerator(access), viewer_actor: accountActor(githubId, "web"),
+  const taskTags = await db.prepare("SELECT tag FROM task_tags WHERE room = ? AND task = ? ORDER BY tag").bind(roomId, taskId).all();
+  const viewerActor = accountActor(githubId, "web");
+  const creator = await db.prepare("SELECT actor FROM activity WHERE room = ? AND task = ? AND kind = 'task_created' ORDER BY id LIMIT 1").bind(roomId, taskId).first() as { actor: string } | null;
+  const canEdit = contentModerator(access) || (task.status === "in_progress" && task.owner === viewerActor) ||
+    (task.status === "open" && !task.owner && creator?.actor === viewerActor);
+  return { ...task, tags: taskTags.results.map(row => (row as { tag: string }).tag), canEdit, canReview: Boolean(access && ["owner", "member"].includes(access.role)), canStatus: contentModerator(access), viewer_actor: viewerActor,
     projects: projects.results as { id: string; name: string }[], history: history.results as RoomEvent[] };
 }
 
@@ -385,7 +390,12 @@ export async function memberRoomBoard(db: D1, githubId: string, roomId: string, 
       ORDER BY t.rowid`).bind(githubId, roomId, moderator, project, project),
   ]);
   const details = room.results[0] as MemberRoom | undefined;
-  return details ? { room: details, projects: projects.results as RoomProject[], tasks: tasks.results as BoardTask[] } : null;
+  if (!details) return null;
+  const enrichedTasks = await Promise.all((tasks.results as BoardTask[]).map(async task => ({
+    ...task,
+    tags: (await db.prepare("SELECT tag FROM task_tags WHERE room = ? AND task = ? ORDER BY tag").bind(roomId, task.id).all()).results.map(row => (row as { tag: string }).tag),
+  })));
+  return { room: details, projects: projects.results as RoomProject[], tasks: enrichedTasks };
 }
 
 export type MemberRoomBoard = NonNullable<Awaited<ReturnType<typeof memberRoomBoard>>>;

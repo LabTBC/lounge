@@ -680,6 +680,12 @@ export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, 
   const taskPostUrl = `/rooms/${encodeURIComponent(room)}/tasks/${encodeURIComponent(task.id)}`;
   const taskActions: string[] = [];
   if (!task.archived) {
+    if (task.canEdit) taskActions.push(`<form method="post" action="${esc(taskPostUrl)}">
+      <input type="hidden" name="action" value="edit_task">
+      <label for="task-edit-title">Title</label><input id="task-edit-title" name="title" required maxlength="200" value="${esc(task.title)}">
+      <label for="task-edit-description">Description <span class="optional">Markdown supported</span></label><textarea id="task-edit-description" name="description" rows="4" maxlength="4000">${esc(task.description)}</textarea>
+      <label for="task-edit-tags">Tags <span class="optional">Comma-separated lowercase slugs; empty clears</span></label><input id="task-edit-tags" name="tags" maxlength="659" pattern="[a-z0-9][a-z0-9-]{0,31}(,[a-z0-9][a-z0-9-]{0,31})*" value="${esc(task.tags.join(","))}">
+      <button class="primary" type="submit">Save task</button></form>`);
     if (task.status === "in_progress" && task.owner && task.owner === task.viewer_actor) {
       taskActions.push(`<form method="post" action="${esc(taskPostUrl)}"><input type="hidden" name="action" value="task_submit">
         <label for="task-submit">Submit for review <span class="optional">Summary and validation evidence</span></label>
@@ -709,6 +715,7 @@ export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, 
         <h1 id="task-title">${esc(task.title)}</h1>
         <div class="meta"><span class="tag${tone}">${esc(label)}</span>
           <span class="tag">${esc(task.project ?? "Unassigned")}</span>
+          ${task.tags.map(tag => `<span class="tag task-tag">${esc(tag)}</span>`).join("")}
           ${tree?.isContainer ? '<span class="tag">Container</span>' : ""}
           ${tree && tree.depth > 0 ? `<span class="tag">Depth ${tree.depth}</span>` : ""}
           ${task.archived ? '<span class="tag">Archived</span>' : ""}</div>
@@ -749,6 +756,7 @@ export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, 
             <div><dt>Depth</dt><dd>${tree.depth}</dd></div>
             ${tree.isContainer ? "<div><dt>Type</dt><dd>Container</dd></div>" : ""}` : ""}
             ${assignee ? `<div><dt>Assignee</dt><dd>${esc(assignee)}</dd></div>` : '<div><dt>Assignee</dt><dd>Unclaimed</dd></div>'}
+            ${task.tags.length ? `<div><dt>Tags</dt><dd>${task.tags.map(tag => `<span class="tag task-tag">${esc(tag)}</span>`).join(" ")}</dd></div>` : ""}
             ${task.archived ? '<div><dt>Archived</dt><dd>Yes</dd></div>' : ""}
           </dl>
           <a class="sign-out" href="${esc(roomBoardUrl(room, project))}">Open on board</a>
@@ -1102,7 +1110,7 @@ export function roomArchivePage(login: string, data: MemberRoomArchive, query: s
 // and renders children indented under their parent in the same lane; a
 // collapsed parent still shows its child rollup, so it never looks finished
 // while a child underneath is open, blocked, or in review.
-export type BoardFilters = { q: string; status: string; owner: string; expanded: string[] };
+export type BoardFilters = { q: string; status: string; owner: string; tag: string; expanded: string[] };
 type BoardCard = MemberRoomBoard["tasks"][number];
 const treeOpenStatuses = ["open", "in_progress", "review", "blocked"] as const;
 function childRollupText(tasks: BoardCard[], parentId: string) {
@@ -1168,11 +1176,12 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
   const options = projectOptions(projects, project ?? "all");
   const names = new Map(projects.map(item => [item.id, item.name]));
   const states = [["open", "Open"], ["in_progress", "In progress"], ["review", "Review"], ["blocked", "Blocked"], ["complete", "Complete"]] as const;
-  const filtering = Boolean(filters.q || filters.status || filters.owner);
+  const filtering = Boolean(filters.q || filters.status || filters.owner || filters.tag);
   const matches = (task: BoardCard) => {
     if (filters.q && !`${task.title} ${task.description}`.toLowerCase().includes(filters.q.toLowerCase())) return false;
     if (filters.status && task.status !== filters.status) return false;
     if (filters.owner && task.owner !== filters.owner) return false;
+    if (filters.tag && !task.tags.includes(filters.tag.toLowerCase())) return false;
     return true;
   };
   const expanded = new Set(filters.expanded);
@@ -1198,6 +1207,7 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
     if (filters.q) params.set("q", filters.q);
     if (filters.status) params.set("status", filters.status);
     if (filters.owner) params.set("owner", filters.owner);
+    if (filters.tag) params.set("tag", filters.tag);
     for (const id of expand) params.append("expand", id);
     const query = params.toString();
     return `${roomBoardUrl(room.handle)}${query ? `?${query}` : ""}`;
@@ -1214,6 +1224,7 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
     const chips: string[] = [];
     if (project === null) chips.push(`<span class="chip">${esc(names.get(task.project_id ?? "") ?? "Unassigned")}</span>`);
     if (task.owner_name || task.owner) chips.push(`<span class="chip owner" title="${esc(task.owner ?? "")}">${esc(task.owner_name ?? task.owner ?? "")}</span>`);
+    for (const tag of task.tags) chips.push(`<span class="chip task-tag">${esc(tag)}</span>`);
     if (task.is_container) chips.push(`<span class="chip">Container</span>`);
     if (depth > 0) chips.push(`<span class="chip">Depth ${depth}</span>`);
     const actions: string[] = [];
@@ -1286,6 +1297,7 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
           <option value=""${filters.status === "" ? " selected" : ""}>Any status</option>${states.map(([value, label]) => `<option value="${value}"${filters.status === value ? " selected" : ""}>${label}</option>`).join("")}</select>
         <label for="board-owner">Owner</label><select id="board-owner" name="owner">
           <option value=""${filters.owner === "" ? " selected" : ""}>Anyone</option>${owners.map(([actor, name]) => `<option value="${esc(actor)}"${filters.owner === actor ? " selected" : ""}>${esc(name)}</option>`).join("")}</select>
+        <label for="board-tag">Tag</label><input id="board-tag" name="tag" type="search" value="${esc(filters.tag)}" maxlength="32" pattern="[a-z0-9][a-z0-9-]{0,31}" placeholder="Exact tag">
         ${filters.expanded.map(id => `<input type="hidden" name="expand" value="${esc(id)}">`).join("")}
         <button class="sign-out" type="submit">Filter</button>
       </form>

@@ -133,7 +133,7 @@ async function handleBoard(request: Request, url: URL, db: D1, room: string, git
   const filter = url.searchParams.get("project");
   const project = filter === "all" ? null : filter;
   const filters = { q: url.searchParams.get("q") ?? "", status: url.searchParams.get("status") ?? "",
-    owner: url.searchParams.get("owner") ?? "", expanded: url.searchParams.getAll("expand") };
+    owner: url.searchParams.get("owner") ?? "", tag: url.searchParams.get("tag")?.trim().toLowerCase() ?? "", expanded: url.searchParams.getAll("expand") };
   const actor = accountActor(githubId, "web");
   const board = await memberRoomBoard(db, githubId, room, project);
   if (!board) return webMessage("Room not found", "This room may be unavailable to your account.", 404, login);
@@ -156,6 +156,7 @@ async function handleBoard(request: Request, url: URL, db: D1, room: string, git
     if (filters.q) params.set("q", filters.q);
     if (filters.status) params.set("status", filters.status);
     if (filters.owner) params.set("owner", filters.owner);
+    if (filters.tag) params.set("tag", filters.tag);
     if (expand) params.append("expand", expand);
     const query = params.toString();
     return redirect(`${roomBoardUrl(handle)}${query ? `?${query}` : ""}`);
@@ -707,6 +708,22 @@ export async function handleWeb(
         const action = form?.get("action");
         const submission = Number(form?.get("submission"));
         const message = formText(form ?? new FormData(), "message");
+        if (action === "edit_task") {
+          const title = formText(form ?? new FormData(), "title");
+          const description = formText(form ?? new FormData(), "description");
+          const tags = typeof form?.get("tags") === "string" ? String(form.get("tags")) : undefined;
+          if (!title || title.length > 200 || description.length > 4000 || (tags !== undefined && tags.length > 659)) {
+            return webMessage("Task could not be edited", "Enter a title and description within the allowed limits, and up to 20 tags.", 400, login);
+          }
+          try {
+            await execute(db, "task_update", { room: room.id, actor, task: id, title, description, ...(tags !== undefined ? { tags } : {}) },
+              { accountId: githubId, login, actor }, undefined, "web");
+          } catch (error) {
+            if (!(error instanceof LoungeError)) throw error;
+            return webMessage("Task could not be edited", error.message, error.code === "forbidden" ? 403 : 400, login);
+          }
+          return redirect(`/rooms/${encodeURIComponent(room.handle)}/tasks/${encodeURIComponent(id)}${url.search}`);
+        }
         if (action === "create_child") {
           const title = formText(form ?? new FormData(), "title");
           if (!title) return webMessage("Child task could not be created", "Enter a child task title.", 400, login);
