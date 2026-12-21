@@ -419,8 +419,9 @@ async function handleRoomKnowledge(request: Request, url: URL, db: D1, room: str
 
 const publicPolicyPaths = new Set(["/privacy", "/terms"]);
 
-// Recipient flow for a one-time invitation link. GET never mutates; the
-// token-bearing pages are no-store (page default) and no-referrer.
+// Recipient flow for a one-time invitation link. GET never mutates. The
+// sign-in and error pages are no-referrer; the confirmation form sends only
+// the origin so same-origin POSTs pass the CSRF gate without leaking the link.
 async function handleInvite(request: Request, db: D1, token: string, user: Record<string, unknown> | null,
   providers: readonly BrowserProvider[]) {
   const action = `/invite/${token}`;
@@ -447,7 +448,12 @@ async function handleInvite(request: Request, db: D1, token: string, user: Recor
   const preview = await previewRoomInviteLink(db, token, account.accountId);
   if (!preview) return unavailable(login);
   if (preview.state === "member") return redirect(`/rooms/${encodeURIComponent(preview.room.handle)}`);
-  return noReferrer(inviteAcceptPage(login, preview.room.name, action));
+  const confirmation = inviteAcceptPage(login, preview.room.name, action);
+  // Fetch's Origin-header algorithm serializes a non-CORS form POST's
+  // origin as null under no-referrer, even for a same-origin form. With
+  // strict-origin the browser sends the origin but never the token path.
+  confirmation.headers.set("Referrer-Policy", "strict-origin");
+  return confirmation;
 }
 
 // Verified-email linking confirmation. The pending request holds one proof
@@ -536,6 +542,12 @@ export async function handleWeb(
   if (publicPolicyPaths.has(path)) return policyPage(path === "/privacy" ? "privacy" : "terms");
   if (!enabled && path !== "/") return webMessage("Web sign-in is unavailable", "Try again later or return to the Lounge homepage.", 503);
   if (request.method === "POST" && !sameOriginPost(request, url)) {
+    if (inviteMatch) {
+      const response = webMessage("Invitation could not be accepted",
+        "Open the invitation link again in the same browser and choose Join. If the problem continues, ask the room owner for help.", 403);
+      response.headers.set("Referrer-Policy", "no-referrer");
+      return correlated(response);
+    }
     return new Response(null, { status: 403 });
   }
   const db = env.DB;

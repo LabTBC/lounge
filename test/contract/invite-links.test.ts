@@ -299,7 +299,65 @@ test("two concurrent eligible accounts cannot both redeem one link", async () =>
   }
 });
 
-test("invite web pages are no-store, no-referrer, and preserve the invitation path through sign-in", async () => {
+// Chrome follows Fetch's append-Origin algorithm for browser navigation
+// forms: no-referrer produces Origin: null; strict-origin retains the origin
+// on same-origin requests while omitting the token-bearing path from Referer.
+for (const provider of ["google", "github"] as const) {
+  for (const signedIn of [true, false]) {
+    test(`invite join works for ${provider} ${signedIn ? "already signed in" : "after browser sign-in"}`, async () => {
+      const f = fixtures();
+      try {
+        const link = await f.createLink("lounge_" + "1".repeat(64));
+        const accountId = provider === "google" ? "google:gsub-777" : "555";
+        let cookie = session(provider === "google" ? "e" : "f");
+        if (!signedIn) {
+          const prompt = await f.web(link.path);
+          expect(prompt.status).toBe(200);
+          expect(await prompt.text()).not.toContain("Links room");
+          const start = await f.web(`/auth/web/${provider}?next=${encodeURIComponent(link.path)}`);
+          expect(start.status).toBe(303);
+          const state = new URL(start.headers.get("Location")!).searchParams.get("state")!;
+          const pending = start.headers.getSetCookie().find(value => value.startsWith("__Host-lounge-web-login="))!.split(";")[0];
+          const callback = await f.web(`/auth/${provider}/callback?` + new URLSearchParams({ state, code: "test-provider-code" }),
+            { headers: { Cookie: pending } });
+          expect(callback.status).toBe(303);
+          expect(callback.headers.get("Location")).toBe(link.path);
+          cookie = callback.headers.getSetCookie().find(value => value.startsWith("__Host-lounge-session="))!.split(";")[0];
+        }
+
+        const page = await f.web(link.path, { headers: { Cookie: cookie } });
+        expect(page.status).toBe(200);
+        expect(page.headers.get("Cache-Control")).toBe("no-store");
+        const html = await page.text();
+        expect(html).toContain("Join Links room");
+        expect(html).not.toContain("Member-only working notes");
+        expect((await f.web("/rooms/links-room", { headers: { Cookie: cookie } })).status).toBe(404);
+
+        // Refusing an opaque or hostile Origin must leave the link usable.
+        const rejected = await f.postForm(link.path, cookie, {}, "null");
+        expect(rejected.status).toBe(403);
+        expect(await rejected.text()).toContain("Open the invitation link again in the same browser");
+        expect(rejected.headers.get("Referrer-Policy")).toBe("no-referrer");
+        expect(f.db.query("SELECT redeemed_by FROM room_invite_links WHERE id = ?").get(link.invitation)).toEqual({ redeemed_by: null });
+
+        const policy = page.headers.get("Referrer-Policy");
+        const browserHeaders = policy === "no-referrer" ? { Origin: "null" } : { Origin: origin, Referer: `${origin}/` };
+        const joined = await f.web(link.path, { method: "POST", headers: { Cookie: cookie, ...browserHeaders }, body: new URLSearchParams({}) });
+        expect(joined.status).toBe(303);
+        expect(policy).toBe("strict-origin");
+        expect(joined.headers.get("Location")).toBe("/rooms/links-room?joined=1");
+        expect(f.db.query("SELECT role FROM room_access WHERE room = 'links-room' AND github_id = ?").get(accountId)).toEqual({ role: "member" });
+        expect(f.db.query("SELECT redeemed_by FROM room_invite_links WHERE id = ?").get(link.invitation)).toEqual({ redeemed_by: accountId });
+        const actor = provider === "google" ? `${accountId}:web` : `github:${accountId}:web`;
+        expect(f.db.query("SELECT source FROM activity WHERE room = 'links-room' AND actor = ? AND kind = 'room_invite_link_accepted'").get(actor)).toEqual({ source: "web" });
+        expect((await f.web("/rooms/links-room", { headers: { Cookie: cookie } })).status).toBe(200);
+        expect((await f.postForm(link.path, session("9"), {})).status).toBe(404);
+      } finally { f.db.close(); }
+    });
+  }
+}
+
+test("invite sign-in pages are no-store, no-referrer, and preserve the invitation path through sign-in", async () => {
   const f = fixtures();
   try {
     const link = await f.createLink("lounge_" + "1".repeat(64));
