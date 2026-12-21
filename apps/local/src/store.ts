@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { LoungeError, validate } from "../../../packages/protocol";
+import { LoungeError, normalizeTaskTags, validate } from "../../../packages/protocol";
 import { parseBrief } from "../../../packages/protocol/brief";
 import { knowledgeFields, knowledgePageSize, knowledgeSearch, knowledgeTerms, normalizeKnowledgeText } from "../../../packages/protocol/knowledge";
 
@@ -40,6 +40,12 @@ export function openStore(path: string) {
         message TEXT, created_at TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS tasks_room ON tasks(room);
+      CREATE TABLE IF NOT EXISTS task_tags (
+        room TEXT NOT NULL REFERENCES rooms(id), task TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        tag TEXT NOT NULL, PRIMARY KEY (room, task, tag)
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS task_tags_room_tag ON task_tags(room, tag, task);
+      CREATE INDEX IF NOT EXISTS task_tags_exact ON task_tags(room, tag);
       CREATE INDEX IF NOT EXISTS activity_room ON activity(room, id);
       CREATE INDEX IF NOT EXISTS activity_task ON activity(task, id);
       CREATE TABLE IF NOT EXISTS room_knowledge (
@@ -251,9 +257,16 @@ room, name, goal, a["product-requirement"], a["expected-output"], a.background, 
       }
       return parent;
     }
+    function tagsFor(taskId: string) {
+      return (all("SELECT tag FROM task_tags WHERE room = ? AND task = ? ORDER BY tag", room, taskId) as { tag: string }[]).map(row => row.tag);
+    }
+    function setTags(taskId: string, tags: string[]) {
+      run("DELETE FROM task_tags WHERE room = ? AND task = ?", room, taskId);
+      for (const tag of tags) run("INSERT INTO task_tags (room, task, tag) VALUES (?, ?, ?)", room, taskId, tag);
+    }
     function enrichTask(row: Task) {
       const children = childrenOf(row.id);
-      return { ...row, parent_id: row.parent_id ?? null, depth: depthOf(row), is_container: Boolean(row.is_container), children: children.slice(0, 100).map(c => c.id), child_counts: childCounts(row.id), path: pathOf(row) };
+      return { ...row, tags: tagsFor(row.id), parent_id: row.parent_id ?? null, depth: depthOf(row), is_container: Boolean(row.is_container), children: children.slice(0, 100).map(c => c.id), child_counts: childCounts(row.id), path: pathOf(row) };
     }
     switch (method) {
       case "room_show":
@@ -269,8 +282,9 @@ room, name, goal, a["product-requirement"], a["expected-output"], a.background, 
         const rows = all(`SELECT * FROM tasks WHERE room = ? AND (? = 1 OR archived = 0)
           AND (? IS NULL OR status = ?) AND (? IS NULL OR owner = ?)
           AND (? IS NULL OR instr(lower(title || ' ' || description), lower(?)) > 0)
+          AND (? IS NULL OR EXISTS (SELECT 1 FROM task_tags tt WHERE tt.room = tasks.room AND tt.task = tasks.id AND tt.tag = ?))
           ORDER BY rowid LIMIT ? OFFSET ?`, room, a.archived === true ? 1 : 0, a.status ?? null, a.status ?? null,
-          a.owner ?? null, a.owner ?? null, a.query ?? null, a.query ?? null,
+          a.owner ?? null, a.owner ?? null, a.query ?? null, a.query ?? null, a.tag ?? null, a.tag ?? null,
           a.parent !== undefined ? 1000 : Number(a.limit ?? 100), a.parent !== undefined ? 0 : Number(a.offset ?? 0)) as Task[];
         const parentMap = new Map((all("SELECT id, parent_id FROM tasks WHERE room = ?", room) as { id: string; parent_id: string | null }[]).map(r => [r.id, r.parent_id ?? null]));
         const depthFor = (id: string) => {
@@ -284,7 +298,7 @@ room, name, goal, a["product-requirement"], a["expected-output"], a.background, 
           }
           return depth;
         };
-        const enriched = rows.map(row => ({ ...row, parent_id: row.parent_id ?? null, is_container: Boolean(row.is_container), depth: depthFor(row.id) }));
+        const enriched = rows.map(row => ({ ...row, tags: tagsFor(row.id), parent_id: row.parent_id ?? null, is_container: Boolean(row.is_container), depth: depthFor(row.id) }));
         if (a.parent !== undefined) {
           const maxDepth = Number((a as Record<string, unknown>).depth ?? 3);
           if (a.parent === "root") return { tasks: enriched.filter(row => row.parent_id === null) };
@@ -447,25 +461,37 @@ room, name, goal, a["product-requirement"], a["expected-output"], a.background, 
         }
         run("INSERT INTO tasks (id, room, title, description, parent_id, is_container) VALUES (?, ?, ?, ?, ?, ?)",
           id, room, title, description ?? "", parentId, isContainer ? 1 : 0);
+        const taskTags = a.tags === undefined ? [] : normalizeTaskTags(a.tags, false);
+        setTags(id, taskTags);
         event(room, id, actor, "task_created", title);
         return enrichTask(get<Task>("SELECT * FROM tasks WHERE id = ?", id)!);
       }
       case "task_update": {
         const isContainer = (a as Record<string, unknown>)["is-container"];
+        const requestedTags = a.tags === undefined ? undefined : normalizeTaskTags(a.tags, true);
+        const existingTags = tagsFor(task);
         if (isContainer !== undefined) {
           if (currentTask?.status !== "open" || currentTask?.owner) {
             throw new LoungeError("invalid_request", "is-container can only change while a task is open and unowned");
           }
           run("UPDATE tasks SET title = coalesce(?, title), description = coalesce(?, description), is_container = ? WHERE room = ? AND id = ? AND archived = 0 AND status = 'open' AND owner IS NULL",
             title ?? null, description ?? null, isContainer === true ? 1 : 0, room, task);
+          if (requestedTags !== undefined && JSON.stringify(existingTags) !== JSON.stringify(requestedTags)) {
+            setTags(task, requestedTags);
+            event(room, task, actor, "task_tags_changed", requestedTags.join(", "));
+          }
           event(room, task, actor, "task_updated", `Container flag changed to ${isContainer === true ? "container" : "work ticket"}`);
           return enrichTask(get<Task>("SELECT * FROM tasks WHERE id = ?", task)!);
         }
         const creator = get<{ actor: string }>("SELECT actor FROM activity WHERE room = ? AND task = ? AND kind = 'task_created' ORDER BY id LIMIT 1", room, task);
         if (currentTask?.archived || !((currentTask?.status === "open" && !currentTask.owner && creator?.actor === actor) || (currentTask?.status === "in_progress" && currentTask.owner === actor))) throw new LoungeError("conflict", "Only the author of an open task or the current claimant can edit it");
         run("UPDATE tasks SET title = coalesce(?, title), description = coalesce(?, description) WHERE room = ? AND id = ?", title ?? null, description ?? null, room, task);
+        if (requestedTags !== undefined && JSON.stringify(existingTags) !== JSON.stringify(requestedTags)) {
+          setTags(task, requestedTags);
+          event(room, task, actor, "task_tags_changed", requestedTags.join(", "));
+        }
         event(room, task, actor, "task_updated", "Task content updated");
-        return get("SELECT * FROM tasks WHERE id = ?", task);
+        return enrichTask(get<Task>("SELECT * FROM tasks WHERE id = ?", task)!);
       }
       case "task_archive": {
         const descendants = descendantsOf(task);

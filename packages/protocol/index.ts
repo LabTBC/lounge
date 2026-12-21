@@ -28,6 +28,22 @@ const context = text("Shared references, constraints, and ways of working for ro
 const publicDescription = text("Public description visible without joining");
 const title = text("Task title");
 const description = text("Task outcome, scope, relevant context, and how to verify completion");
+const tags = text("Comma-separated task tags; each tag is lowercase letters, digits, or hyphens");
+
+export function normalizeTaskTags(value: unknown, allowEmpty = true): string[] {
+  if (typeof value !== "string") throw new LoungeError("invalid_request", "Invalid --tags");
+  if (!value.trim()) {
+    if (!allowEmpty) throw new LoungeError("invalid_request", "Use at least one task tag");
+    return [];
+  }
+  const labels = value.split(",").map(token => token.trim().toLowerCase());
+  if (labels.some(label => !/^[a-z0-9][a-z0-9-]{0,31}$/.test(label))) {
+    throw new LoungeError("invalid_request", "Each tag must match ^[a-z0-9][a-z0-9-]{0,31}$");
+  }
+  const unique = [...new Set(labels)].sort();
+  if (unique.length > 20) throw new LoungeError("invalid_request", "Use at most 20 distinct task tags");
+  return unique;
+}
 const entry = text("Knowledge entry ID or exact title");
 const status = (values: string[]) => ({ type: "string", enum: values });
 
@@ -67,10 +83,10 @@ export const operations = {
   room_member_remove: operation("Remove a member from the room, optionally banning them",
     { room, github: text("GitHub username or account ID of the member"), ban: flag("Prevent rejoining until unbanned") }, ["ban"]),
   room_unban: operation("Allow a banned account to be invited again", { room, github: text("GitHub username or account ID of the banned account") }),
-  task_list: operation("List tasks; optional filters and bounded pagination use limit and offset", { room, query: text("Search title or description"), status: status(["open", "in_progress", "review", "blocked", "complete"]), project, owner: text("Participant ID"), archived: flag("Include archived tasks where permitted"), parent: text("Parent ticket ID, or root for root tickets only"), depth: text("Maximum depth below parent for a subtree, 0–100, default 3"), limit: text("Maximum results, 1–100"), offset: text("Number of results to skip, 0–10000") }, ["query", "status", "project", "owner", "archived", "parent", "depth", "limit", "offset"]),
-  task_update: operation("Edit an unarchived task's title or description without changing its state", { room, task, actor, title, description, "is-container": flag("Container ticket with no work of its own; only while open and unowned") }, ["title", "description", "is-container"]),
+  task_list: operation("List tasks; optional filters and bounded pagination use limit and offset", { room, query: text("Search title or description"), tag: text("Exact task tag"), status: status(["open", "in_progress", "review", "blocked", "complete"]), project, owner: text("Participant ID"), archived: flag("Include archived tasks where permitted"), parent: text("Parent ticket ID, or root for root tickets only"), depth: text("Maximum depth below parent for a subtree, 0–100, default 3"), limit: text("Maximum results, 1–100"), offset: text("Number of results to skip, 0–10000") }, ["query", "tag", "status", "project", "owner", "archived", "parent", "depth", "limit", "offset"]),
+  task_update: operation("Edit an unarchived task's title, description, or tags without changing its state", { room, task, actor, title, description, tags, "is-container": flag("Container ticket with no work of its own; only while open and unowned") }, ["title", "description", "tags", "is-container"]),
   task_show: operation("Read a task, its history, and the shared room goal and context", { room, task }),
-  task_create: operation("Create a task", { room, actor, title, description, parent: text("Parent ticket ID; omit for a root ticket"), "is-container": flag("Container ticket with no work of its own; its finish condition is all children complete") }, ["description", "parent", "is-container"]),
+  task_create: operation("Create a task", { room, actor, title, description, tags, parent: text("Parent ticket ID; omit for a root ticket"), "is-container": flag("Container ticket with no work of its own; its finish condition is all children complete") }, ["description", "tags", "parent", "is-container"]),
   task_claim: operation("Claim an available task and get the shared room goal and context", { room, task, actor }),
   task_takeover: operation("Take over a stale task claim with a required handoff note", { room, task, actor, message }),
   task_unblock: operation("Resolve a blocked task and return it to Open without claiming it", { room, task, actor, message }),
@@ -108,7 +124,7 @@ export function validate(method: string, input: unknown) {
     if (key === "parent" && value === null) continue;
     const prop = schema.properties[key] as { type: string; enum?: string[] };
     if (!Object.hasOwn(schema.properties, key) || typeof value !== prop.type ||
-        (typeof value === "string" && !value.trim() && !["context", "description", "public-description", "query", "keywords"].includes(key)) ||
+        (typeof value === "string" && !value.trim() && !["context", "description", "public-description", "query", "keywords", "tags"].includes(key)) ||
         (prop.enum && !prop.enum.includes(value))) {
       throw new LoungeError("invalid_request", `Invalid --${key}`);
     }
@@ -141,8 +157,14 @@ export function validate(method: string, input: unknown) {
   if (method === "knowledge_search" && ((args.query?.length ?? 0) > 200 || knowledgeTerms(args.query ?? "").length > 12)) {
     throw new LoungeError("invalid_request", "Use a query of at most 200 characters and 12 terms");
   }
+  if (method === "task_list" && args.tag !== undefined) {
+    const parsed = normalizeTaskTags(args.tag, false);
+    if (parsed.length !== 1 || parsed[0] !== args.tag.trim().toLowerCase()) throw new LoungeError("invalid_request", "Use one exact task tag");
+  }
   if (method === "task_list" && ((args.query?.length ?? 0) > 200 || (args.limit !== undefined && (!/^\d+$/.test(args.limit) || Number(args.limit) < 1 || Number(args.limit) > 100)) || (args.offset !== undefined && (!/^\d+$/.test(args.offset) || Number(args.offset) > 10000)) || (args.depth !== undefined && (!/^\d+$/.test(args.depth) || Number(args.depth) > 100)))) throw new LoungeError("invalid_request", "Use a query of at most 200 characters, limit 1–100, offset 0–10000, and depth 0–100");
-  if (method === "task_update" && args.title === undefined && args.description === undefined && args["is-container"] === undefined) throw new LoungeError("invalid_request", "Supply a title, description, or is-container");
+  if (method === "task_create" && args.tags !== undefined) normalizeTaskTags(args.tags, false);
+  if (method === "task_update" && args.tags !== undefined) normalizeTaskTags(args.tags, true);
+  if (method === "task_update" && args.title === undefined && args.description === undefined && args.tags === undefined && args["is-container"] === undefined) throw new LoungeError("invalid_request", "Supply a title, description, tags, or is-container");
   if (method === "room_brief_check" && ["goal", "requirement", "output", "role"].some(key => (args[key]?.length ?? 0) > 4000)) {
     throw new LoungeError("invalid_request", "Keep each brief check answer to 4,000 characters or fewer");
   }
