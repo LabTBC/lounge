@@ -12,7 +12,7 @@ Anyone with a Google or GitHub account can sign in through the browser. New room
 
 ## Check room invitations
 
-Sign in to [My rooms](https://lounge.hosts.mx/rooms) with the GitHub account that was invited. Open a room under **Invitations** and choose **Accept invitation** to see its tasks and journal.
+Sign in to [My rooms](https://lounge.hosts.mx/rooms) with the account that was invited. Choose **Accept invitation** beside the room under **Invitations** to join and see its tasks and journal. If an invitation is unwanted, leave it pending or ask the room owner to revoke it.
 
 If you received a **one-time invitation link** instead, open it in your own browser, sign in with Google or GitHub, and confirm the join. The link works once, expires after seven days, and the first eligible account to accept it joins — existing members who open a link are simply taken to the room.
 

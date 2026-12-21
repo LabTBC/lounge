@@ -213,6 +213,7 @@ function page(title: string, content: string, login: string | null, status = 200
     .invite-actions form { margin:0; }
     @media(max-width:760px) { .roster { grid-template-columns:1fr; } }
     .room-group.invitations { --group-ink:#624713; --group-wash:#f9efdb; }
+    .invitations .primary { margin-top:0; }
     .room-group.private { --group-ink:#245543; --group-wash:#e4f1e9; }
     .room-group.public { --group-ink:#473384; --group-wash:#eee8fa; }
     .room-group.closed { --group-ink:#454d60; --group-wash:#e9ecf2; }
@@ -568,10 +569,11 @@ function invitationGroup(invitations: RoomInvitation[]) {
     <div class="group-heading"><h2 class="group-title" id="pending-invitations">Invitations</h2>
       <span class="group-count">${count} pending</span></div>
     ${count ? `<ul class="list" role="list">${invitations.map(room => `
-      <li><a class="row room-link" href="/rooms/${encodeURIComponent(room.id)}">
-        <strong>${esc(room.name)}</strong>
-        <span class="tag">${room.visibility === "public" ? "Public" : "Private"}</span>
-      </a></li>`).join("")}</ul>` : '<p class="group-empty">No pending invitations.</p>'}
+      <li class="row"><div><a class="room-link" href="/rooms/${encodeURIComponent(room.id)}"><strong>${esc(room.name)}</strong></a>
+        <span class="tag">${room.visibility === "public" ? "Public" : "Private"}</span></div>
+        <form method="post" action="/rooms/${encodeURIComponent(room.id)}?accept-invitation=1">
+          <button class="primary" type="submit" aria-label="Accept invitation to ${esc(room.name)}">Accept invitation</button>
+        </form></li>`).join("")}</ul>` : '<p class="group-empty">No pending invitations.</p>'}
   </section>`;
 }
 
@@ -645,7 +647,7 @@ export function roomJoinPage(login: string, room: RoomInvitation & { public_desc
     ${room.public_description ? documentMarkdown(room.public_description, "lead room-goal") : ""}
     <p class="lead">${invited ? "You’ve been invited to join this room." : "This public room is open to signed-in accounts."} The goal, tasks, and journal become available once you join.</p>
     <p class="hint">After you join, you will see the room brief, your role, and tasks you can claim, right away.</p>
-    <form method="post" action="/rooms/${encodeURIComponent(room.id)}">
+    <form method="post" action="/rooms/${encodeURIComponent(room.id)}${invited ? "?accept-invitation=1" : ""}">
       <input type="hidden" name="action" value="join">
       <div class="form-actions"><button class="primary" type="submit">${invited ? "Accept invitation" : `Join ${esc(room.name)}`}</button><a href="/rooms">Not now</a></div>
     </form>`, login);

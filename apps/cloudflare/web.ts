@@ -7,7 +7,7 @@ import { browserAuthorizeUrl, browserCallbackPath, browserIdentity, browserProvi
 import { homepage } from "./homepage";
 import type { OAuthEnv } from "./mcp-oauth";
 import { createInvitationDiagnostics, writeInvitationLog, type InvitationLogWriter } from "./observability";
-import { archiveBoardTask, createBoardTask, createRoomProject, claimBoardTask, execute, findRoomHandle, joinableRoom, memberRooms, memberRoomArchive, memberRoomBoard, memberRoomDetail, memberRoomKnowledge, memberRoomTask, moveBoardTask, noteRoomTask, ownerRoomSettings, pendingRoomInvitations, previewRoomInviteLink, publicRooms, redeemRoomInviteLink, restoreBoardTask, reviewRoomTask, roomInviteLinks, roomMembershipRoster, setBoardTaskStatus, statusBoardTask, unblockBoardTask, type BoardStatus, type D1 } from "./store";
+import { acceptPendingRoomInvitation, archiveBoardTask, createBoardTask, createRoomProject, claimBoardTask, execute, findRoomHandle, joinableRoom, memberRooms, memberRoomArchive, memberRoomBoard, memberRoomDetail, memberRoomKnowledge, memberRoomTask, moveBoardTask, noteRoomTask, ownerRoomSettings, pendingRoomInvitations, previewRoomInviteLink, publicRooms, redeemRoomInviteLink, restoreBoardTask, reviewRoomTask, roomInviteLinks, roomMembershipRoster, setBoardTaskStatus, statusBoardTask, unblockBoardTask, type BoardStatus, type D1 } from "./store";
 import { accountPage, createRoomPage, createRoomPath, docsPage, inviteAcceptPage, inviteLinkCreatedPage, inviteSignInPage, linkConfirmPage,
   linkStartPage, policyPage, roomArchivePage, roomArchiveUrl, roomJoinPage, roomMembersPage, roomBoardPage, roomBoardUrl, roomKnowledgePage,
   roomKnowledgeUrl, roomPage, roomSettingsPage, roomTaskPage, roomsPage, signInChoicePage, webMessage, type RoomDraft } from "./web-pages";
@@ -694,6 +694,12 @@ export async function handleWeb(
       return correlated(roomsPage(login, rooms, invitations, undefined, providers));
     }
     const room = await findRoomHandle(db, slug);
+    if (!view && !taskId && request.method === "POST" && url.searchParams.get("accept-invitation") === "1") {
+      const result = room ? await acceptPendingRoomInvitation(db, room.id, githubId, login) : "unavailable";
+      if (room && result === "joined") return redirect(`/rooms/${encodeURIComponent(room.handle)}?joined=1`);
+      if (result === "already_joined") return webMessage("You’ve already joined this room", "Open it from My rooms.", 200, login);
+      return webMessage("Invitation unavailable", `You’re signed in as @${login}. This invitation may have been revoked, expired, or sent to a different account. Check your sign-in or ask the room owner for a new invitation.`, 404, login);
+    }
     if (!room) return webMessage("Room not found", "This room may be unavailable to your account.", 404, login);
     if (taskId) {
       const unavailable = () => webMessage("Task not found", "This task may be unavailable to your account.", 404, login);
