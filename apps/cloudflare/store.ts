@@ -171,15 +171,23 @@ export async function memberRoomDetail(db: D1, githubId: string, roomId: string,
 
 export async function roomMembershipRoster(db: D1, githubId: string, roomId: string) {
   const moderatorRoom = `${joinedRooms} AND r.id = ? AND (a.role = 'owner' OR a.grants IS NOT NULL)`;
+  const invitationManager = `${joinedRooms} AND r.id = ? AND (a.role = 'owner' OR (',' || a.grants || ',') LIKE '%,members,%')`;
   const [room, roster] = await db.batch([
     db.prepare(`SELECT ${memberFields} ${moderatorRoom}`).bind(githubId, roomId),
-    db.prepare(`SELECT github_id, github_login, CASE WHEN grants IS NOT NULL THEN 'moderator' ELSE role END AS role, grants, joined_at
-      FROM room_access WHERE room IN (SELECT r.id ${moderatorRoom}) AND role IN ('owner', 'member', 'invited')
-      ORDER BY CASE WHEN role = 'owner' THEN 0 WHEN grants IS NOT NULL THEN 1 ELSE 2 END,
-        github_login COLLATE NOCASE, github_id`).bind(githubId, roomId),
+    db.prepare(`SELECT ra.github_id, ra.github_login, CASE WHEN ra.grants IS NOT NULL THEN 'moderator' ELSE ra.role END AS role,
+        ra.grants, ra.joined_at, sent.created_at AS last_invited_at, sent.actor_login AS last_invited_by
+      FROM room_access ra LEFT JOIN activity sent ON sent.id = (SELECT id FROM activity
+        WHERE room = ra.room AND ra.role = 'invited' AND kind = 'room_invited'
+          AND message = ('Invited @' || ra.github_login) COLLATE NOCASE ORDER BY id DESC LIMIT 1)
+      WHERE ra.room IN (SELECT r.id ${moderatorRoom}) AND (ra.role IN ('owner', 'member')
+        OR (ra.role = 'invited' AND ra.room IN (SELECT r.id ${invitationManager})))
+      ORDER BY CASE WHEN ra.role = 'owner' THEN 0 WHEN ra.grants IS NOT NULL THEN 1 ELSE 2 END,
+        ra.github_login COLLATE NOCASE, ra.github_id`).bind(githubId, roomId, githubId, roomId),
   ]);
   const details = room.results[0] as MemberRoom | undefined;
-  const people = roster.results as (Pick<RoomPerson, "github_id" | "github_login" | "role" | "grants"> & { joined_at: string | null })[];
+  const people = roster.results as (Pick<RoomPerson, "github_id" | "github_login" | "role" | "grants"> & {
+    joined_at: string | null; last_invited_at: string | null; last_invited_by: string | null;
+  })[];
   return details ? { room: details, members: people.filter(person => person.role !== "invited"),
     invitations: people.filter(person => person.role === "invited") } : null;
 }
@@ -190,7 +198,10 @@ export type RoomMembershipRoster = NonNullable<Awaited<ReturnType<typeof roomMem
 // shown exactly once at creation; every stored and listed surface carries
 // only its SHA-256 hash or the opaque management ID.
 export type InviteLinkStatus = "active" | "redeemed" | "revoked" | "expired";
-export type RoomInviteLink = { id: string; created_at: string; expires_at: string; status: InviteLinkStatus };
+export type RoomInviteLink = {
+  id: string; created_at: string; expires_at: string; status: InviteLinkStatus;
+  created_by_name: string | null; redeemed_by_name: string | null; redeemed_at: string | null; revoked_at: string | null;
+};
 export type InviteLinkRoom = { id: string; handle: string; name: string };
 export type InviteLinkRedemption =
   | { outcome: "joined"; room: InviteLinkRoom }
@@ -221,13 +232,24 @@ function inviteLinkStatus(row: { revoked_at: unknown; redeemed_at: unknown; expi
 
 export async function roomInviteLinks(db: D1, roomId: string): Promise<RoomInviteLink[]> {
   const current = epochSeconds();
-  const { results } = await db.prepare(`SELECT id, created_at, expires_at, redeemed_at, revoked_at
-    FROM room_invite_links WHERE room = ? ORDER BY created_at DESC, id DESC LIMIT 100`).bind(roomId).all();
+  const { results } = await db.prepare(`SELECT l.id, l.created_at, l.expires_at, l.redeemed_at, l.revoked_at,
+      coalesce(creator.login, creator_access.github_login) AS created_by_name,
+      coalesce(redeemer.login, redeemer_access.github_login) AS redeemed_by_name
+    FROM room_invite_links l
+    LEFT JOIN accounts creator ON creator.id = l.created_by
+    LEFT JOIN accounts redeemer ON redeemer.id = l.redeemed_by
+    LEFT JOIN room_access creator_access ON creator_access.room = l.room AND creator_access.github_id = l.created_by
+    LEFT JOIN room_access redeemer_access ON redeemer_access.room = l.room AND redeemer_access.github_id = l.redeemed_by
+    WHERE l.room = ? ORDER BY l.created_at DESC, l.id DESC LIMIT 100`).bind(roomId).all();
   return results.map(row => ({
     id: row.id as string,
     created_at: epochIso(row.created_at as number),
     expires_at: epochIso(row.expires_at as number),
     status: inviteLinkStatus(row as { revoked_at: number | null; redeemed_at: number | null; expires_at: number }, current),
+    created_by_name: row.created_by_name as string | null,
+    redeemed_by_name: row.redeemed_by_name as string | null,
+    redeemed_at: row.redeemed_at === null ? null : epochIso(row.redeemed_at as number),
+    revoked_at: row.revoked_at === null ? null : epochIso(row.revoked_at as number),
   }));
 }
 

@@ -860,8 +860,12 @@ function roomTabs(room: string, view: "overview" | "board" | "knowledge" | "arch
 }
 
 const inviteLinkStatusLabels: Record<RoomInviteLink["status"], string> = {
-  active: "Active", redeemed: "Used", revoked: "Revoked", expired: "Expired",
+  active: "Pending", redeemed: "Accepted", revoked: "Revoked", expired: "Expired",
 };
+
+function invitationTime(value: string) {
+  return `<time datetime="${esc(value)}">${esc(value.replace("T", " ").slice(0, 16))} UTC</time>`;
+}
 
 export function roomMembersPage(login: string, { room, members, invitations }: RoomMembershipRoster,
   error?: { message: string; status: number; github?: string }, links: RoomInviteLink[] = []) {
@@ -902,11 +906,11 @@ export function roomMembersPage(login: string, { room, members, invitations }: R
               : "Join date unavailable"}</p></div>
           ${roleTag(person.role, person.grants)}${person.grants ? ` <span class="tag">${esc(plainGrants(person.grants).join(", "))}</span>` : ""}</li>`).join("")}</ul>
       </section>
-      <section class="room-group invitations" aria-labelledby="room-invitations">
-        <div class="group-heading"><h2 class="group-title" id="room-invitations">Open invitations</h2>
+      ${error ? `<p class="form-error" role="alert">${esc(error.message)}</p>` : ""}
+      ${canInvite ? `<section class="room-group invitations" aria-labelledby="room-invitations">
+        <div class="group-heading"><h2 class="group-title" id="room-invitations">Sent invitations</h2>
           <span class="group-count">${invitations.length} pending</span></div>
-        ${error ? `<p class="form-error" role="alert">${esc(error.message)}</p>` : ""}
-        ${canInvite ? `<form class="invite-form" method="post" action="${membersUrl}">
+        <form class="invite-form" method="post" action="${membersUrl}">
           <div class="field"><label for="github">GitHub username</label>
             <input id="github" name="github" required maxlength="39" autocapitalize="none" spellcheck="false" value="${esc(error?.github ?? "")}">
             <p class="hint">The invitee signs in with GitHub and accepts the invitation from My rooms.</p></div>
@@ -916,31 +920,35 @@ export function roomMembersPage(login: string, { room, members, invitations }: R
           <input type="hidden" name="action" value="create_link">
           <div class="field"><label>One-time invite link</label>
             <p class="hint">For someone who may sign in with Google or GitHub. Usable once, expires in seven days, and anyone holding the link can redeem it first — share it like a password.</p></div>
-          <button class="action" type="submit">Create one-time invite link</button></form>` : ""}
+          <button class="action" type="submit">Create one-time invite link</button></form>
         ${invitations.length ? `<ul class="list" role="list">${invitations.map(person => `<li class="row">
-          <strong class="roster-account">${accountName(person)}</strong>
+          <div class="roster-account"><strong>${accountName(person)}</strong>
+            <p>${person.last_invited_by ? `Last sent by @${esc(person.last_invited_by)}` : "Sender unavailable"}${person.last_invited_at ? ` · ${invitationTime(person.last_invited_at)}` : " · Send date unavailable"}</p></div>
           <div class="invite-actions"><span class="tag pending">Pending</span>
-          ${canInvite ? `<form method="post" action="${membersUrl}">
+          <form method="post" action="${membersUrl}">
             <input type="hidden" name="github" value="${esc(inviteeName(person))}">
             <input type="hidden" name="action" value="resend">
             <button class="action" type="submit">Resend</button></form>
-          <form method="post" action="${membersUrl}">
+          <form method="post" action="${membersUrl}" onsubmit="return confirm('Revoke this invitation?')">
             <input type="hidden" name="github" value="${esc(inviteeName(person))}">
             <input type="hidden" name="action" value="revoke">
-            <button class="action" type="submit">Revoke</button></form>` : ""}</div></li>`).join("")}</ul>`
+            <button class="action" type="submit">Revoke</button></form></div></li>`).join("")}</ul>`
           : '<p class="group-empty">No pending invitations.</p>'}
       </section>
-      ${links.length ? `<section class="room-group private" aria-labelledby="invite-links">
+      <section class="room-group private" aria-labelledby="invite-links">
         <div class="group-heading"><h2 class="group-title" id="invite-links">Invite links</h2>
           <span class="group-count">${links.length}</span></div>
-        <ul class="list" role="list">${links.map(link => `<li class="row">
+        ${links.length ? `<ul class="list" role="list">${links.map(link => `<li class="row">
           <div class="roster-account"><strong>Link ${esc(link.id.slice(0, 8))}</strong>
-            <p>Created ${esc(link.created_at.slice(0, 10))} · expires ${esc(link.expires_at.slice(0, 10))}</p></div>
+            <p>${link.created_by_name ? `Sent by @${esc(link.created_by_name)}` : "Sender unavailable"} · ${invitationTime(link.created_at)}</p>
+            <p>Expires ${invitationTime(link.expires_at)}</p>
+            ${link.redeemed_at ? `<p>Accepted by ${link.redeemed_by_name ? `@${esc(link.redeemed_by_name)}` : "an account whose name is unavailable"} · ${invitationTime(link.redeemed_at)}</p>` : ""}
+            ${link.revoked_at ? `<p>Revoked ${invitationTime(link.revoked_at)}</p>` : ""}</div>
           <div class="invite-actions"><span class="tag">${inviteLinkStatusLabels[link.status]}</span>
-            ${canInvite && link.status === "active" ? `<form method="post" action="${membersUrl}">
+            ${link.status === "active" ? `<form method="post" action="${membersUrl}" onsubmit="return confirm('Revoke this one-time invitation link?')">
               <input type="hidden" name="action" value="revoke_link">
               <input type="hidden" name="invitation" value="${esc(link.id)}">
-              <button class="action" type="submit">Revoke</button></form>` : ""}</div></li>`).join("")}</ul>
+              <button class="action" type="submit">Revoke</button></form>` : ""}</div></li>`).join("")}</ul>` : '<p class="group-empty">No one-time invitations sent yet.</p>'}
         <p class="group-empty">Link secrets are shown once at creation and are never listed.</p>
       </section>` : ""}
     </div>`, login, error?.status);

@@ -308,7 +308,8 @@ async function handleRoomMembers(request: Request, url: URL, db: D1, roomId: str
   env: OAuthEnv, fetcher: typeof fetch) {
   const roster = await roomMembershipRoster(db, githubId, roomId);
   if (!roster) return webMessage("Room not found", "This room view may be unavailable to your account.", 404, login);
-  const links = await roomInviteLinks(db, roomId);
+  const canInvite = roster.room.role === "owner" || roster.room.grants?.split(",").includes("members");
+  const links = canInvite ? await roomInviteLinks(db, roomId) : [];
   if (request.method === "GET") return roomMembersPage(login, roster, undefined, links);
   const form = await request.formData().catch(() => null);
   const fail = (message: string, status: number, github = "") =>

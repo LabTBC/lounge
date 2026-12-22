@@ -74,7 +74,9 @@ function fixtures(invitationLog?: InvitationLogWriter) {
       ('${new Bun.CryptoHasher("sha256").update("e".repeat(64)).digest("hex")}','google:gsub-777','google-recipient',unixepoch()+3600),
       ('${new Bun.CryptoHasher("sha256").update("f".repeat(64)).digest("hex")}','555','link-recipient',unixepoch()+3600),
       ('${new Bun.CryptoHasher("sha256").update("9".repeat(64)).digest("hex")}','507','web-third',unixepoch()+3600),
-      ('${new Bun.CryptoHasher("sha256").update("8".repeat(64)).digest("hex")}','603','plain-member',unixepoch()+3600);
+      ('${new Bun.CryptoHasher("sha256").update("8".repeat(64)).digest("hex")}','603','plain-member',unixepoch()+3600),
+      ('${new Bun.CryptoHasher("sha256").update("7".repeat(64)).digest("hex")}','602','content-mod',unixepoch()+3600),
+      ('${new Bun.CryptoHasher("sha256").update("6".repeat(64)).digest("hex")}','601','members-mod',unixepoch()+3600);
   `);
   const identityFetch = (async (input: string | URL | Request) => {
     const url = String(input instanceof Request ? input.url : input);
@@ -173,6 +175,7 @@ test("list and revoke are room-scoped, idempotent-safe, and never return the sec
     const listed = await f.result(owner, "room_invite_link_list", { room: "links-room" }) as { room: string; links: { id: string; created_at: string; expires_at: string; status: string }[] };
     expect(listed.links).toHaveLength(1);
     expect(listed.links[0]).toMatchObject({ id: first.invitation, status: "active" });
+    expect(listed.links[0]).toMatchObject({ created_by_name: "room-owner", redeemed_by_name: null, redeemed_at: null });
     expect(JSON.stringify(listed)).not.toContain(f.tokenOf(first));
     expect(JSON.stringify(listed)).not.toContain("invite/");
     expect(JSON.stringify(listed)).not.toContain("token_hash");
@@ -225,6 +228,9 @@ test("redemption is provider-neutral, single-use, and refuses ineligible account
     const accepted = f.db.query("SELECT actor, kind, message FROM activity WHERE kind = 'room_invite_link_accepted'").get() as Record<string, unknown>;
     expect(accepted).toMatchObject({ kind: "room_invite_link_accepted", actor: "google:gsub-777:web" });
     expect(JSON.stringify(accepted)).not.toContain(f.tokenOf(first));
+    const sent = await (await f.web("/rooms/links-room/members", { headers: { Cookie: session("a") } })).text();
+    expect(sent).toContain("Accepted by @google-recipient");
+    expect(sent).not.toContain(f.tokenOf(first));
 
     // Single-use: another account cannot redeem, and the winner keeps its membership.
     expect(hasAccess("google:gsub-777")).toBe(true);
@@ -383,7 +389,10 @@ test("the members page creates, lists, and revokes links without showing the sec
     expect(managementId).toBeTruthy();
     expect(listed).toContain("Invite links");
     expect(listed).toContain("Link ");
-    expect(listed).toContain("Active");
+    expect(listed).toContain("Sent invitations");
+    expect(listed).toContain("Pending");
+    expect(listed).toContain("Sent by @room-owner");
+    expect(listed).toContain("confirm('Revoke this one-time invitation link?')");
     expect(listed).not.toContain(token!);
 
     const revoked = await f.postForm(roster, session("a"), { action: "revoke_link", invitation: managementId! });
@@ -395,6 +404,15 @@ test("the members page creates, lists, and revokes links without showing the sec
     // non-member both see no roster (and therefore no links) at all.
     expect((await f.web(roster, { headers: { Cookie: session("8") } })).status).toBe(404);
     expect((await f.web(roster, { headers: { Cookie: session("c") } })).status).toBe(404);
+    const contentMod = await f.web(roster, { headers: { Cookie: session("7") } });
+    expect(contentMod.status).toBe(200);
+    const contentHtml = await contentMod.text();
+    expect(contentHtml).not.toContain("Sent invitations");
+    expect(contentHtml).not.toContain(managementId!);
+    expect(contentHtml).not.toContain("@invited-person");
+    const membersMod = await f.web(roster, { headers: { Cookie: session("6") } });
+    expect(membersMod.status).toBe(200);
+    expect(await membersMod.text()).toContain("Sent invitations");
   } finally {
     f.db.close();
   }

@@ -181,20 +181,22 @@ export async function verifyWebRooms(origin: string) {
   assert.match(rosterHtml, /@teammate[\s\S]*Contributor/);
   assert.doesNotMatch(rosterHtml, />Member</);
   assert.match(rosterHtml, /Roles and permissions[\s\S]*Change the room handle[\s\S]*Invite a member, remove or ban a member[\s\S]*Grant or revoke moderator grants/);
-  assert.match(rosterHtml, /Open invitations[\s\S]*2 pending[\s\S]*@pending-invitee[\s\S]*>Pending[\s\S]*@second-invitee[\s\S]*>Pending/);
+  assert.match(rosterHtml, /Sent invitations[\s\S]*2 pending[\s\S]*@pending-invitee[\s\S]*>Pending[\s\S]*@second-invitee[\s\S]*>Pending/);
   assert.match(rosterHtml, /GitHub username[\s\S]*Invite/);
   assert.match(rosterHtml, /Resend[\s\S]*Revoke/);
   assert.doesNotMatch(rosterHtml, /Verification agent|joined-room-invitee/);
   const modRoster = await callWith("/rooms/web-member/members", cookie);
   assert.equal(modRoster.status, 200);
-  assert.match(await modRoster.text(), /Moderator[\s\S]*@joined-room-invitee/);
+  const modRosterHtml = await modRoster.text();
+  assert.match(modRosterHtml, /Moderator/);
+  assert.doesNotMatch(modRosterHtml, /@joined-room-invitee|Sent invitations/);
   const postRoster = (body: URLSearchParams) => call(rosterPath, {
     method: "POST", headers: { Origin: origin, Cookie: cookie }, body,
   });
   const resend = await postRoster(new URLSearchParams({ action: "resend", github: "second-invitee" }));
   assert.equal(resend.status, 303);
   assert.equal(resend.headers.get("Location"), rosterPath);
-  assert.match(await (await callWith(rosterPath, cookie)).text(), /2 pending[\s\S]*@second-invitee[\s\S]*>Pending</);
+  assert.match(await (await callWith(rosterPath, cookie)).text(), /2 pending[\s\S]*@second-invitee[\s\S]*Last sent by @oauth-test[\s\S]*>Pending</);
   const inviteMember = await postRoster(new URLSearchParams({ action: "invite", github: "teammate" }));
   assert.equal(inviteMember.status, 303);
   const revokeMember = await postRoster(new URLSearchParams({ action: "revoke", github: "teammate" }));
@@ -694,7 +696,7 @@ export async function verifyWebRooms(origin: string) {
   assert.match(createdLinkHtml, /Copy the full link now/);
   const inviteUrl = `/invite/${inviteToken}`;
   const freshRoster = await linkListed();
-  assert.match(freshRoster, /Invite links[\s\S]*Active/);
+  assert.match(freshRoster, /Invite links[\s\S]*Pending/);
   assert.doesNotMatch(freshRoster, new RegExp(inviteToken));
 
   // A banned account never reaches the acceptance page and never consumes.
@@ -738,9 +740,9 @@ export async function verifyWebRooms(origin: string) {
   assert.match(googleJoinedHtml, /Invitation link accepted/);
   assert.match(await linkListed(), /4 joined[\s\S]*@google-test/);
 
-  // Single-use: another eligible account is refused and the status is Used.
+  // Single-use: another eligible account is refused and the status is Accepted.
   assert.equal((await call(inviteUrl, { method: "POST", headers: { Origin: origin, Cookie: visitor } })).status, 404);
-  assert.match(await linkListed(), /Used/);
+  assert.match(await linkListed(), /Accepted by @google-test/);
 
   // Two concurrent eligible accounts race: exactly one joins, and the GitHub
   // winner proves the same provider-neutral link works for GitHub accounts.
