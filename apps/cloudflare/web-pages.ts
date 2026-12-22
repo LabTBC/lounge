@@ -655,6 +655,33 @@ export function roomTaskUrl(room: string, task: string) {
   return `/rooms/${encodeURIComponent(room)}/tasks/${encodeURIComponent(task)}`;
 }
 
+export type TaskBoardContext = {
+  fromBoard: boolean;
+  project: string | null;
+  q: string;
+  status: string;
+  owner: string;
+  tag: string;
+  expanded: string[];
+};
+
+function taskContextParams(context: TaskBoardContext, includeSource: boolean) {
+  const params = new URLSearchParams();
+  if (includeSource && context.fromBoard) params.set("from", "board");
+  if (context.project !== null) params.set("project", context.project);
+  if (context.q) params.set("q", context.q);
+  if (context.status) params.set("status", context.status);
+  if (context.owner) params.set("owner", context.owner);
+  if (context.tag) params.set("tag", context.tag);
+  for (const id of context.expanded) params.append("expand", id);
+  return params;
+}
+
+function withTaskContext(path: string, context: TaskBoardContext, includeSource = true) {
+  const query = taskContextParams(context, includeSource).toString();
+  return `${path}${query ? `?${query}` : ""}`;
+}
+
 export type TaskTree = {
   parent: { id: string; title: string } | null;
   children: { id: string; title: string; status: string }[];
@@ -665,21 +692,29 @@ export type TaskTree = {
   childCounts: { total: number; complete: number; in_progress: number; open: number; review: number; blocked: number; archived: number };
 };
 
-export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, fromBoard: boolean, project: string | null, tree?: TaskTree) {
+export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, context: TaskBoardContext, tree?: TaskTree) {
   const statuses: Record<string, string> = { open: "Open", in_progress: "In progress", review: "Review", blocked: "Blocked", complete: "Complete" };
   const label = Object.hasOwn(statuses, task.status) ? statuses[task.status] : task.status;
   const tone = task.status === "blocked" || task.status === "complete" || task.status === "review" ? ` ${task.status}` : "";
-  const back = fromBoard ? roomBoardUrl(room, project) : `/rooms/${encodeURIComponent(room)}#tasks`;
-  const backLabel = fromBoard ? "Back to board" : "Back to room";
+  const back = context.fromBoard
+    ? withTaskContext(roomBoardUrl(room), context, false)
+    : `/rooms/${encodeURIComponent(room)}#tasks`;
+  const backLabel = context.fromBoard ? "Back to board" : "Back to room";
   const description = documentMarkdown(task.description, "task-md");
   const assignee = task.owner_name ?? task.owner;
   const treeRollup = tree && tree.childCounts.total
     ? `${tree.childCounts.total} ${tree.childCounts.total === 1 ? "child" : "children"}: ${tree.childCounts.complete} complete, ${tree.childCounts.in_progress} in progress, ${tree.childCounts.open} open, ${tree.childCounts.review} in review, ${tree.childCounts.blocked} blocked${tree.childCounts.archived ? `, ${tree.childCounts.archived} archived` : ""}`
     : null;
 
-  const taskPostUrl = `/rooms/${encodeURIComponent(room)}/tasks/${encodeURIComponent(task.id)}`;
+  const taskPostUrl = withTaskContext(roomTaskUrl(room, task.id), context);
   const taskActions: string[] = [];
   if (!task.archived) {
+    if (task.canEdit) taskActions.push(`<form method="post" action="${esc(taskPostUrl)}">
+      <input type="hidden" name="action" value="edit_task">
+      <label for="task-edit-title">Title</label><input id="task-edit-title" name="title" required maxlength="200" value="${esc(task.title)}">
+      <label for="task-edit-description">Description <span class="optional">Markdown supported</span></label><textarea id="task-edit-description" name="description" rows="4" maxlength="4000">${esc(task.description)}</textarea>
+      <label for="task-edit-tags">Tags <span class="optional">Comma-separated slugs; empty clears</span></label><input id="task-edit-tags" name="tags" maxlength="659" value="${esc(task.tags.join(","))}">
+      <button class="primary" type="submit">Save task</button></form>`);
     if (task.status === "in_progress" && task.owner && task.owner === task.viewer_actor) {
       taskActions.push(`<form method="post" action="${esc(taskPostUrl)}"><input type="hidden" name="action" value="task_submit">
         <label for="task-submit">Submit for review <span class="optional">Summary and validation evidence</span></label>
@@ -709,6 +744,7 @@ export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, 
         <h1 id="task-title">${esc(task.title)}</h1>
         <div class="meta"><span class="tag${tone}">${esc(label)}</span>
           <span class="tag">${esc(task.project ?? "Unassigned")}</span>
+          ${task.tags.map(tag => `<span class="tag task-tag">${esc(tag)}</span>`).join("")}
           ${tree?.isContainer ? '<span class="tag">Container</span>' : ""}
           ${tree && tree.depth > 0 ? `<span class="tag">Depth ${tree.depth}</span>` : ""}
           ${task.archived ? '<span class="tag">Archived</span>' : ""}</div>
@@ -718,7 +754,7 @@ export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, 
         ${description ? `<div class="task-md">${description}</div>` : '<p class="empty">No description.</p>'}
         ${tree ? `<section aria-labelledby="task-children"><h2 id="task-children">Children (${tree.childCounts.total})</h2>
           ${treeRollup ? `<p>${esc(treeRollup)}</p>
-          <ul class="child-list" role="list">${tree.children.map(child => `<li><a class="task-link" href="${esc(roomTaskUrl(room, child.id))}">${esc(child.title)}</a> <span class="tag">${esc(statuses[child.status] ?? child.status)}</span></li>`).join("")}</ul>`
+          <ul class="child-list" role="list">${tree.children.map(child => `<li><a class="task-link" href="${esc(withTaskContext(roomTaskUrl(room, child.id), context))}">${esc(child.title)}</a> <span class="tag">${esc(statuses[child.status] ?? child.status)}</span></li>`).join("")}</ul>`
           : `<p class="empty">No children yet.${tree.isContainer ? " This container is finished when all its children are complete." : ""}</p>`}
         </section>` : ""}
         ${task.submission ? `<section aria-labelledby="review-evidence"><h2 id="review-evidence">Submitted for review</h2>
@@ -745,13 +781,14 @@ export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, 
           <dl class="task-facts">
             <div><dt>Status</dt><dd><span class="tag${tone}">${esc(label)}</span></dd></div>
             <div><dt>Project</dt><dd>${esc(task.project ?? "Unassigned")}</dd></div>
-            ${tree ? `<div><dt>Parent</dt><dd>${tree.parent ? `<a href="${esc(roomTaskUrl(room, tree.parent.id))}">${esc(tree.parent.title)}</a>` : "Root task"}</dd></div>
+            ${tree ? `<div><dt>Parent</dt><dd>${tree.parent ? `<a href="${esc(withTaskContext(roomTaskUrl(room, tree.parent.id), context))}">${esc(tree.parent.title)}</a>` : "Root task"}</dd></div>
             <div><dt>Depth</dt><dd>${tree.depth}</dd></div>
             ${tree.isContainer ? "<div><dt>Type</dt><dd>Container</dd></div>" : ""}` : ""}
             ${assignee ? `<div><dt>Assignee</dt><dd>${esc(assignee)}</dd></div>` : '<div><dt>Assignee</dt><dd>Unclaimed</dd></div>'}
+            ${task.tags.length ? `<div><dt>Tags</dt><dd>${task.tags.map(tag => `<span class="tag task-tag">${esc(tag)}</span>`).join(" ")}</dd></div>` : ""}
             ${task.archived ? '<div><dt>Archived</dt><dd>Yes</dd></div>' : ""}
           </dl>
-          <a class="sign-out" href="${esc(roomBoardUrl(room, project))}">Open on board</a>
+          <a class="sign-out" href="${esc(withTaskContext(roomBoardUrl(room), context, false))}">Open on board</a>
         </section>
         ${!task.archived && tree ? `<section class="side-card">
           <h2>Nested tickets</h2>
@@ -1102,7 +1139,7 @@ export function roomArchivePage(login: string, data: MemberRoomArchive, query: s
 // and renders children indented under their parent in the same lane; a
 // collapsed parent still shows its child rollup, so it never looks finished
 // while a child underneath is open, blocked, or in review.
-export type BoardFilters = { q: string; status: string; owner: string; expanded: string[] };
+export type BoardFilters = { q: string; status: string; owner: string; tag: string; expanded: string[] };
 type BoardCard = MemberRoomBoard["tasks"][number];
 const treeOpenStatuses = ["open", "in_progress", "review", "blocked"] as const;
 function childRollupText(tasks: BoardCard[], parentId: string) {
@@ -1164,15 +1201,24 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
   const { room, projects, tasks } = data;
   const closed = room.status === "closed";
   const canContent = room.role === "owner" || (room.grants ?? "").split(",").includes("content");
-  const formUrl = esc(roomBoardUrl(room.handle, project));
+  const contextParams = new URLSearchParams();
+  if (project !== null) contextParams.set("project", project);
+  if (filters.q) contextParams.set("q", filters.q);
+  if (filters.status) contextParams.set("status", filters.status);
+  if (filters.owner) contextParams.set("owner", filters.owner);
+  if (filters.tag) contextParams.set("tag", filters.tag);
+  for (const id of filters.expanded) contextParams.append("expand", id);
+  const contextQuery = contextParams.toString();
+  const formUrl = esc(`${roomBoardUrl(room.handle)}${contextQuery ? `?${contextQuery}` : ""}`);
   const options = projectOptions(projects, project ?? "all");
   const names = new Map(projects.map(item => [item.id, item.name]));
   const states = [["open", "Open"], ["in_progress", "In progress"], ["review", "Review"], ["blocked", "Blocked"], ["complete", "Complete"]] as const;
-  const filtering = Boolean(filters.q || filters.status || filters.owner);
+  const filtering = Boolean(filters.q || filters.status || filters.owner || filters.tag);
   const matches = (task: BoardCard) => {
     if (filters.q && !`${task.title} ${task.description}`.toLowerCase().includes(filters.q.toLowerCase())) return false;
     if (filters.status && task.status !== filters.status) return false;
     if (filters.owner && task.owner !== filters.owner) return false;
+    if (filters.tag && !task.tags.includes(filters.tag.toLowerCase())) return false;
     return true;
   };
   const expanded = new Set(filters.expanded);
@@ -1198,13 +1244,21 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
     if (filters.q) params.set("q", filters.q);
     if (filters.status) params.set("status", filters.status);
     if (filters.owner) params.set("owner", filters.owner);
+    if (filters.tag) params.set("tag", filters.tag);
     for (const id of expand) params.append("expand", id);
     const query = params.toString();
     return `${roomBoardUrl(room.handle)}${query ? `?${query}` : ""}`;
   };
   const owners = [...new Map(tasks.filter(task => task.owner).map(task => [task.owner!, task.owner_name ?? task.owner!] as const))];
   const cardHtml = (task: MemberRoomBoard["tasks"][number]) => {
-    const taskHref = `${roomTaskUrl(room.handle, task.id)}?from=board${project === null ? "" : `&project=${encodeURIComponent(project)}`}`;
+    const taskParams = new URLSearchParams({ from: "board" });
+    if (project !== null) taskParams.set("project", project);
+    if (filters.q) taskParams.set("q", filters.q);
+    if (filters.status) taskParams.set("status", filters.status);
+    if (filters.owner) taskParams.set("owner", filters.owner);
+    if (filters.tag) taskParams.set("tag", filters.tag);
+    for (const id of filters.expanded) taskParams.append("expand", id);
+    const taskHref = `${roomTaskUrl(room.handle, task.id)}?${taskParams}`;
     const hiddenTask = `<input type="hidden" name="task" value="${esc(task.id)}">`;
     const depth = taskDepth(tasks, task);
     const rollup = childRollupText(tasks, task.id);
@@ -1214,6 +1268,7 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
     const chips: string[] = [];
     if (project === null) chips.push(`<span class="chip">${esc(names.get(task.project_id ?? "") ?? "Unassigned")}</span>`);
     if (task.owner_name || task.owner) chips.push(`<span class="chip owner" title="${esc(task.owner ?? "")}">${esc(task.owner_name ?? task.owner ?? "")}</span>`);
+    for (const tag of task.tags) chips.push(`<span class="chip task-tag">${esc(tag)}</span>`);
     if (task.is_container) chips.push(`<span class="chip">Container</span>`);
     if (depth > 0) chips.push(`<span class="chip">Depth ${depth}</span>`);
     const actions: string[] = [];
@@ -1286,6 +1341,7 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
           <option value=""${filters.status === "" ? " selected" : ""}>Any status</option>${states.map(([value, label]) => `<option value="${value}"${filters.status === value ? " selected" : ""}>${label}</option>`).join("")}</select>
         <label for="board-owner">Owner</label><select id="board-owner" name="owner">
           <option value=""${filters.owner === "" ? " selected" : ""}>Anyone</option>${owners.map(([actor, name]) => `<option value="${esc(actor)}"${filters.owner === actor ? " selected" : ""}>${esc(name)}</option>`).join("")}</select>
+        <label for="board-tag">Tag</label><input id="board-tag" name="tag" type="search" value="${esc(filters.tag)}" maxlength="32" pattern="[a-z0-9][a-z0-9-]{0,31}" placeholder="Exact tag">
         ${filters.expanded.map(id => `<input type="hidden" name="expand" value="${esc(id)}">`).join("")}
         <button class="sign-out" type="submit">Filter</button>
       </form>
