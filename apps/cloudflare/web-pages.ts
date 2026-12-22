@@ -389,7 +389,7 @@ function page(title: string, content: string, login: string | null, status = 200
     .board-form .primary { justify-self:start; margin-top:.15rem; }
     .board-columns { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); align-items:start; gap:1rem; }
     .board-column { min-width:0; padding:.8rem .7rem .9rem; border:1px solid var(--line); border-top:.22rem solid var(--column-accent,var(--line)); border-radius:.6rem; background:#eeebf4; }
-    .column-title { display:flex; align-items:center; gap:.5rem; padding:.3rem .2rem .7rem; }
+    .column-title { display:flex; align-items:center; flex-wrap:wrap; gap:.35rem .5rem; padding:.3rem .2rem .7rem; }
     .column-title::before { content:""; width:.55rem; height:.55rem; border-radius:50%; background:var(--column-accent,var(--muted)); }
     .column-title h2 { font-size:1rem; letter-spacing:-.01em; }
     .column-title .group-count { margin-inline-start:auto; text-align:center; padding:.05rem .5rem; border:1px solid var(--line); border-radius:1rem; background:white; font-variant-numeric:tabular-nums; }
@@ -412,6 +412,17 @@ function page(title: string, content: string, login: string | null, status = 200
     .board-dialog .form-actions button { margin-top:0; }
     .board-card .task-link { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; white-space:normal; overflow:hidden; }
     .board-card.child-card { border-left:.22rem solid var(--accent); }
+    .board-card.container-card { border:1px dashed var(--column-accent,var(--line)); background:#fdfbff; }
+    .board-card.container-card.child-card { border-left:.22rem dashed var(--column-accent,var(--line)); }
+    .board-card .board-move,.board-card .board-move form { min-width:0; max-width:100%; }
+    .board-card .board-move input:not([type="checkbox"]),.board-card .board-move textarea,.board-card .board-move select { box-sizing:border-box; min-width:0; width:100%; max-width:100%; }
+    .board-counts { display:flex; flex-wrap:wrap; gap:.25rem; margin-inline-start:auto; }
+    .board-counts .group-count { margin-inline-start:0; font-size:.78rem; }
+    .board-tree { margin-block:.6rem 1rem; padding:.5rem .75rem; border:1px solid var(--line); border-radius:.45rem; background:white; }
+    .board-tree summary { color:var(--deep); cursor:pointer; font-weight:650; }
+    .board-tree-list { list-style:none; padding:0; margin-top:.6rem; }
+    .board-tree-list li { display:flex; flex-wrap:wrap; align-items:center; gap:.3rem .5rem; padding-block:.2rem; overflow-wrap:anywhere; }
+    .board-focus { display:flex; flex-wrap:wrap; gap:.4rem .8rem; align-items:center; margin-block:.6rem; }
     .tree-rollup { margin-top:.5rem; color:var(--muted); font-size:.82rem; }
     .tree-rollup strong { color:var(--ink); }
     .tree-toggle { margin-top:.5rem; font-size:.86rem; }
@@ -424,7 +435,7 @@ function page(title: string, content: string, login: string | null, status = 200
     .chip { display:inline-block; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:.08rem .5rem; border:1px solid var(--line); border-radius:1rem; background:var(--paper); color:var(--muted); font-size:.78rem; font-weight:600; }
     .chip.owner { background:#f3effc; color:var(--deep); }
     .card-actions { display:flex; flex-wrap:wrap; align-items:center; gap:.4rem; margin-top:.55rem; padding-top:.55rem; border-top:1px solid var(--line); }
-    .card-move { display:none; }
+    .card-move { display:block; }
     .card-move-actions { display:flex; flex-wrap:wrap; align-items:center; gap:.4rem; margin-top:.55rem; padding-top:.55rem; border-top:1px solid var(--line); }
     .card-move-actions form { display:grid; gap:.4rem; flex:1 1 100%; margin-top:.2rem; }
     .card-move-actions form label { font-weight:700; }
@@ -1098,10 +1109,8 @@ export function roomArchivePage(login: string, data: MemberRoomArchive, query: s
         : closed ? "No archived stories." : "No archived stories yet. Completed tasks can be archived from the board."}</p>`}`, login, feedback?.status);
 }
 
-// Nested ticket tree (docs/nested-tickets.md). The board lists root tasks
-// and renders children indented under their parent in the same lane; a
-// collapsed parent still shows its child rollup, so it never looks finished
-// while a child underneath is open, blocked, or in review.
+// The board presents every ticket in its own status lane. The tree and
+// family filter provide structure across lanes without hiding child work.
 export type BoardFilters = { q: string; status: string; owner: string; expanded: string[] };
 type BoardCard = MemberRoomBoard["tasks"][number];
 const treeOpenStatuses = ["open", "in_progress", "review", "blocked"] as const;
@@ -1110,23 +1119,16 @@ function childRollupText(task: BoardCard) {
   if (!counts.total) return null;
   return `${counts.total} ${counts.total === 1 ? "child" : "children"}: ${counts.complete} complete, ${counts.in_progress} in progress, ${counts.open} open, ${counts.review} in review, ${counts.blocked} blocked${counts.archived ? `, ${counts.archived} archived` : ""}`;
 }
-function taskDepth(tasks: BoardCard[], task: BoardCard) {
-  let depth = 0;
+function ancestorIds(byId: Map<string, BoardCard>, task: BoardCard) {
+  const ancestors: string[] = [];
   const seen = new Set([task.id]);
-  let current = task;
-  while (current.parent_id) {
-    const parent = tasks.find(item => item.id === current.parent_id);
-    if (!parent || seen.has(parent.id)) break;
-    seen.add(parent.id);
-    depth += 1;
-    current = parent;
-    if (depth > 100) break;
+  let parentId = task.parent_id;
+  while (parentId && !seen.has(parentId)) {
+    seen.add(parentId);
+    ancestors.push(parentId);
+    parentId = byId.get(parentId)?.parent_id ?? null;
   }
-  return depth;
-}
-function subtreeMatches(tasks: BoardCard[], task: BoardCard, matches: (item: BoardCard) => boolean): boolean {
-  if (matches(task)) return true;
-  return tasks.some(child => child.parent_id === task.id && subtreeMatches(tasks, child, matches));
+  return ancestors;
 }
 function treeOrder(tasks: BoardCard[], roots: BoardCard[]) {
   // Pre-order walk with an explicit stack, never recursion, so deep trees
@@ -1160,37 +1162,31 @@ export function childRollupForOverview(childCounts: { parent_id: string; status:
 }
 
 export function roomBoardPage(login: string, data: MemberRoomBoard, project: string | null, feedback?: BoardFeedback, _viewerActor?: string, filters: BoardFilters = { q: "", status: "", owner: "", expanded: [] }) {
-  const { room, projects, tasks } = data;
+  const { room, projects, tasks, allTasks } = data;
   const closed = room.status === "closed";
   const canContent = room.role === "owner" || (room.grants ?? "").split(",").includes("content");
-  const formUrl = esc(roomBoardUrl(room.handle, project));
   const options = projectOptions(projects, project ?? "all");
   const names = new Map(projects.map(item => [item.id, item.name]));
   const states = [["open", "Open"], ["in_progress", "In progress"], ["review", "Review"], ["blocked", "Blocked"], ["complete", "Complete"]] as const;
-  const filtering = Boolean(filters.q || filters.status || filters.owner);
-  const matches = (task: BoardCard) => {
-    if (filters.q && !`${task.title} ${task.description}`.toLowerCase().includes(filters.q.toLowerCase())) return false;
+  const byId = new Map(allTasks.map(task => [task.id, task]));
+  const ancestors = new Map(allTasks.map(task => [task.id, ancestorIds(byId, task)]));
+  const focus = [...new Set(filters.expanded)].filter(id => byId.has(id));
+  const matchesFilters = (task: BoardCard) => {
     if (filters.status && task.status !== filters.status) return false;
     if (filters.owner && task.owner !== filters.owner) return false;
     return true;
   };
-  const expanded = new Set(filters.expanded);
-  const isVisible = (task: BoardCard) => {
-    if (!subtreeMatches(tasks, task, matches)) return false;
-    if (filtering) return true;
-    let current = task;
-    const seen = new Set([task.id]);
-    while (current.parent_id) {
-      if (!expanded.has(current.parent_id)) return false;
-      const parent = tasks.find(item => item.id === current.parent_id);
-      if (!parent || seen.has(parent.id)) return false;
-      seen.add(parent.id);
-      current = parent;
-    }
-    return true;
-  };
-  const visibleRoots = tasks.filter(task => !task.parent_id && isVisible(task));
-  const visibleTasks = treeOrder(tasks, visibleRoots).filter(isVisible);
+  const queryMatches = new Set<string>();
+  if (filters.q) for (const task of tasks) {
+    if (!`${task.title} ${task.description}`.toLowerCase().includes(filters.q.toLowerCase())) continue;
+    queryMatches.add(task.id);
+    for (const id of ancestors.get(task.id) ?? []) queryMatches.add(id);
+  }
+  const visibleTasks = tasks.filter(task => matchesFilters(task)
+    && (!filters.q || queryMatches.has(task.id))
+    && (!focus.length || focus.some(id => id === task.id || ancestors.get(task.id)?.includes(id))));
+  const taskIds = new Set(tasks.map(task => task.id));
+  const treeTasks = treeOrder(tasks, tasks.filter(task => !task.parent_id || !taskIds.has(task.parent_id)));
   const boardLink = (expand: string[]) => {
     const params = new URLSearchParams();
     if (project !== null) params.set("project", project);
@@ -1201,15 +1197,17 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
     const query = params.toString();
     return `${roomBoardUrl(room.handle)}${query ? `?${query}` : ""}`;
   };
-  const owners = [...new Map(tasks.filter(task => task.owner).map(task => [task.owner!, task.owner_name ?? task.owner!] as const))];
+  const formUrl = esc(boardLink(focus));
+  const owners = [...new Map(tasks.filter(task => !task.is_container && task.owner).map(task => [task.owner!, task.owner_name ?? task.owner!] as const))];
   const cardHtml = (task: MemberRoomBoard["tasks"][number]) => {
     const taskHref = `${roomTaskUrl(room.handle, task.id)}?from=board${project === null ? "" : `&project=${encodeURIComponent(project)}`}`;
     const hiddenTask = `<input type="hidden" name="task" value="${esc(task.id)}">`;
-    const depth = taskDepth(tasks, task);
+    const depth = ancestors.get(task.id)?.length ?? 0;
     const rollup = childRollupText(task);
-    const parent = task.parent_id ? tasks.find(item => item.id === task.parent_id) : null;
-    const children = tasks.filter(item => item.parent_id === task.id);
-    const isExpanded = expanded.has(task.id) || filtering;
+    const parent = task.parent_id ? byId.get(task.parent_id) : null;
+    const children = allTasks.filter(item => item.parent_id === task.id);
+    const isFocused = focus.includes(task.id);
+    const childOwners = task.is_container ? [...new Set(children.filter(child => !child.is_container && child.status === "in_progress" && child.owner).map(child => child.owner_name ?? child.owner!))] : [];
     const chips: string[] = [];
     if (project === null) chips.push(`<span class="chip">${esc(names.get(task.project_id ?? "") ?? "Unassigned")}</span>`);
     if (!task.is_container && (task.owner_name || task.owner)) chips.push(`<span class="chip owner" title="${esc(task.owner ?? "")}">${esc(task.owner_name ?? task.owner ?? "")}</span>`);
@@ -1254,20 +1252,21 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
               ${hiddenTask}
               <label>Move ${esc(task.title)} under <select name="parent">
                 <option value="">Root (no parent)</option>
-                ${tasks.filter(item => item.id !== task.id && !subtreeMatches(tasks, task, candidate => candidate.id === item.id)).map(item => `<option value="${esc(item.id)}"${item.id === task.parent_id ? " selected" : ""}>${esc(item.title)}</option>`).join("")}
+                ${tasks.filter(item => item.id !== task.id && !ancestors.get(item.id)?.includes(task.id)).map(item => `<option value="${esc(item.id)}"${item.id === task.parent_id ? " selected" : ""}>${esc(item.title)}</option>`).join("")}
               </select></label>
               <button class="sign-out" type="submit">Move in tree</button>
             </form></details>`);
     }
-    const toggle = children.length && !filtering
-      ? `<p class="tree-toggle">${isExpanded
-        ? `<a href="${esc(boardLink(filters.expanded.filter(id => id !== task.id)))}">Collapse (${children.length} ${children.length === 1 ? "child" : "children"})</a>`
-        : `<a href="${esc(boardLink([...filters.expanded, task.id]))}">Expand (${children.length} ${children.length === 1 ? "child" : "children"})</a>`}</p>`
+    const toggle = children.length
+      ? `<p class="tree-toggle">${isFocused
+        ? `<a href="${esc(boardLink([]))}">Show full board</a>`
+        : `<a href="${esc(boardLink([task.id]))}">Focus ${children.length} ${children.length === 1 ? "child" : "children"}</a>`}</p>`
       : "";
-    return `<li class="board-card${depth > 0 ? " child-card" : ""}" draggable="${closed || task.is_container ? "false" : "true"}" data-task="${esc(task.id)}" data-status="${esc(task.status)}" data-task-url="${esc(taskHref)}"${depth > 0 ? ` style="margin-left:${Math.min(depth, 5) * 1.25}rem"` : ""}>
-          ${depth > 0 ? `<p class="tree-parent">↳ under ${parent ? esc(parent.title) : "parent"}</p>` : ""}
+    return `<li class="board-card${depth > 0 ? " child-card" : ""}${task.is_container ? " container-card" : ""}" draggable="${closed || task.is_container ? "false" : "true"}" data-task="${esc(task.id)}" data-status="${esc(task.status)}" data-task-url="${esc(taskHref)}">
+          ${depth > 0 ? `<p class="tree-parent">Under ${parent ? `<a href="${esc(roomTaskUrl(room.handle, parent.id))}">${esc(parent.title)}</a>` : "parent task"}</p>` : ""}
           <a class="task-link" href="${esc(taskHref)}" title="${esc(task.title)}">${esc(task.title)}</a>
           ${rollup ? `<p class="tree-rollup"><strong>${esc(rollup)}</strong></p>` : ""}
+          ${childOwners.length ? `<p class="tree-parent">Working on children: ${childOwners.map(esc).join(", ")}</p>` : ""}
           ${toggle}
           ${chips.length ? `<div class="card-meta">${chips.join("")}</div>` : ""}
           ${actions.length ? `<div class="card-actions">${actions.join("")}</div>` : ""}
@@ -1285,7 +1284,7 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
           <option value=""${filters.status === "" ? " selected" : ""}>Any status</option>${states.map(([value, label]) => `<option value="${value}"${filters.status === value ? " selected" : ""}>${label}</option>`).join("")}</select>
         <label for="board-owner">Owner</label><select id="board-owner" name="owner">
           <option value=""${filters.owner === "" ? " selected" : ""}>Anyone</option>${owners.map(([actor, name]) => `<option value="${esc(actor)}"${filters.owner === actor ? " selected" : ""}>${esc(name)}</option>`).join("")}</select>
-        ${filters.expanded.map(id => `<input type="hidden" name="expand" value="${esc(id)}">`).join("")}
+        ${focus.map(id => `<input type="hidden" name="expand" value="${esc(id)}">`).join("")}
         <button class="sign-out" type="submit">Filter</button>
       </form>
       ${closed ? '<p>This room is closed. You can browse its board.</p>' : `<div class="board-actions">
@@ -1307,10 +1306,17 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
       </div>`}
     </div>
     ${feedback ? `<p class="form-error" role="alert">${esc(feedback.message)}</p>` : ""}
+    ${focus.length ? `<div class="board-focus"><strong>Showing ${focus.map(id => esc(byId.get(id)!.title)).join(", ")} and its children</strong><a href="${esc(boardLink([]))}">Show full board</a></div>` : ""}
+    <details class="board-tree"><summary>Ticket tree</summary>
+      <ul class="board-tree-list">${treeTasks.map(task => `<li style="padding-inline-start:${Math.min(ancestors.get(task.id)?.length ?? 0, 5) * .85}rem"><a href="${esc(roomTaskUrl(room.handle, task.id))}">${esc(task.title)}</a><span class="tag">${esc(statusLabel(task.status))}</span>${task.child_counts.total ? `<a href="${esc(boardLink([task.id]))}">Focus children</a>` : ""}</li>`).join("")}</ul>
+    </details>
+    <p class="hint">Lane counts show work tickets and container summaries separately.</p>
     <div class="board-columns"${canContent && !closed ? ' data-can-status="1"' : ""}>${states.map(([state, label]) => {
       const cards = visibleTasks.filter(task => task.status === state);
+      const summaries = cards.filter(task => task.is_container).length;
+      const work = cards.length - summaries;
       return `<section class="board-column ${state}" data-lane="${state}" aria-labelledby="column-${state}">
-        <div class="column-title"><h2 id="column-${state}">${label}</h2><span class="group-count">${cards.length}</span></div>
+        <div class="column-title"><h2 id="column-${state}">${label}</h2><div class="board-counts"><span class="group-count">${work} ${work === 1 ? "task" : "tasks"}</span>${summaries ? `<span class="group-count">${summaries} ${summaries === 1 ? "container" : "containers"}</span>` : ""}</div></div>
         ${cards.length ? `<ul class="board-cards" role="list">${cards.map(cardHtml).join("")}</ul>` : '<p class="board-empty">No tasks here yet</p>'}
       </section>`;
     }).join("")}</div>

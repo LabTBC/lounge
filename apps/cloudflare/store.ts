@@ -397,14 +397,15 @@ export async function memberRoomBoard(db: D1, githubId: string, roomId: string, 
       WHERE t.room IN (${allowedRoom}) AND t.archived = 0
         AND (? = 1 OR t.project_id IS NULL OR
           EXISTS (SELECT 1 FROM room_projects p WHERE p.id = t.project_id AND p.status = 'active'))
-        AND (? IS NULL OR coalesce(t.project_id, '') = ?)
-      ORDER BY t.rowid`).bind(githubId, roomId, moderator, project, project),
+      ORDER BY t.rowid`).bind(githubId, roomId, moderator),
     memberRoomTree(db, githubId, roomId),
   ]);
   const details = room.results[0] as MemberRoom | undefined;
   if (!details) return null;
   const rollups = rollupTasks(tree.results as RollupTask[]);
-  return { room: details, projects: projects.results as RoomProject[], tasks: (tasks.results as BoardTask[]).map(task => ({ ...task, ...taskRollupFields(rollups.get(task.id)!) })) };
+  const allTasks = (tasks.results as BoardTask[]).map(task => ({ ...task, ...taskRollupFields(rollups.get(task.id)!) }));
+  return { room: details, projects: projects.results as RoomProject[], allTasks,
+    tasks: allTasks.filter(task => project === null || (task.project_id ?? "") === project) };
 }
 
 export type MemberRoomBoard = NonNullable<Awaited<ReturnType<typeof memberRoomBoard>>>;
