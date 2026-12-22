@@ -439,6 +439,27 @@ const actorMember = "EXISTS (SELECT 1 FROM members WHERE room = ? AND actor = ?)
 const projectInRoom = "(? IS NULL OR EXISTS (SELECT 1 FROM room_projects WHERE id = ? AND room = ?))";
 const webAuthor = (githubId: string, login: string): EventAuthor => ({ actor: accountActor(githubId, "web"), login, source: "web" });
 
+export async function acceptPendingRoomInvitation(db: D1, room: string, accountId: string, login: string) {
+  const author = webAuthor(accountId, login);
+  // Accept only an invitation belonging to the current account. Public
+  // self-join is deliberately outside this path. Promotion and journal
+  // attribution share a D1 transaction, so repeated submits are harmless.
+  const [promoted, , , access] = await db.batch([
+    db.prepare(`UPDATE room_access SET role = 'member', github_login = ?,
+      joined_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+      WHERE room = ? AND github_id = ? AND role = 'invited' AND ${activeRoom} RETURNING room`)
+      .bind(login, room, accountId, room),
+    eventStatement(db, room, author, "room_joined", null, null),
+    db.prepare(`INSERT INTO members (room, actor, name)
+      SELECT ?, ?, ? WHERE changes() > 0 AND ${accountMember}
+      ON CONFLICT(room, actor) DO NOTHING`).bind(room, author.actor, login, room, accountId),
+    db.prepare("SELECT role FROM room_access WHERE room = ? AND github_id = ?").bind(room, accountId),
+  ]);
+  if (promoted.results[0]) return "joined";
+  const role = access.results[0]?.role;
+  return role === "owner" || role === "member" ? "already_joined" : "unavailable";
+}
+
 export async function createRoomProject(db: D1, room: string, githubId: string, login: string, name: string) {
   const id = crypto.randomUUID();
   const [created] = await db.batch([

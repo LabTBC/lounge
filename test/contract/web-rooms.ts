@@ -115,6 +115,7 @@ export async function verifyWebRooms(origin: string) {
   const invitationGroup = /<section class="room-group invitations"[^>]*>([\s\S]*?)<\/section>/.exec(rooms)?.[1];
   assert.ok(invitationGroup);
   assert.match(invitationGroup, /Invitations[\s\S]*1 pending[\s\S]*href="\/rooms\/web-invited"[\s\S]*Invited room/);
+  assert.match(invitationGroup, /action="\/rooms\/web-invited\?accept-invitation=1"[\s\S]*aria-label="Accept invitation to Invited room"/);
   assert.doesNotMatch(groups.map(group => group[2]).join(""), /Invited room/);
   assert.doesNotMatch(rooms, /Private goal|Unrelated room|Lounge demo/);
   assert.match(rooms, /href="\/rooms\/new\/">Create room/);
@@ -348,7 +349,7 @@ export async function verifyWebRooms(origin: string) {
   };
   assert.match(await loadBoard(boardPath), /Unassigned[\s\S]*Confirm &\#60;release&\#62;/);
   const invitation = "/rooms/web-invited";
-  const accept = (credential: string, source = origin) => call(invitation, {
+  const accept = (credential: string, source = origin) => call(invitation + "?accept-invitation=1", {
     method: "POST", headers: { Origin: source, Cookie: credential }, body: new URLSearchParams({ action: "join" }),
   });
   assert.equal((await callWith(invitation + "/board", cookie)).status, 404);
@@ -363,6 +364,9 @@ export async function verifyWebRooms(origin: string) {
   const accepted = await accept(cookie);
   assert.equal(accepted.status, 303);
   assert.equal(accepted.headers.get("Location"), invitation + "?joined=1");
+  const repeated = await accept(cookie);
+  assert.equal(repeated.status, 200);
+  assert.match(await repeated.text(), /already joined this room/);
   const joinedRoom = await (await callWith(invitation + "?joined=1", cookie)).text();
   assert.match(joinedRoom, /Your brief for this room[\s\S]*Private goal[\s\S]*Product requirement[\s\S]*Draft the first version of the guide[\s\S]*Expected output[\s\S]*A draft guide, posted in the room journal[\s\S]*Background[\s\S]*Out of scope[\s\S]*Done looks like[\s\S]*Your role in this room[\s\S]*Contributor[\s\S]*Pick a first task/);
   assert.match(joinedRoom, /href="\/rooms\/web-invited\/tasks\/web-open-task"/);
