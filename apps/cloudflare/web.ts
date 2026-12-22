@@ -150,13 +150,24 @@ async function handleBoard(request: Request, url: URL, db: D1, room: string, git
     description: formText(form, "description"), project: formText(form, "project") };
   const fail = (message: string, status: number) => roomBoardPage(login, board, project, { ...draft, message, status }, actor, filters);
   const handle = board.room.handle;
-  const boardRedirect = (expand?: string) => {
+  const contextParams = () => {
     const params = new URLSearchParams();
     if (project !== null) params.set("project", project);
     if (filters.q) params.set("q", filters.q);
     if (filters.status) params.set("status", filters.status);
     if (filters.owner) params.set("owner", filters.owner);
     if (filters.tag) params.set("tag", filters.tag);
+    for (const id of filters.expanded) params.append("expand", id);
+    return params;
+  };
+  const contextQuery = contextParams().toString();
+  const formUrl = `${roomBoardUrl(handle)}${contextQuery ? `?${contextQuery}` : ""}`;
+  const boardRedirect = (expand?: string) => {
+    const params = contextParams();
+    if (project !== null) params.set("project", project);
+    if (filters.q) params.set("q", filters.q);
+    if (filters.status) params.set("status", filters.status);
+    if (filters.owner) params.set("owner", filters.owner);
     if (expand) params.append("expand", expand);
     const query = params.toString();
     return redirect(`${roomBoardUrl(handle)}${query ? `?${query}` : ""}`);
@@ -192,7 +203,7 @@ async function handleBoard(request: Request, url: URL, db: D1, room: string, git
       : action === "task_unblock" ? await unblockBoardTask(db, room, githubId, login, task, draft.description)
       : await statusBoardTask(db, room, githubId, login, task, action === "task_block" ? "blocked" : "review", draft.description);
     if (!updated) return fail("The task changed before it could be updated. Refresh the board to see its current state.", 409);
-    return redirect(roomBoardUrl(handle, project));
+    return boardRedirect();
   }
   if (action === "create_project") {
     if (!draft.name || draft.name.length > 100) return fail("Enter a project name with 1 to 100 characters.", 400);
@@ -204,7 +215,7 @@ async function handleBoard(request: Request, url: URL, db: D1, room: string, git
   if (action === "create_task") {
     if (!draft.title) return fail("Enter a task title.", 400);
     const created = await createBoardTask(db, room, githubId, login, draft.title, draft.description, assignedProject?.id ?? null);
-    return created ? redirect(roomBoardUrl(handle, project === null ? null : draft.project))
+    return created ? boardRedirect()
       : fail("The room or project changed. Refresh the board and try again.", 409);
   }
   if (action === "move_task") {
@@ -212,14 +223,14 @@ async function handleBoard(request: Request, url: URL, db: D1, room: string, git
     if (!task) return fail("Choose a task to move.", 400);
     const alreadyAssigned = board.tasks.some(item => item.id === task && item.project_id === (assignedProject?.id ?? null));
     if (alreadyAssigned || await moveBoardTask(db, room, githubId, login, task, assignedProject)) {
-      return redirect(roomBoardUrl(handle, project));
+      return boardRedirect();
     }
     return fail("The task could not be moved. Refresh the board and try again.", 409);
   }
   if (action === "archive_task") {
     const task = formText(form, "task");
     if (!task) return fail("Choose a task to archive.", 400);
-    if (await archiveBoardTask(db, room, githubId, login, task)) return redirect(roomBoardUrl(handle, project));
+    if (await archiveBoardTask(db, room, githubId, login, task)) return boardRedirect();
     return fail("The task could not be archived. Refresh the board and try again.", 409);
   }
   if (action === "create_child") {

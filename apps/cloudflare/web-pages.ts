@@ -1214,7 +1214,14 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
   };
   const owners = [...new Map(tasks.filter(task => task.owner).map(task => [task.owner!, task.owner_name ?? task.owner!] as const))];
   const cardHtml = (task: MemberRoomBoard["tasks"][number]) => {
-    const taskHref = `${roomTaskUrl(room.handle, task.id)}?from=board${project === null ? "" : `&project=${encodeURIComponent(project)}`}`;
+    const taskParams = new URLSearchParams({ from: "board" });
+    if (project !== null) taskParams.set("project", project);
+    if (filters.q) taskParams.set("q", filters.q);
+    if (filters.status) taskParams.set("status", filters.status);
+    if (filters.owner) taskParams.set("owner", filters.owner);
+    if (filters.tag) taskParams.set("tag", filters.tag);
+    for (const id of filters.expanded) taskParams.append("expand", id);
+    const taskHref = `${roomTaskUrl(room.handle, task.id)}?${taskParams}`;
     const hiddenTask = `<input type="hidden" name="task" value="${esc(task.id)}">`;
     const depth = taskDepth(tasks, task);
     const rollup = childRollupText(tasks, task.id);

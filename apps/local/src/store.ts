@@ -285,7 +285,7 @@ room, name, goal, a["product-requirement"], a["expected-output"], a.background, 
           AND (? IS NULL OR EXISTS (SELECT 1 FROM task_tags tt WHERE tt.room = tasks.room AND tt.task = tasks.id AND tt.tag = ?))
           ORDER BY rowid LIMIT ? OFFSET ?`, room, a.archived === true ? 1 : 0, a.status ?? null, a.status ?? null,
           a.owner ?? null, a.owner ?? null, a.query ?? null, a.query ?? null, a.tag ?? null, a.tag ?? null,
-          a.parent !== undefined ? 1000 : Number(a.limit ?? 100), a.parent !== undefined ? 0 : Number(a.offset ?? 0)) as Task[];
+          a.parent !== undefined ? -1 : Number(a.limit ?? 100), a.parent !== undefined ? 0 : Number(a.offset ?? 0)) as Task[];
         const parentMap = new Map((all("SELECT id, parent_id FROM tasks WHERE room = ?", room) as { id: string; parent_id: string | null }[]).map(r => [r.id, r.parent_id ?? null]));
         const depthFor = (id: string) => {
           let depth = 0;
@@ -301,7 +301,11 @@ room, name, goal, a["product-requirement"], a["expected-output"], a.background, 
         const enriched = rows.map(row => ({ ...row, tags: tagsFor(row.id), parent_id: row.parent_id ?? null, is_container: Boolean(row.is_container), depth: depthFor(row.id) }));
         if (a.parent !== undefined) {
           const maxDepth = Number((a as Record<string, unknown>).depth ?? 3);
-          if (a.parent === "root") return { tasks: enriched.filter(row => row.parent_id === null) };
+          if (a.parent === "root") {
+            const offset = Number(a.offset ?? 0);
+            const limit = Number(a.limit ?? 100);
+            return { tasks: enriched.filter(row => row.parent_id === null).slice(offset, offset + limit) };
+          }
           const parentRow = taskById(a.parent);
           if (!parentRow) throw new LoungeError("not_found", `Parent task ${a.parent} was not found in ${room}`);
           const relativeDepth = (row: Task) => {
@@ -470,6 +474,9 @@ room, name, goal, a["product-requirement"], a["expected-output"], a.background, 
         const isContainer = (a as Record<string, unknown>)["is-container"];
         const requestedTags = a.tags === undefined ? undefined : normalizeTaskTags(a.tags, true);
         const existingTags = tagsFor(task);
+        if (requestedTags !== undefined && isContainer === undefined && title === undefined && description === undefined && JSON.stringify(existingTags) === JSON.stringify(requestedTags)) {
+          return enrichTask(currentTask as Task);
+        }
         if (isContainer !== undefined) {
           if (currentTask?.status !== "open" || currentTask?.owner) {
             throw new LoungeError("invalid_request", "is-container can only change while a task is open and unowned");
@@ -505,7 +512,7 @@ room, name, goal, a["product-requirement"], a["expected-output"], a.background, 
           run("UPDATE tasks SET archived = 1 WHERE room = ? AND id = ? AND archived = 0", room, descendant.id);
         }
         event(room, task, actor, "task_archived", descendants.length ? `Archived ${descendants.length} descendant(s)` : null);
-        return get("SELECT * FROM tasks WHERE id = ?", task);
+        return enrichTask(get<Task>("SELECT * FROM tasks WHERE id = ?", task)!);
       }
       case "task_restore": {
         const result = run("UPDATE tasks SET archived = 0 WHERE room = ? AND id = ? AND archived = 1", room, task);
@@ -514,7 +521,7 @@ room, name, goal, a["product-requirement"], a["expected-output"], a.background, 
           run("UPDATE tasks SET archived = 0 WHERE room = ? AND id = ? AND archived = 1", room, descendant.id);
         }
         event(room, task, actor, "task_restored", null);
-        return get("SELECT * FROM tasks WHERE id = ?", task);
+        return enrichTask(get<Task>("SELECT * FROM tasks WHERE id = ?", task)!);
       }
       case "task_delete": {
         const kids = childrenOf(task);
@@ -582,20 +589,20 @@ room, name, goal, a["product-requirement"], a["expected-output"], a.background, 
         } else {
           reopenAncestors(reviewed, task);
         }
-        return get("SELECT * FROM tasks WHERE id = ?", task);
+        return enrichTask(get<Task>("SELECT * FROM tasks WHERE id = ?", task)!);
       }
       case "task_unblock": {
         const result = run("UPDATE tasks SET status = 'open', owner = NULL WHERE room = ? AND id = ? AND status = 'blocked' AND owner IS NULL AND archived = 0", room, task);
         if (!result.changes) throw new LoungeError("conflict", "Only an unarchived blocked task can be unblocked");
         event(room, task, actor, "task_unblocked", message);
-        return get("SELECT * FROM tasks WHERE id = ?", task);
+        return enrichTask(get<Task>("SELECT * FROM tasks WHERE id = ?", task)!);
       }
       case "task_claim": {
         const claimedAt = new Date().toISOString();
         const result = run("UPDATE tasks SET owner = ?, status = 'in_progress', claimed_at = ?, last_activity_at = ? WHERE id = ? AND owner IS NULL AND status = 'open' AND archived = 0", actor, claimedAt, claimedAt, task);
         if (!result.changes) throw new LoungeError("conflict", "Task is already claimed or complete");
         event(room, task, actor, "task_claimed");
-        return { ...get("SELECT * FROM tasks WHERE id = ?", task),
+        return { ...enrichTask(get<Task>("SELECT * FROM tasks WHERE id = ?", task)!),
           room_context: { goal: currentRoom.goal, context: currentRoom.context } };
       }
       case "task_takeover": {
@@ -643,7 +650,7 @@ room, name, goal, a["product-requirement"], a["expected-output"], a.background, 
       default:
         throw new LoungeError("invalid_request", "Unknown operation");
     }
-    return get("SELECT * FROM tasks WHERE id = ?", task);
+    return enrichTask(get<Task>("SELECT * FROM tasks WHERE id = ?", task)!);
   }
 
   return { execute: db.transaction(execute).immediate, close: () => db.close() };

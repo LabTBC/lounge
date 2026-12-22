@@ -159,7 +159,10 @@ export function validate(method: string, input: unknown) {
   }
   if (method === "task_list" && args.tag !== undefined) {
     const parsed = normalizeTaskTags(args.tag, false);
-    if (parsed.length !== 1 || parsed[0] !== args.tag.trim().toLowerCase()) throw new LoungeError("invalid_request", "Use one exact task tag");
+    if (parsed.length !== 1) throw new LoungeError("invalid_request", "Use one exact task tag");
+    // Pass the canonical spelling to both stores so filtering is identical to
+    // create/update tag handling (including surrounding whitespace).
+    args.tag = parsed[0];
   }
   if (method === "task_list" && ((args.query?.length ?? 0) > 200 || (args.limit !== undefined && (!/^\d+$/.test(args.limit) || Number(args.limit) < 1 || Number(args.limit) > 100)) || (args.offset !== undefined && (!/^\d+$/.test(args.offset) || Number(args.offset) > 10000)) || (args.depth !== undefined && (!/^\d+$/.test(args.depth) || Number(args.depth) > 100)))) throw new LoungeError("invalid_request", "Use a query of at most 200 characters, limit 1–100, offset 0–10000, and depth 0–100");
   if (method === "task_create" && args.tags !== undefined) normalizeTaskTags(args.tags, false);
