@@ -474,9 +474,6 @@ room, name, goal, a["product-requirement"], a["expected-output"], a.background, 
         const isContainer = (a as Record<string, unknown>)["is-container"];
         const requestedTags = a.tags === undefined ? undefined : normalizeTaskTags(a.tags, true);
         const existingTags = tagsFor(task);
-        if (requestedTags !== undefined && isContainer === undefined && title === undefined && description === undefined && JSON.stringify(existingTags) === JSON.stringify(requestedTags)) {
-          return enrichTask(currentTask as Task);
-        }
         if (isContainer !== undefined) {
           if (currentTask?.status !== "open" || currentTask?.owner) {
             throw new LoungeError("invalid_request", "is-container can only change while a task is open and unowned");
@@ -492,6 +489,9 @@ room, name, goal, a["product-requirement"], a["expected-output"], a.background, 
         }
         const creator = get<{ actor: string }>("SELECT actor FROM activity WHERE room = ? AND task = ? AND kind = 'task_created' ORDER BY id LIMIT 1", room, task);
         if (currentTask?.archived || !((currentTask?.status === "open" && !currentTask.owner && creator?.actor === actor) || (currentTask?.status === "in_progress" && currentTask.owner === actor))) throw new LoungeError("conflict", "Only the author of an open task or the current claimant can edit it");
+        if (requestedTags !== undefined && isContainer === undefined && title === undefined && description === undefined && JSON.stringify(existingTags) === JSON.stringify(requestedTags)) {
+          return enrichTask(currentTask as Task);
+        }
         run("UPDATE tasks SET title = coalesce(?, title), description = coalesce(?, description) WHERE room = ? AND id = ?", title ?? null, description ?? null, room, task);
         if (requestedTags !== undefined && JSON.stringify(existingTags) !== JSON.stringify(requestedTags)) {
           setTags(task, requestedTags);
@@ -615,7 +615,7 @@ room, name, goal, a["product-requirement"], a["expected-output"], a.background, 
         const result = run("UPDATE tasks SET owner = ?, status = 'in_progress', claimed_at = ?, last_activity_at = ? WHERE id = ? AND owner = ? AND status = 'in_progress' AND archived = 0", actor, claimedAt, claimedAt, task, currentTask.owner);
         if (!result.changes) throw new LoungeError("conflict", "Task claim changed; retry after reloading");
         event(room, task, actor, "task_taken_over", message);
-        return { ...get("SELECT * FROM tasks WHERE id = ?", task), room_context: { goal: currentRoom.goal, context: currentRoom.context } };
+        return { ...enrichTask(get<Task>("SELECT * FROM tasks WHERE id = ?", task)!), room_context: { goal: currentRoom.goal, context: currentRoom.context } };
       }
       case "task_release":
       case "task_status": {

@@ -1516,9 +1516,6 @@ export async function execute(
       const isContainer = (a as Record<string, unknown>)["is-container"];
       const requestedTags = a.tags === undefined ? undefined : normalizeTaskTags(a.tags, true);
       const existingTags = await tagsFor(task);
-      if (requestedTags !== undefined && isContainer === undefined && title === undefined && description === undefined && JSON.stringify(existingTags) === JSON.stringify(requestedTags)) {
-        return await enrichTask(currentTask as TaskRow);
-      }
       if (isContainer !== undefined) {
         // Changing container/work is only allowed while open and unowned.
         if (currentTask?.status !== "open" || currentTask?.owner) {
@@ -1540,6 +1537,15 @@ export async function execute(
           ]);
         }
         return await enrichTask(row);
+      }
+      const editable = await sql(`SELECT 1 FROM tasks
+        WHERE room = ? AND id = ? AND archived = 0 AND status IN ('open', 'in_progress') AND
+        (? = 1 OR (status = 'in_progress' AND owner = ?) OR (status = 'open' AND owner IS NULL AND
+          EXISTS (SELECT 1 FROM activity a WHERE a.room = tasks.room AND a.task = tasks.id AND a.kind = 'task_created' AND a.actor = ?)))
+        AND ${active} AND ${member}`, room, task, can("content") ? 1 : 0, actor, actor, room, room, actor).first();
+      if (!editable) return rejected("Task cannot be edited in its current state or by this participant");
+      if (requestedTags !== undefined && isContainer === undefined && title === undefined && description === undefined && JSON.stringify(existingTags) === JSON.stringify(requestedTags)) {
+        return await enrichTask(currentTask as TaskRow);
       }
       const [updated] = await db.batch([
         sql(`UPDATE tasks SET title = coalesce(?, title), description = coalesce(?, description)

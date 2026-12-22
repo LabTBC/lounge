@@ -162,12 +162,10 @@ async function handleBoard(request: Request, url: URL, db: D1, room: string, git
   };
   const contextQuery = contextParams().toString();
   const formUrl = `${roomBoardUrl(handle)}${contextQuery ? `?${contextQuery}` : ""}`;
-  const boardRedirect = (expand?: string) => {
+  const boardRedirect = (expand?: string, projectOverride?: string) => {
     const params = contextParams();
-    if (project !== null) params.set("project", project);
-    if (filters.q) params.set("q", filters.q);
-    if (filters.status) params.set("status", filters.status);
-    if (filters.owner) params.set("owner", filters.owner);
+    if (projectOverride !== undefined) params.set("project", projectOverride);
+    else if (project !== null) params.set("project", project);
     if (expand) params.append("expand", expand);
     const query = params.toString();
     return redirect(`${roomBoardUrl(handle)}${query ? `?${query}` : ""}`);
@@ -208,7 +206,7 @@ async function handleBoard(request: Request, url: URL, db: D1, room: string, git
   if (action === "create_project") {
     if (!draft.name || draft.name.length > 100) return fail("Enter a project name with 1 to 100 characters.", 400);
     const id = await createRoomProject(db, room, githubId, login, draft.name);
-    return id ? redirect(roomBoardUrl(handle, id)) : fail("The project could not be created. Try a different project name.", 409);
+    return id ? boardRedirect(undefined, id) : fail("The project could not be created. Try a different project name.", 409);
   }
   const assignedProject = board.projects.find(item => item.id === draft.project) ?? null;
   if (draft.project && !assignedProject) return fail("Choose a project in this room.", 400);

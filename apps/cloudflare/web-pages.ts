@@ -684,7 +684,7 @@ export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, 
       <input type="hidden" name="action" value="edit_task">
       <label for="task-edit-title">Title</label><input id="task-edit-title" name="title" required maxlength="200" value="${esc(task.title)}">
       <label for="task-edit-description">Description <span class="optional">Markdown supported</span></label><textarea id="task-edit-description" name="description" rows="4" maxlength="4000">${esc(task.description)}</textarea>
-      <label for="task-edit-tags">Tags <span class="optional">Comma-separated lowercase slugs; empty clears</span></label><input id="task-edit-tags" name="tags" maxlength="659" pattern="[a-z0-9][a-z0-9-]{0,31}(,[a-z0-9][a-z0-9-]{0,31})*" value="${esc(task.tags.join(","))}">
+      <label for="task-edit-tags">Tags <span class="optional">Comma-separated slugs; empty clears</span></label><input id="task-edit-tags" name="tags" maxlength="659" value="${esc(task.tags.join(","))}">
       <button class="primary" type="submit">Save task</button></form>`);
     if (task.status === "in_progress" && task.owner && task.owner === task.viewer_actor) {
       taskActions.push(`<form method="post" action="${esc(taskPostUrl)}"><input type="hidden" name="action" value="task_submit">
@@ -1172,7 +1172,15 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
   const { room, projects, tasks } = data;
   const closed = room.status === "closed";
   const canContent = room.role === "owner" || (room.grants ?? "").split(",").includes("content");
-  const formUrl = esc(roomBoardUrl(room.handle, project));
+  const contextParams = new URLSearchParams();
+  if (project !== null) contextParams.set("project", project);
+  if (filters.q) contextParams.set("q", filters.q);
+  if (filters.status) contextParams.set("status", filters.status);
+  if (filters.owner) contextParams.set("owner", filters.owner);
+  if (filters.tag) contextParams.set("tag", filters.tag);
+  for (const id of filters.expanded) contextParams.append("expand", id);
+  const contextQuery = contextParams.toString();
+  const formUrl = esc(`${roomBoardUrl(room.handle)}${contextQuery ? `?${contextQuery}` : ""}`);
   const options = projectOptions(projects, project ?? "all");
   const names = new Map(projects.map(item => [item.id, item.name]));
   const states = [["open", "Open"], ["in_progress", "In progress"], ["review", "Review"], ["blocked", "Blocked"], ["complete", "Complete"]] as const;
