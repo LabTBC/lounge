@@ -1547,16 +1547,19 @@ export async function execute(
       if (requestedTags !== undefined && isContainer === undefined && title === undefined && description === undefined && JSON.stringify(existingTags) === JSON.stringify(requestedTags)) {
         return await enrichTask(currentTask as TaskRow);
       }
-      const [updated] = await db.batch([
-        sql(`UPDATE tasks SET title = coalesce(?, title), description = coalesce(?, description)
-          WHERE room = ? AND id = ? AND archived = 0 AND status IN ('open', 'in_progress') AND
-          (? = 1 OR (status = 'in_progress' AND owner = ?) OR (status = 'open' AND owner IS NULL AND
-            EXISTS (SELECT 1 FROM activity a WHERE a.room = tasks.room AND a.task = tasks.id AND a.kind = 'task_created' AND a.actor = ?)))
-          AND ${active} AND ${member} RETURNING *`, title ?? null, description ?? null, room, task, can("content") ? 1 : 0, actor, actor, room, room, actor),
-        eventSql("task_updated", task, "Task content updated"),
-      ]);
-      const row = updated.results[0] as TaskRow | undefined;
-      if (!row) return rejected("Task cannot be edited in its current state or by this participant");
+      let row = currentTask as TaskRow;
+      if (title !== undefined || description !== undefined) {
+        const [updated] = await db.batch([
+          sql(`UPDATE tasks SET title = coalesce(?, title), description = coalesce(?, description)
+            WHERE room = ? AND id = ? AND archived = 0 AND status IN ('open', 'in_progress') AND
+            (? = 1 OR (status = 'in_progress' AND owner = ?) OR (status = 'open' AND owner IS NULL AND
+              EXISTS (SELECT 1 FROM activity a WHERE a.room = tasks.room AND a.task = tasks.id AND a.kind = 'task_created' AND a.actor = ?)))
+            AND ${active} AND ${member} RETURNING *`, title ?? null, description ?? null, room, task, can("content") ? 1 : 0, actor, actor, room, room, actor),
+          eventSql("task_updated", task, "Task content updated"),
+        ]);
+        row = updated.results[0] as TaskRow;
+        if (!row) return rejected("Task cannot be edited in its current state or by this participant");
+      }
       if (requestedTags !== undefined && JSON.stringify(existingTags) !== JSON.stringify(requestedTags)) {
         await db.batch([
           sql("DELETE FROM task_tags WHERE room = ? AND task = ?", room, task),

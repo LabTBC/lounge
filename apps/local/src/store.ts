@@ -492,12 +492,14 @@ room, name, goal, a["product-requirement"], a["expected-output"], a.background, 
         if (requestedTags !== undefined && isContainer === undefined && title === undefined && description === undefined && JSON.stringify(existingTags) === JSON.stringify(requestedTags)) {
           return enrichTask(currentTask as Task);
         }
-        run("UPDATE tasks SET title = coalesce(?, title), description = coalesce(?, description) WHERE room = ? AND id = ?", title ?? null, description ?? null, room, task);
+        if (title !== undefined || description !== undefined) {
+          run("UPDATE tasks SET title = coalesce(?, title), description = coalesce(?, description) WHERE room = ? AND id = ?", title ?? null, description ?? null, room, task);
+          event(room, task, actor, "task_updated", "Task content updated");
+        }
         if (requestedTags !== undefined && JSON.stringify(existingTags) !== JSON.stringify(requestedTags)) {
           setTags(task, requestedTags);
           event(room, task, actor, "task_tags_changed", requestedTags.join(", "));
         }
-        event(room, task, actor, "task_updated", "Task content updated");
         return enrichTask(get<Task>("SELECT * FROM tasks WHERE id = ?", task)!);
       }
       case "task_archive": {

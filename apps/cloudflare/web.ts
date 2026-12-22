@@ -10,7 +10,8 @@ import { createInvitationDiagnostics, writeInvitationLog, type InvitationLogWrit
 import { archiveBoardTask, createBoardTask, createRoomProject, claimBoardTask, execute, findRoomHandle, joinableRoom, memberRooms, memberRoomArchive, memberRoomBoard, memberRoomDetail, memberRoomKnowledge, memberRoomTask, moveBoardTask, noteRoomTask, ownerRoomSettings, pendingRoomInvitations, previewRoomInviteLink, publicRooms, redeemRoomInviteLink, restoreBoardTask, reviewRoomTask, roomInviteLinks, roomMembershipRoster, setBoardTaskStatus, statusBoardTask, unblockBoardTask, type BoardStatus, type D1 } from "./store";
 import { accountPage, createRoomPage, createRoomPath, docsPage, inviteAcceptPage, inviteLinkCreatedPage, inviteSignInPage, linkConfirmPage,
   linkStartPage, policyPage, roomArchivePage, roomArchiveUrl, roomJoinPage, roomMembersPage, roomBoardPage, roomBoardUrl, roomKnowledgePage,
-  roomKnowledgeUrl, roomPage, roomSettingsPage, roomTaskPage, roomsPage, signInChoicePage, webMessage, type RoomDraft } from "./web-pages";
+  roomKnowledgeUrl, roomPage, roomSettingsPage, roomTaskPage, roomsPage, signInChoicePage, webMessage,
+  type RoomDraft, type TaskBoardContext } from "./web-pages";
 
 // Loaded lazily so unit tests that import the web graph never parse markdown;
 // the wrangler Text rule bundles docs/README.md into the Worker as text.
@@ -711,6 +712,24 @@ export async function handleWeb(
       try { id = decodeURIComponent(taskId); } catch { return unavailable(); }
       const task = await memberRoomTask(db, githubId, room.id, id);
       if (!task) return unavailable();
+      const taskContext: TaskBoardContext = {
+        fromBoard: url.searchParams.get("from") === "board",
+        project: url.searchParams.has("project") ? url.searchParams.get("project") : null,
+        q: url.searchParams.get("q") ?? "",
+        status: url.searchParams.get("status") ?? "",
+        owner: url.searchParams.get("owner") ?? "",
+        tag: url.searchParams.get("tag")?.trim().toLowerCase() ?? "",
+        expanded: url.searchParams.getAll("expand"),
+      };
+      const taskParams = new URLSearchParams();
+      if (taskContext.fromBoard) taskParams.set("from", "board");
+      if (taskContext.project !== null) taskParams.set("project", taskContext.project);
+      if (taskContext.q) taskParams.set("q", taskContext.q);
+      if (taskContext.status) taskParams.set("status", taskContext.status);
+      if (taskContext.owner) taskParams.set("owner", taskContext.owner);
+      if (taskContext.tag) taskParams.set("tag", taskContext.tag);
+      for (const expanded of taskContext.expanded) taskParams.append("expand", expanded);
+      const taskPageUrl = `/rooms/${encodeURIComponent(room.handle)}/tasks/${encodeURIComponent(id)}${taskParams.size ? `?${taskParams}` : ""}`;
       const actor = accountActor(githubId, "web");
       if (request.method === "POST") {
         const form = await request.formData().catch(() => null);
@@ -731,7 +750,7 @@ export async function handleWeb(
             if (!(error instanceof LoungeError)) throw error;
             return webMessage("Task could not be edited", error.message, error.code === "forbidden" ? 403 : 400, login);
           }
-          return redirect(`/rooms/${encodeURIComponent(room.handle)}/tasks/${encodeURIComponent(id)}${url.search}`);
+          return redirect(taskPageUrl);
         }
         if (action === "create_child") {
           const title = formText(form ?? new FormData(), "title");
@@ -744,7 +763,7 @@ export async function handleWeb(
             if (!(error instanceof LoungeError)) throw error;
             return webMessage("Child task could not be created", error.message, 400, login);
           }
-          return redirect(`/rooms/${encodeURIComponent(room.handle)}/tasks/${encodeURIComponent(id)}${url.search}#task-children`);
+          return redirect(`${taskPageUrl}#task-children`);
         }
         if (action === "move_parent") {
           const parent = formText(form ?? new FormData(), "parent");
@@ -755,13 +774,13 @@ export async function handleWeb(
             if (!(error instanceof LoungeError)) throw error;
             return webMessage("Task could not be moved", error.message, 400, login);
           }
-          return redirect(`/rooms/${encodeURIComponent(room.handle)}/tasks/${encodeURIComponent(id)}${url.search}`);
+          return redirect(taskPageUrl);
         }
         if (action === "note") {
           if (!message || message.length > 4000) return webMessage("Note could not be saved", "Enter a note of up to 4,000 characters.", 400, login);
           const saved = await noteRoomTask(db, githubId, login, room.id, id, message);
           if (!saved) return webMessage("Note could not be saved", "The task or room may be closed or unavailable.", 409, login);
-          return redirect(`/rooms/${encodeURIComponent(room.handle)}/tasks/${encodeURIComponent(id)}${url.search}#task-history`);
+          return redirect(`${taskPageUrl}#task-history`);
         }
         if (action === "task_submit" || action === "task_block" || action === "task_unblock") {
           const description = formText(form ?? new FormData(), "description");
@@ -774,7 +793,7 @@ export async function handleWeb(
           const updated = action === "task_unblock" ? await unblockBoardTask(db, room.id, githubId, login, id, description)
             : await statusBoardTask(db, room.id, githubId, login, id, action === "task_block" ? "blocked" : "review", description);
           if (!updated) return webMessage("Task update failed", "The task changed before it could be updated. Reload the task and try again.", 409, login);
-          return redirect(`/rooms/${encodeURIComponent(room.handle)}/tasks/${encodeURIComponent(id)}${url.search}`);
+          return redirect(taskPageUrl);
         }
         if (action === "task_status") {
           const lane = boardStatus(formText(form ?? new FormData(), "status"));
@@ -790,13 +809,13 @@ export async function handleWeb(
             return webMessage("Task status could not be saved",
               "Only the room owner or a content moderator can change a task status directly, and the task must still be active.", 403, login);
           }
-          return redirect(`/rooms/${encodeURIComponent(room.handle)}/tasks/${encodeURIComponent(id)}${url.search}`);
+          return redirect(taskPageUrl);
         }
         if (action === "move_task") {
           const project = formText(form ?? new FormData(), "project");
           const assigned = task.projects.find(item => item.id === project) ?? null;
           if (await moveBoardTask(db, room.id, githubId, login, id, assigned)) {
-            return redirect(`/rooms/${encodeURIComponent(room.handle)}/tasks/${encodeURIComponent(id)}${url.search}`);
+            return redirect(taskPageUrl);
           }
           return webMessage("Task could not be moved", "Reload the task and try again.", 409, login);
         }
@@ -806,7 +825,7 @@ export async function handleWeb(
         const reviewed = await reviewRoomTask(db, githubId, login, room.id, id, submission,
           action === "approve" ? "complete" : "open", message);
         if (!reviewed) return webMessage("Review is out of date", "Reload the task to see its current status and submission.", 409, login);
-        return redirect(`/rooms/${encodeURIComponent(room.handle)}/tasks/${encodeURIComponent(id)}${url.search}`);
+        return redirect(taskPageUrl);
       }
       // Nested ticket tree for this task: parent, children, move candidates
       // and counts come from task_show (PR 37) and the board task list.
@@ -859,7 +878,7 @@ export async function handleWeb(
           archived: 0,
         },
       };
-      return roomTaskPage(login, room.handle, task, url.searchParams.get("from") === "board", url.searchParams.get("project"), tree);
+      return roomTaskPage(login, room.handle, task, taskContext, tree);
     }
     if (view === "board") return await handleBoard(request, url, db, room.id, githubId, login);
     if (view === "archive") return await handleArchive(request, url, db, room.id, githubId, login);

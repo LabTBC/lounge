@@ -655,6 +655,33 @@ export function roomTaskUrl(room: string, task: string) {
   return `/rooms/${encodeURIComponent(room)}/tasks/${encodeURIComponent(task)}`;
 }
 
+export type TaskBoardContext = {
+  fromBoard: boolean;
+  project: string | null;
+  q: string;
+  status: string;
+  owner: string;
+  tag: string;
+  expanded: string[];
+};
+
+function taskContextParams(context: TaskBoardContext, includeSource: boolean) {
+  const params = new URLSearchParams();
+  if (includeSource && context.fromBoard) params.set("from", "board");
+  if (context.project !== null) params.set("project", context.project);
+  if (context.q) params.set("q", context.q);
+  if (context.status) params.set("status", context.status);
+  if (context.owner) params.set("owner", context.owner);
+  if (context.tag) params.set("tag", context.tag);
+  for (const id of context.expanded) params.append("expand", id);
+  return params;
+}
+
+function withTaskContext(path: string, context: TaskBoardContext, includeSource = true) {
+  const query = taskContextParams(context, includeSource).toString();
+  return `${path}${query ? `?${query}` : ""}`;
+}
+
 export type TaskTree = {
   parent: { id: string; title: string } | null;
   children: { id: string; title: string; status: string }[];
@@ -665,19 +692,21 @@ export type TaskTree = {
   childCounts: { total: number; complete: number; in_progress: number; open: number; review: number; blocked: number; archived: number };
 };
 
-export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, fromBoard: boolean, project: string | null, tree?: TaskTree) {
+export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, context: TaskBoardContext, tree?: TaskTree) {
   const statuses: Record<string, string> = { open: "Open", in_progress: "In progress", review: "Review", blocked: "Blocked", complete: "Complete" };
   const label = Object.hasOwn(statuses, task.status) ? statuses[task.status] : task.status;
   const tone = task.status === "blocked" || task.status === "complete" || task.status === "review" ? ` ${task.status}` : "";
-  const back = fromBoard ? roomBoardUrl(room, project) : `/rooms/${encodeURIComponent(room)}#tasks`;
-  const backLabel = fromBoard ? "Back to board" : "Back to room";
+  const back = context.fromBoard
+    ? withTaskContext(roomBoardUrl(room), context, false)
+    : `/rooms/${encodeURIComponent(room)}#tasks`;
+  const backLabel = context.fromBoard ? "Back to board" : "Back to room";
   const description = documentMarkdown(task.description, "task-md");
   const assignee = task.owner_name ?? task.owner;
   const treeRollup = tree && tree.childCounts.total
     ? `${tree.childCounts.total} ${tree.childCounts.total === 1 ? "child" : "children"}: ${tree.childCounts.complete} complete, ${tree.childCounts.in_progress} in progress, ${tree.childCounts.open} open, ${tree.childCounts.review} in review, ${tree.childCounts.blocked} blocked${tree.childCounts.archived ? `, ${tree.childCounts.archived} archived` : ""}`
     : null;
 
-  const taskPostUrl = `/rooms/${encodeURIComponent(room)}/tasks/${encodeURIComponent(task.id)}`;
+  const taskPostUrl = withTaskContext(roomTaskUrl(room, task.id), context);
   const taskActions: string[] = [];
   if (!task.archived) {
     if (task.canEdit) taskActions.push(`<form method="post" action="${esc(taskPostUrl)}">
@@ -725,7 +754,7 @@ export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, 
         ${description ? `<div class="task-md">${description}</div>` : '<p class="empty">No description.</p>'}
         ${tree ? `<section aria-labelledby="task-children"><h2 id="task-children">Children (${tree.childCounts.total})</h2>
           ${treeRollup ? `<p>${esc(treeRollup)}</p>
-          <ul class="child-list" role="list">${tree.children.map(child => `<li><a class="task-link" href="${esc(roomTaskUrl(room, child.id))}">${esc(child.title)}</a> <span class="tag">${esc(statuses[child.status] ?? child.status)}</span></li>`).join("")}</ul>`
+          <ul class="child-list" role="list">${tree.children.map(child => `<li><a class="task-link" href="${esc(withTaskContext(roomTaskUrl(room, child.id), context))}">${esc(child.title)}</a> <span class="tag">${esc(statuses[child.status] ?? child.status)}</span></li>`).join("")}</ul>`
           : `<p class="empty">No children yet.${tree.isContainer ? " This container is finished when all its children are complete." : ""}</p>`}
         </section>` : ""}
         ${task.submission ? `<section aria-labelledby="review-evidence"><h2 id="review-evidence">Submitted for review</h2>
@@ -752,14 +781,14 @@ export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, 
           <dl class="task-facts">
             <div><dt>Status</dt><dd><span class="tag${tone}">${esc(label)}</span></dd></div>
             <div><dt>Project</dt><dd>${esc(task.project ?? "Unassigned")}</dd></div>
-            ${tree ? `<div><dt>Parent</dt><dd>${tree.parent ? `<a href="${esc(roomTaskUrl(room, tree.parent.id))}">${esc(tree.parent.title)}</a>` : "Root task"}</dd></div>
+            ${tree ? `<div><dt>Parent</dt><dd>${tree.parent ? `<a href="${esc(withTaskContext(roomTaskUrl(room, tree.parent.id), context))}">${esc(tree.parent.title)}</a>` : "Root task"}</dd></div>
             <div><dt>Depth</dt><dd>${tree.depth}</dd></div>
             ${tree.isContainer ? "<div><dt>Type</dt><dd>Container</dd></div>" : ""}` : ""}
             ${assignee ? `<div><dt>Assignee</dt><dd>${esc(assignee)}</dd></div>` : '<div><dt>Assignee</dt><dd>Unclaimed</dd></div>'}
             ${task.tags.length ? `<div><dt>Tags</dt><dd>${task.tags.map(tag => `<span class="tag task-tag">${esc(tag)}</span>`).join(" ")}</dd></div>` : ""}
             ${task.archived ? '<div><dt>Archived</dt><dd>Yes</dd></div>' : ""}
           </dl>
-          <a class="sign-out" href="${esc(roomBoardUrl(room, project))}">Open on board</a>
+          <a class="sign-out" href="${esc(withTaskContext(roomBoardUrl(room), context, false))}">Open on board</a>
         </section>
         ${!task.archived && tree ? `<section class="side-card">
           <h2>Nested tickets</h2>
