@@ -831,6 +831,9 @@ export async function handleWeb(
         if ((action !== "approve" && action !== "changes") || !Number.isSafeInteger(submission) || submission < 1 || !message) {
           return webMessage("Review could not be saved", "Add a review note and try again.", 400, login);
         }
+        if ((action === "approve" || task.is_container) && task.reviewBlockers.length) {
+          return webMessage("Review cannot be completed", `Parent has incomplete or archived children: ${task.reviewBlockers.join(", ")}`, 409, login);
+        }
         const reviewed = await reviewRoomTask(db, githubId, login, room.id, id, submission,
           action === "approve" ? "complete" : "open", message);
         if (!reviewed) return webMessage("Review is out of date", "Reload the task to see its current status and submission.", 409, login);

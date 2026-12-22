@@ -3,6 +3,7 @@ import { LoungeError, normalizeTaskTags, validate } from "../../../packages/prot
 import { parseBrief } from "../../../packages/protocol/brief";
 import { knowledgeFields, knowledgePageSize, knowledgeSearch, knowledgeTerms, normalizeKnowledgeText } from "../../../packages/protocol/knowledge";
 import { rollupTasks, taskRollupFields, type RollupTask } from "../../../packages/protocol/container-rollup";
+import containerStatusJournalSql from "../../cloudflare/migrations/0021_container_status_journal.sql" with { type: "text" };
 
 type Value = string | number | null;
 type Room = { id: string; goal: string; context: string; status: "active" | "closed" };
@@ -80,6 +81,11 @@ export function openStore(path: string) {
       db.exec(`ALTER TABLE rooms ADD COLUMN ${column} TEXT NOT NULL DEFAULT ''`);
     }
   }
+  db.transaction(() => {
+    if (!db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'container_status_journal'").get()) {
+      db.exec(containerStatusJournalSql);
+    }
+  }).immediate();
 
   const run = (sql: string, ...args: Value[]) => db.query(sql).run(...args);
   const get = <T>(sql: string, ...args: Value[]) => db.query<T, Value[]>(sql).get(...args);
@@ -161,7 +167,6 @@ room, name, goal, a["product-requirement"], a["expected-output"], a.background, 
 
     // Nested tickets (design docs/nested-tickets.md). All tree walking here
     // is iterative, with an explicit stack and a visited set, never recursion.
-    const OPEN_STATUSES = ["open", "in_progress", "review", "blocked"];
     const taskById = (id: string) => get<Task>("SELECT * FROM tasks WHERE room = ? AND id = ?", room, id);
     const childrenOf = (parentId: string) => all("SELECT * FROM tasks WHERE room = ? AND parent_id = ? ORDER BY rowid", room, parentId) as Task[];
     function descendantsOf(rootId: string): Task[] {
@@ -200,7 +205,7 @@ room, name, goal, a["product-requirement"], a["expected-output"], a.background, 
     }
     function reopenTicket(row: Task, causeId: string, causeNote: string) {
       if (row.status === "complete") {
-        run("UPDATE tasks SET status = 'open', owner = NULL WHERE room = ? AND id = ? AND status = 'complete'", room, row.id);
+        run("UPDATE tasks SET status = ?, owner = NULL WHERE room = ? AND id = ? AND status = 'complete'", row.is_container ? "in_progress" : "open", room, row.id);
         systemEvent("task_reopened_by_child", row.id, `Reopened because child ${causeId} ${causeNote}`);
         return true;
       }
@@ -221,10 +226,11 @@ room, name, goal, a["product-requirement"], a["expected-output"], a.background, 
     function checkAutoSubmit(parentId: string | null) {
       if (!parentId) return null;
       const parent = taskById(parentId);
-      if (!parent || !["open", "in_progress"].includes(parent.status)) return null;
+      if (!parent || parent.archived || !["open", "in_progress"].includes(parent.status)) return null;
       const kids = childrenOf(parentId);
       if (!kids.length) return null;
-      if (kids.some(k => OPEN_STATUSES.includes(k.status) || k.archived)) return null;
+      const rollups = rollupTasks(roomTree());
+      if (kids.some(k => rollups.get(k.id)?.effectiveStatus !== "complete" || k.archived)) return null;
       if (parent.is_container) {
         const summary = `All ${kids.length} children complete`;
         const evidence = `child count by status: ${kids.length} complete, 0 open`;
@@ -454,18 +460,16 @@ room, name, goal, a["product-requirement"], a["expected-output"], a.background, 
         let parent: Task | null = null;
         if (parentId) {
           parent = validateParent(parentId, null);
-          if (parent) {
-            // Adding a child reopens the parent and every ancestor: a complete
-            // grandparent must not keep hiding open work underneath it.
-            reopenTicket(parent, id, "was added");
-            reopenAncestors(parent, id, "was added");
-          }
         }
         run("INSERT INTO tasks (id, room, title, description, parent_id, is_container) VALUES (?, ?, ?, ?, ?, ?)",
           id, room, title, description ?? "", parentId, isContainer ? 1 : 0);
         const taskTags = a.tags === undefined ? [] : normalizeTaskTags(a.tags, false);
         setTags(id, taskTags);
         event(room, id, actor, "task_created", title);
+        if (parent) {
+          reopenTicket(parent, id, "was added");
+          reopenAncestors(parent, id, "was added");
+        }
         return enrichTask(get<Task>("SELECT * FROM tasks WHERE id = ?", id)!);
       }
       case "task_update": {
@@ -483,6 +487,7 @@ room, name, goal, a["product-requirement"], a["expected-output"], a.background, 
             event(room, task, actor, "task_tags_changed", requestedTags.join(", "));
           }
           event(room, task, actor, "task_updated", `Container flag changed to ${isContainer === true ? "container" : "work ticket"}`);
+          if (isContainer === true) checkAutoSubmit(task);
           return enrichTask(get<Task>("SELECT * FROM tasks WHERE id = ?", task)!);
         }
         const creator = get<{ actor: string }>("SELECT actor FROM activity WHERE room = ? AND task = ? AND kind = 'task_created' ORDER BY id LIMIT 1", room, task);
@@ -521,6 +526,10 @@ room, name, goal, a["product-requirement"], a["expected-output"], a.background, 
           run("UPDATE tasks SET archived = 0 WHERE room = ? AND id = ? AND archived = 1", room, descendant.id);
         }
         event(room, task, actor, "task_restored", null);
+        for (const restored of [...descendantsOf(task).reverse(), get<Task>("SELECT * FROM tasks WHERE id = ?", task)!]) {
+          if (restored.is_container) checkAutoSubmit(restored.id);
+        }
+        if (currentTask?.parent_id && taskById(currentTask.parent_id)?.is_container) checkAutoSubmit(currentTask.parent_id);
         return enrichTask(get<Task>("SELECT * FROM tasks WHERE id = ?", task)!);
       }
       case "task_delete": {
@@ -557,6 +566,7 @@ room, name, goal, a["product-requirement"], a["expected-output"], a.background, 
           // Moving a child under a complete or in-review parent reopens that
           // parent and every ancestor, as adding a child does.
           reopenAncestors(get<Task>("SELECT * FROM tasks WHERE id = ?", task)!, task, "gained a child");
+          if (newParentId && taskById(newParentId)?.is_container) checkAutoSubmit(newParentId);
         }
         return { ...enrichTask(get<Task>("SELECT * FROM tasks WHERE id = ?", task)!), room, task, project: null };
       }
@@ -568,18 +578,19 @@ room, name, goal, a["product-requirement"], a["expected-output"], a.background, 
         }
       case "task_review": {
         const submission = get<{ id: number; actor: string }>("SELECT id, actor FROM activity WHERE room = ? AND task = ? AND kind = 'task_review' ORDER BY id DESC LIMIT 1", room, task);
-        if (currentTask?.status !== "review" || !submission || String(submission.id) !== a.submission) throw new LoungeError("conflict", "Submission changed; reload the task");
-        if (submission.actor === actor) throw new LoungeError("forbidden", "Another participant must review this submission");
         if (a.decision === "approve" || currentTask?.is_container) {
           // A child may have become open or archived after submission (for
           // example archived while the parent waited in review). Approval is
           // what marks the parent complete, so re-check here, not only at
           // submission: a parent with a non-complete child cannot be approved.
-          const blocking = childrenOf(task).filter(k => OPEN_STATUSES.includes(k.status) || k.archived);
+          const rollups = rollupTasks(roomTree());
+          const blocking = childrenOf(task).filter(k => rollups.get(k.id)?.effectiveStatus !== "complete" || k.archived);
           if (blocking.length) {
             throw new LoungeError("invalid_request", `Parent ${task} has ${blocking.length} open or archived child(ren): ${blocking.map(k => `${k.id} ${k.title}`).join(", ")}`);
           }
         }
+        if (currentTask?.status !== "review" || !submission || String(submission.id) !== a.submission) throw new LoungeError("conflict", "Submission changed; reload the task");
+        if (submission.actor === actor) throw new LoungeError("forbidden", "Another participant must review this submission");
         const result = run("UPDATE tasks SET status = ? WHERE room = ? AND id = ? AND status = 'review' AND archived = 0", a.decision === "approve" ? "complete" : "open", room, task);
         if (!result.changes) throw new LoungeError("conflict", "Task is unavailable for review");
         event(room, task, actor, a.decision === "approve" ? "task_complete" : "task_changes_requested", message);
@@ -639,7 +650,8 @@ room, name, goal, a["product-requirement"], a["expected-output"], a.background, 
         if (status === "review" && !message?.trim()) throw new LoungeError("invalid_request", "Submitting for review requires a summary and validation evidence");
         if (status === "open") throw new LoungeError("invalid_request", "Only a complete task can be reopened");
         if (status === "review" && currentTask) {
-          const blocking = childrenOf(task).filter(k => OPEN_STATUSES.includes(k.status) || k.archived);
+          const rollups = rollupTasks(roomTree());
+          const blocking = childrenOf(task).filter(k => rollups.get(k.id)?.effectiveStatus !== "complete" || k.archived);
           if (blocking.length) {
             throw new LoungeError("invalid_request", `Parent ${task} has ${blocking.length} open or archived child(ren): ${blocking.map(k => `${k.id} ${k.title}`).join(", ")}`);
           }

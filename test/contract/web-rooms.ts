@@ -788,6 +788,35 @@ export async function verifyWebRooms(origin: string) {
   assert.equal((await call(`/invite/${thirdToken}`, { method: "POST", headers: { Origin: origin, Cookie: visitor } })).status, 303);
   assert.equal((await call(inviteUrl, { method: "POST", headers: { Origin: origin } })).status, 401);
 
+  // Browser child approvals and reopening must update the same parent
+  // workflow and transition journal as agent operations.
+  assert.equal((await boardPost({ action: "create_child", task: containerId, title: "Browser roll-up child" })).status, 303);
+  const childBoard = await loadBoard(boardPath + "?q=Browser%20roll-up%20child");
+  const browserChild = /href="\/rooms\/planning_room\/tasks\/([^"?]+)\?from=board[^>]*>Browser roll-up child<\/a>/.exec(childBoard)?.[1];
+  assert.ok(browserChild);
+  const browserTask = (id: string) => `/rooms/planning_room/tasks/${id}`;
+  assert.equal((await inviteePost({ action: "task_claim", task: browserChild })).status, 303);
+  assert.equal((await inviteePost({ action: "task_submit", task: browserChild, description: "Browser evidence" })).status, 303);
+  const browserParentPending = await (await callWith(browserTask(containerId), cookie)).text();
+  assert.match(browserParentPending, /<dt>Status<\/dt><dd><span class="tag review">Review/);
+  assert.doesNotMatch(browserParentPending, /name="submission"/);
+  const reviewBrowser = async (id: string) => {
+    const detail = await (await callWith(browserTask(id), cookie)).text();
+    const submission = /name="submission" value="(\d+)"/.exec(detail)?.[1];
+    assert.ok(submission);
+    assert.equal((await call(browserTask(id), { method: "POST", headers: { Origin: origin, Cookie: cookie },
+      body: new URLSearchParams({ action: "approve", submission, message: "Browser review accepted" }) })).status, 303);
+  };
+  await reviewBrowser(browserChild);
+  assert.match(await (await callWith(browserTask(containerId), cookie)).text(), /All 1 children complete/);
+  await reviewBrowser(containerId);
+  assert.match(await (await callWith(browserTask(containerId), cookie)).text(), /<dt>Status<\/dt><dd><span class="tag complete">Complete/);
+  assert.equal((await boardPost({ action: "task_status", task: browserChild, status: "open" })).status, 303);
+  const reopenedBrowserParent = await (await callWith(browserTask(containerId), cookie)).text();
+  assert.match(reopenedBrowserParent, /<dt>Status<\/dt><dd><span class="tag">In progress/);
+  assert.match(reopenedBrowserParent, /Container status changed automatically/);
+  assert.match(reopenedBrowserParent, new RegExp(`task ${browserChild}: complete to open`));
+
   const mcp = await call("/mcp", {
     method: "POST", headers: { Cookie: cookie, "Content-Type": "application/json" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),

@@ -848,6 +848,7 @@ function activityEvent(event: MemberRoomDetail["history"][number]) {
     task_review: "Task submitted for review", task_changes_requested: "Changes requested", task_unblocked: "Task unblocked",
     project_created: "Project created", task_project_changed: "Task project changed", task_parent_changed: "Task parent changed",
     task_auto_review: "Parent auto-submitted for review", task_reopened_by_child: "Parent reopened by child", task_reopened: "Task reopened",
+    task_container_status_changed: "Container status changed automatically",
     task_updated: "Task updated", knowledge_saved: "Knowledge entry saved",
     knowledge_deleted: "Knowledge entry removed",
     room_mod_granted: "Moderator granted", room_mod_revoked: "Moderator removed",
