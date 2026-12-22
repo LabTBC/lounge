@@ -335,18 +335,62 @@ export type RoomTaskChildCount = { parent_id: string; status: string; n: number 
 
 export type RoomTaskDetail = NonNullable<Awaited<ReturnType<typeof memberRoomTask>>>;
 
+function reviewUnavailable(ready: boolean, container: boolean, childrenComplete: boolean, submission: number | null,
+  submitter: string | null, viewer: string, closed: boolean) {
+  if (closed) return "This room is closed. Reviews are read-only.";
+  if (container && !childrenComplete) return "Waiting for all child approvals before the final container review.";
+  if (!ready || !submission) return "Waiting for a current submission.";
+  if (submitter === viewer) return "You submitted this work. Another participant must review it.";
+  return null;
+}
+
+export async function memberRoomReviews(db: D1, githubId: string, roomId: string) {
+  const [rooms, tree, rows] = await db.batch([
+    db.prepare(`SELECT ${memberFields} ${joinedRooms} AND r.id = ?`).bind(githubId, roomId),
+    memberRoomTree(db, githubId, roomId),
+    db.prepare(`SELECT t.id, t.title, t.parent_id, parent.title AS parent_title, t.is_container,
+      s.id AS submission_id, s.actor AS submitter,
+      CASE WHEN s.source = 'web' THEN coalesce(s.actor_login, m.name, s.actor) ELSE coalesce(m.name, s.actor_login, s.actor) END AS submitter_name,
+      s.created_at AS submitted_at
+      FROM tasks t LEFT JOIN tasks parent ON parent.room = t.room AND parent.id = t.parent_id AND parent.archived = 0
+      LEFT JOIN activity s ON s.id = (SELECT id FROM activity WHERE room = t.room AND task = t.id AND kind = 'task_review' ORDER BY id DESC LIMIT 1)
+      LEFT JOIN members m ON m.room = t.room AND m.actor = s.actor
+      WHERE t.room IN (${allowedRoom}) AND t.archived = 0 AND (t.status = 'review' OR t.is_container = 1)`).bind(githubId, roomId),
+  ]);
+  const room = rooms.results[0] as MemberRoom | undefined;
+  if (!room) return null;
+  const rollups = rollupTasks(tree.results as RollupTask[]);
+  const viewer = accountActor(githubId, "web");
+  const reviews = (rows.results as { id: string; title: string; parent_id: string | null; parent_title: string | null;
+    is_container: number; submission_id: number | null; submitter: string | null; submitter_name: string | null; submitted_at: string | null }[])
+    .filter(row => rollups.get(row.id)?.effectiveStatus === "review")
+    .map(row => {
+      const rollup = rollups.get(row.id)!;
+      const fields = taskRollupFields(rollup);
+      const unavailable = reviewUnavailable(fields.review_ready, rollup.derived, rollup.childrenComplete,
+        row.submission_id, row.submitter, viewer, room.status === "closed");
+      return { ...row, ...fields, unavailable,
+        submitted_at: fields.review_ready ? row.submitted_at : null,
+        submitter_name: fields.review_ready ? row.submitter_name : null };
+    }).sort((a, b) => (a.submitted_at ?? "~").localeCompare(b.submitted_at ?? "~")
+      || (a.submission_id ?? Number.MAX_SAFE_INTEGER) - (b.submission_id ?? Number.MAX_SAFE_INTEGER) || a.id.localeCompare(b.id));
+  return { room, reviews };
+}
+
+export type MemberRoomReviews = NonNullable<Awaited<ReturnType<typeof memberRoomReviews>>>;
+
 export async function memberRoomTask(db: D1, githubId: string, roomId: string, taskId: string) {
   const access = await memberAccess(db, githubId, roomId);
   const moderator = contentModerator(access) ? 1 : 0;
   const task = await db.prepare(`SELECT t.id, t.title, t.description, t.status, t.owner, t.archived, t.parent_id, t.is_container,
-      p.name AS project, m.name AS owner_name,
+      p.name AS project, m.name AS owner_name, (SELECT status FROM rooms WHERE id = t.room) AS room_status,
       (SELECT id FROM activity a WHERE a.room = t.room AND a.task = t.id AND a.kind = 'task_review' ORDER BY id DESC LIMIT 1) AS submission_id,
       (SELECT message FROM activity a WHERE a.room = t.room AND a.task = t.id AND a.kind = 'task_review' ORDER BY id DESC LIMIT 1) AS submission
     FROM tasks t
     LEFT JOIN room_projects p ON p.id = t.project_id AND p.room = t.room
     LEFT JOIN members m ON m.room = t.room AND m.actor = t.owner
     WHERE t.room IN (${allowedRoom}) AND t.id = ? AND (? = 1 OR t.archived = 0)`)
-    .bind(githubId, roomId, taskId, moderator).first() as (RoomTask & { id: string; project: string | null; owner_name: string | null; submission_id: number | null; submission: string | null; parent_id: string | null; is_container: number }) | null;
+    .bind(githubId, roomId, taskId, moderator).first() as (RoomTask & { id: string; project: string | null; owner_name: string | null; submission_id: number | null; submission: string | null; parent_id: string | null; is_container: number; room_status: string }) | null;
   if (!task) return null;
   const [history, projects, tree] = await db.batch([
     db.prepare(`SELECT id, actor, actor_login, kind, message, created_at, source FROM activity
@@ -354,8 +398,13 @@ export async function memberRoomTask(db: D1, githubId: string, roomId: string, t
     db.prepare(`SELECT id, name FROM room_projects WHERE room = ? AND status = 'active' ORDER BY name`).bind(roomId),
     memberRoomTree(db, githubId, roomId),
   ]);
-  const rollup = taskRollupFields(rollupTasks(tree.results as RollupTask[]).get(task.id)!);
-  return { ...task, ...rollup, canReview: rollup.review_ready && Boolean(access && ["owner", "member"].includes(access.role)), canStatus: !task.is_container && contentModerator(access), viewer_actor: accountActor(githubId, "web"),
+  const model = rollupTasks(tree.results as RollupTask[]).get(task.id)!;
+  const rollup = taskRollupFields(model);
+  const submission = history.results.find(row => row.id === task.submission_id);
+  const viewer = accountActor(githubId, "web");
+  const unavailable = reviewUnavailable(rollup.review_ready, model.derived, model.childrenComplete, task.submission_id,
+    submission?.actor as string | null ?? null, viewer, task.room_status === "closed");
+  return { ...task, ...rollup, reviewUnavailable: unavailable, canReview: !unavailable && Boolean(access && ["owner", "member"].includes(access.role)), canStatus: !task.is_container && contentModerator(access), viewer_actor: viewer,
     projects: projects.results as { id: string; name: string }[], history: history.results as RoomEvent[] };
 }
 
@@ -374,7 +423,33 @@ export async function reviewRoomTask(db: D1, githubId: string, login: string, ro
       .bind(decision, roomId, taskId, submission, author.actor, submission, decision, roomId, roomId, githubId),
     eventStatement(db, roomId, author, kind, taskId, message),
   ]);
-  return updated.results[0] ?? null;
+  const reviewed = updated.results[0];
+  if (reviewed && decision === "complete") await autoSubmitParent(db, roomId, reviewed.parent_id as string | null);
+  return reviewed ?? null;
+}
+
+// The web and agent review flows share the same guarded final-container
+// submission. The update and both journal entries commit together, so two
+// child approvals cannot create duplicate submissions.
+async function autoSubmitParent(db: D1, room: string, parentId: string | null) {
+  if (!parentId) return;
+  const eligible = `room = ? AND id = ? AND status IN ('open', 'in_progress') AND archived = 0
+    AND EXISTS (SELECT 1 FROM rooms WHERE id = tasks.room AND status = 'active')
+    AND EXISTS (SELECT 1 FROM tasks child WHERE child.room = tasks.room AND child.parent_id = tasks.id)
+    AND NOT EXISTS (SELECT 1 FROM tasks child WHERE child.room = tasks.room AND child.parent_id = tasks.id AND (child.status <> 'complete' OR child.archived = 1))`;
+  const childCount = `(SELECT count(*) FROM tasks WHERE room = ? AND parent_id = ?)`;
+  await db.batch([
+    db.prepare(`UPDATE tasks SET status = 'review', owner = NULL WHERE ${eligible} AND is_container = 1 RETURNING id`).bind(room, parentId),
+    db.prepare(`INSERT INTO activity (room, task, actor, kind, message, source, actor_login)
+      SELECT ?, ?, 'system', 'task_review', 'Summary: All ' || ${childCount} || ' children complete; validation: child count by status: ' || ${childCount} || ' complete, 0 open', 'api', NULL WHERE changes() > 0`)
+      .bind(room, parentId, room, parentId, room, parentId),
+    db.prepare(`INSERT INTO activity (room, task, actor, kind, message, source, actor_login)
+      SELECT ?, ?, 'system', 'task_auto_review', 'All ' || ${childCount} || ' children complete: ' || (SELECT group_concat(id || ' ' || title, ', ') FROM tasks WHERE room = ? AND parent_id = ?), 'api', NULL WHERE changes() > 0`)
+      .bind(room, parentId, room, parentId, room, parentId),
+    db.prepare(`INSERT INTO activity (room, task, actor, kind, message, source, actor_login)
+      SELECT ?, ?, 'system', 'task_note', 'All children complete. Submit for review when your own work is done.', 'api', NULL
+      WHERE EXISTS (SELECT 1 FROM tasks WHERE ${eligible} AND is_container = 0)`).bind(room, parentId, room, parentId),
+  ]);
 }
 
 export async function noteRoomTask(db: D1, githubId: string, login: string, room: string, task: string, message: string) {
@@ -547,7 +622,9 @@ export async function setBoardTaskStatus(db: D1, room: string, githubId: string,
     statements.push(eventStatement(db, room, author, kind, task, note));
   }
   const results = await db.batch(statements);
-  return results[1].results[0] ?? null;
+  const updated = results[1].results[0];
+  if (updated && status === "complete" && current.status !== "complete") await autoSubmitParent(db, room, updated.parent_id as string | null);
+  return updated ?? null;
 }
 
 export async function unblockBoardTask(db: D1, room: string, githubId: string, login: string, task: string, message: string) {
@@ -738,25 +815,7 @@ export async function execute(
     }
     return reopened;
   }
-  async function checkAutoSubmit(parentId: string | null) {
-    if (!parentId) return null;
-    const parent = await taskById(parentId);
-    if (!parent || !["open", "in_progress"].includes(parent.status as string)) return null;
-    const kids = await childrenOf(parentId);
-    if (!kids.length) return null;
-    if (kids.some(k => OPEN_STATUSES.includes(k.status as string) || k.archived)) return null;
-    if (parent.is_container) {
-      const summary = `All ${kids.length} children complete`;
-      const evidence = `child count by status: ${kids.length} complete, 0 open`;
-      await sql("UPDATE tasks SET status = 'review', owner = NULL WHERE room = ? AND id = ? AND status IN ('open', 'in_progress') RETURNING *", room, parentId).first();
-      await sql(`INSERT INTO activity (room, task, actor, kind, message, source, actor_login)
-        VALUES (?, ?, 'system', 'task_review', ?, 'api', NULL) RETURNING *`, room, parentId, `Summary: ${summary}; validation: ${evidence}`).first();
-      await systemEvent("task_auto_review", parentId, `${summary}: ${kids.map(k => `${k.id} ${k.title}`).join(", ")}`);
-      return { autoSubmitted: true, parent: parentId };
-    }
-    await systemEvent("task_note", parentId, "All children complete. Submit for review when your own work is done.");
-    return { noted: true, parent: parentId };
-  }
+  const checkAutoSubmit = (parentId: string | null) => autoSubmitParent(db, room, parentId);
   async function validateParent(parentId: string | null | undefined, selfId?: string | null) {
     if (parentId === null || parentId === undefined) return null;
     const parent = await taskById(parentId);

@@ -1,6 +1,6 @@
 import { markdownHtml } from "./markdown";
 import { BRIEF_FIELDS, parseBrief } from "../../packages/protocol/brief";
-import type { MemberRoom, MemberRoomArchive, MemberRoomBoard, MemberRoomDetail, MemberRoomKnowledge, RoomInviteLink, RoomInvitation, RoomMembershipRoster, RoomProject, RoomTaskDetail } from "./store";
+import type { MemberRoom, MemberRoomArchive, MemberRoomBoard, MemberRoomDetail, MemberRoomKnowledge, MemberRoomReviews, RoomInviteLink, RoomInvitation, RoomMembershipRoster, RoomProject, RoomTaskDetail } from "./store";
 import type { BrowserProvider } from "./browser-identity";
 
 const esc = (value: string) => value.replace(/[&<>"']/g, char => `&#${char.charCodeAt(0)};`);
@@ -228,6 +228,11 @@ function page(title: string, content: string, login: string | null, status = 200
     details[open] > summary.group-heading::after { transform:rotate(225deg); }
     .room-group .list { margin-top:0; border-bottom:0; }
     .room-group .row { padding-inline:1rem; }
+    .review-queue { margin-top:1.25rem; }
+    .review-queue > .hint { padding:.65rem 1rem; }
+    .review-queue .review-container { border-inline-start:.2rem dashed var(--violet); background:#fdfbff; }
+    .review-queue .row > .action { align-self:center; }
+    @media(max-width:600px) { .review-queue .row { grid-template-columns:minmax(0,1fr); } .review-queue .row > .action { justify-self:start; } }
     .room-group .room-link { display:inline-block; color:var(--ink); text-decoration:none; }
     .room-group .room-link:hover { background:var(--group-wash); }
     .room-summary { margin-top:.25rem; max-width:58ch; }
@@ -665,12 +670,12 @@ export type TaskTree = {
   childCounts: { total: number; complete: number; in_progress: number; open: number; review: number; blocked: number; archived: number };
 };
 
-export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, fromBoard: boolean, project: string | null, tree?: TaskTree) {
+export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, fromBoard: boolean, project: string | null, tree?: TaskTree, fromReview = false) {
   const statuses: Record<string, string> = { open: "Open", in_progress: "In progress", review: "Review", blocked: "Blocked", complete: "Complete" };
   const label = Object.hasOwn(statuses, task.status) ? statuses[task.status] : task.status;
   const tone = task.status === "blocked" || task.status === "complete" || task.status === "review" ? ` ${task.status}` : "";
-  const back = fromBoard ? roomBoardUrl(room, project) : `/rooms/${encodeURIComponent(room)}#tasks`;
-  const backLabel = fromBoard ? "Back to board" : "Back to room";
+  const back = fromReview ? roomReviewsUrl(room) : fromBoard ? roomBoardUrl(room, project) : `/rooms/${encodeURIComponent(room)}#tasks`;
+  const backLabel = fromReview ? "Back to reviews" : fromBoard ? "Back to board" : "Back to room";
   const description = documentMarkdown(task.description, "task-md");
   const assignee = task.owner_name ?? task.owner;
   const treeRollup = tree && tree.childCounts.total
@@ -728,8 +733,9 @@ export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, 
             <label for="review-note">Review note</label><textarea id="review-note" name="message" required maxlength="4000"></textarea>
             <div><button class="primary" name="action" value="approve">Approve and complete</button>
             <button class="sign-out" name="action" value="changes">Request changes</button></div>
-          </form>` : ""}
+          </form>` : task.status === "review" && task.reviewUnavailable ? `<p class="hint">${esc(task.reviewUnavailable)}</p>` : ""}
         </section>` : ""}
+        ${!task.submission && task.status === "review" && task.reviewUnavailable ? `<p class="hint">${esc(task.reviewUnavailable)}</p>` : ""}
         <section aria-labelledby="task-history"><h2 id="task-history">Progress and conversation</h2>
           ${task.history.length ? `<ol class="timeline" role="list">${task.history.map(activityEvent).join("")}</ol>` : '<p class="empty">No activity has been recorded for this task yet.</p>'}
           ${!task.archived ? `<form method="post" class="composer"><input type="hidden" name="action" value="note">
@@ -845,18 +851,44 @@ export function roomArchiveUrl(room: string, query = "") {
   return `/rooms/${encodeURIComponent(room)}/archive${query ? `?q=${encodeURIComponent(query)}` : ""}`;
 }
 
-function roomTabs(room: string, view: "overview" | "board" | "knowledge" | "archive" | "members" | "settings",
+export function roomReviewsUrl(room: string) {
+  return `/rooms/${encodeURIComponent(room)}/reviews`;
+}
+
+function roomTabs(room: string, view: "overview" | "board" | "reviews" | "knowledge" | "archive" | "members" | "settings",
   access: Pick<MemberRoom, "role" | "grants">) {
   const owner = access.role === "owner";
   const canContent = owner || (access.grants ?? "").split(",").includes("content");
   return `<nav class="room-tabs" aria-label="Room views">
     <a href="/rooms/${encodeURIComponent(room)}"${view === "overview" ? ' aria-current="page"' : ""}>Overview</a>
     <a href="${roomBoardUrl(room)}"${view === "board" ? ' aria-current="page"' : ""}>Board</a>
+    <a href="${roomReviewsUrl(room)}"${view === "reviews" ? ' aria-current="page"' : ""}>Reviews</a>
     <a href="${roomKnowledgeUrl(room)}"${view === "knowledge" ? ' aria-current="page"' : ""}>Knowledge</a>
     ${canContent ? `<a href="${roomArchiveUrl(room)}"${view === "archive" ? ' aria-current="page"' : ""}>Archive</a>` : ""}
     ${owner || access.grants ? `<a href="/rooms/${encodeURIComponent(room)}/members"${view === "members" ? ' aria-current="page"' : ""}>Members</a>` : ""}
     ${owner ? `<a href="${roomSettingsUrl(room)}"${view === "settings" ? ' aria-current="page"' : ""}>Settings</a>` : ""}
   </nav>`;
+}
+
+export function roomReviewsPage(login: string, { room, reviews }: MemberRoomReviews) {
+  const childReviews = reviews.filter(item => !item.is_container).length;
+  const containers = reviews.length - childReviews;
+  const ready = reviews.filter(item => !item.unavailable).length;
+  return page(`${room.name} reviews`, `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
+    <h1>${esc(room.name)}</h1><div class="room-meta">${roomMeta(room)}</div>${roomTabs(room.handle, "reviews", room)}
+    <section class="room-group private review-queue" aria-labelledby="review-queue">
+      <div class="group-heading"><h2 class="group-title" id="review-queue">Review queue</h2><span class="group-count">${ready} you can review</span></div>
+      <p class="hint">Oldest submitted first. ${childReviews} work ${childReviews === 1 ? "review" : "reviews"} · ${containers} container ${containers === 1 ? "summary" : "summaries"}. Items waiting for a submission are listed last.</p>
+      ${reviews.length ? `<ol class="list" role="list">${reviews.map(item => `<li class="row${item.is_container ? " review-container" : ""}" data-review-task="${esc(item.id)}">
+        <div class="roster-account">
+          ${item.parent_title && item.parent_id ? `<p>Under <a href="${esc(roomTaskUrl(room.handle, item.parent_id))}">${esc(item.parent_title)}</a></p>` : ""}
+          <a class="task-link" href="${esc(roomTaskUrl(room.handle, item.id))}?from=review">${esc(item.title)}</a>
+          ${item.is_container ? `<p class="hint">Final container review · ${item.child_counts.complete}/${item.child_counts.total} children complete · ${item.child_counts.review} in review</p>` : ""}
+          ${item.submitted_at ? `<p>Submitted by ${esc(item.submitter_name ?? "Unknown participant")} · <time datetime="${esc(item.submitted_at)}">${esc(item.submitted_at.replace("T", " ").slice(0, 16))} UTC</time></p>` : "<p>Waiting for submission</p>"}
+          ${item.unavailable ? `<p class="hint">${esc(item.unavailable)}</p>` : ""}
+        </div><a class="action" href="${esc(roomTaskUrl(room.handle, item.id))}?from=review">${item.unavailable ? "View task" : "Review submission"}</a>
+      </li>`).join("")}</ol>` : '<p class="group-empty">Nothing is waiting for review.</p>'}
+    </section>`, login);
 }
 
 const inviteLinkStatusLabels: Record<RoomInviteLink["status"], string> = {
@@ -1067,8 +1099,14 @@ const laneStates = [
 ] as const;
 function laneStats(rows: MemberRoomDetail["tasks"]) {
   const counts = new Map<string, number>();
-  for (const row of rows) counts.set(row.status, (counts.get(row.status) ?? 0) + 1);
-  return laneStates.map(([lane, label]) => ({ lane, label, count: counts.get(lane) ?? 0 }));
+  const finalReviews = rows.filter(row => row.derived && row.status === "review").length;
+  for (const row of rows) {
+    if (row.derived && row.status === "review") continue;
+    counts.set(row.status, (counts.get(row.status) ?? 0) + 1);
+  }
+  const stats: { lane: string; label: string; count: number }[] = laneStates.map(([lane, label]) => ({ lane, label, count: counts.get(lane) ?? 0 }));
+  if (finalReviews) stats.push({ lane: "review", label: "Container review", count: finalReviews });
+  return stats;
 }
 
 export function roomArchivePage(login: string, data: MemberRoomArchive, query: string, feedback?: ArchiveFeedback) {
@@ -1524,7 +1562,7 @@ export function roomPage(login: string, detail: MemberRoomDetail, before: number
       ${overview ? `${overview}
         ${inDevelopment ? `<h2 class="context-label">In development</h2>
         <ul class="list" role="list">${inDevelopment}</ul>` : ""}
-        <p class="task-more">Open, review, blocked, and completed tasks are on the <a href="${esc(roomBoardUrl(room.handle))}">board</a>.</p>`
+        <p class="task-more">Open, review, blocked, and completed tasks are on the <a href="${esc(roomBoardUrl(room.handle))}">board</a>. <a href="${esc(roomReviewsUrl(room.handle))}">Review queue (${tasks.filter(task => task.status === "review" && !task.derived).length} work, ${tasks.filter(task => task.status === "review" && task.derived).length} containers)</a>.</p>`
       : `<p class="empty">No active tasks right now. Every task and lane is on the <a href="${esc(roomBoardUrl(room.handle))}">board</a>.</p>`}</section>
       <section class="activity-section" aria-labelledby="activity"><h2 id="activity">Activity</h2>
         ${history.length ? `<ol class="timeline" role="list">${recent.map(activityEvent).join("")}</ol>
