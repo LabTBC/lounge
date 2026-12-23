@@ -213,6 +213,7 @@ function page(title: string, content: string, login: string | null, status = 200
     .invite-actions form { margin:0; }
     @media(max-width:760px) { .roster { grid-template-columns:1fr; } }
     .room-group.invitations { --group-ink:#624713; --group-wash:#f9efdb; }
+    .invitations .primary { margin-top:0; }
     .room-group.private { --group-ink:#245543; --group-wash:#e4f1e9; }
     .room-group.public { --group-ink:#473384; --group-wash:#eee8fa; }
     .room-group.closed { --group-ink:#454d60; --group-wash:#e9ecf2; }
@@ -269,6 +270,10 @@ function page(title: string, content: string, login: string | null, status = 200
     .task-link { display:block; min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; color:var(--ink); font-weight:650; text-decoration:none; }
     .task-link:hover { background:#ebe5fb; color:var(--deep); text-decoration:underline; text-underline-offset:.2em; }
     .task-more { margin-top:.85rem; font-size:.92rem; }
+    .stats-table { width:100%; margin-top:1rem; border-collapse:collapse; font-size:.9rem; }
+    .stats-table th,.stats-table td { padding:.55rem .45rem; border-bottom:1px solid var(--line); text-align:right; font-variant-numeric:tabular-nums; }
+    .stats-table th:first-child,.stats-table td:first-child { text-align:left; }
+    .stats-table tfoot { font-weight:700; }
     .task-detail h1 { font-size:clamp(1.9rem,5vw,3rem); }
     .task-detail h2 { font-size:1.2rem; margin-top:2.1rem; }
     .task-detail .meta { margin-top:1rem; }
@@ -573,10 +578,11 @@ function invitationGroup(invitations: RoomInvitation[]) {
     <div class="group-heading"><h2 class="group-title" id="pending-invitations">Invitations</h2>
       <span class="group-count">${count} pending</span></div>
     ${count ? `<ul class="list" role="list">${invitations.map(room => `
-      <li><a class="row room-link" href="/rooms/${encodeURIComponent(room.id)}">
-        <strong>${esc(room.name)}</strong>
-        <span class="tag">${room.visibility === "public" ? "Public" : "Private"}</span>
-      </a></li>`).join("")}</ul>` : '<p class="group-empty">No pending invitations.</p>'}
+      <li class="row"><div><a class="room-link" href="/rooms/${encodeURIComponent(room.id)}"><strong>${esc(room.name)}</strong></a>
+        <span class="tag">${room.visibility === "public" ? "Public" : "Private"}</span></div>
+        <form method="post" action="/rooms/${encodeURIComponent(room.id)}?accept-invitation=1">
+          <button class="primary" type="submit" aria-label="Accept invitation to ${esc(room.name)}">Accept invitation</button>
+        </form></li>`).join("")}</ul>` : '<p class="group-empty">No pending invitations.</p>'}
   </section>`;
 }
 
@@ -650,7 +656,7 @@ export function roomJoinPage(login: string, room: RoomInvitation & { public_desc
     ${room.public_description ? documentMarkdown(room.public_description, "lead room-goal") : ""}
     <p class="lead">${invited ? "You’ve been invited to join this room." : "This public room is open to signed-in accounts."} The goal, tasks, and journal become available once you join.</p>
     <p class="hint">After you join, you will see the room brief, your role, and tasks you can claim, right away.</p>
-    <form method="post" action="/rooms/${encodeURIComponent(room.id)}">
+    <form method="post" action="/rooms/${encodeURIComponent(room.id)}${invited ? "?accept-invitation=1" : ""}">
       <input type="hidden" name="action" value="join">
       <div class="form-actions"><button class="primary" type="submit">${invited ? "Accept invitation" : `Join ${esc(room.name)}`}</button><a href="/rooms">Not now</a></div>
     </form>`, login);
@@ -658,6 +664,34 @@ export function roomJoinPage(login: string, room: RoomInvitation & { public_desc
 
 export function roomTaskUrl(room: string, task: string) {
   return `/rooms/${encodeURIComponent(room)}/tasks/${encodeURIComponent(task)}`;
+}
+
+export type TaskBoardContext = {
+  fromBoard: boolean;
+  fromReview?: boolean;
+  project: string | null;
+  q: string;
+  status: string;
+  owner: string;
+  tag: string;
+  expanded: string[];
+};
+
+function taskContextParams(context: TaskBoardContext, includeSource: boolean) {
+  const params = new URLSearchParams();
+  if (includeSource && (context.fromBoard || context.fromReview)) params.set("from", context.fromReview ? "review" : "board");
+  if (context.project !== null) params.set("project", context.project);
+  if (context.q) params.set("q", context.q);
+  if (context.status) params.set("status", context.status);
+  if (context.owner) params.set("owner", context.owner);
+  if (context.tag) params.set("tag", context.tag);
+  for (const id of context.expanded) params.append("expand", id);
+  return params;
+}
+
+function withTaskContext(path: string, context: TaskBoardContext, includeSource = true) {
+  const query = taskContextParams(context, includeSource).toString();
+  return `${path}${query ? `?${query}` : ""}`;
 }
 
 export type TaskTree = {
@@ -670,21 +704,29 @@ export type TaskTree = {
   childCounts: { total: number; complete: number; in_progress: number; open: number; review: number; blocked: number; archived: number };
 };
 
-export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, fromBoard: boolean, project: string | null, tree?: TaskTree, fromReview = false) {
+export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, context: TaskBoardContext, tree?: TaskTree) {
   const statuses: Record<string, string> = { open: "Open", in_progress: "In progress", review: "Review", blocked: "Blocked", complete: "Complete" };
   const label = Object.hasOwn(statuses, task.status) ? statuses[task.status] : task.status;
   const tone = task.status === "blocked" || task.status === "complete" || task.status === "review" ? ` ${task.status}` : "";
-  const back = fromReview ? roomReviewsUrl(room) : fromBoard ? roomBoardUrl(room, project) : `/rooms/${encodeURIComponent(room)}#tasks`;
-  const backLabel = fromReview ? "Back to reviews" : fromBoard ? "Back to board" : "Back to room";
+  const back = context.fromReview ? roomReviewsUrl(room) : context.fromBoard
+    ? withTaskContext(roomBoardUrl(room), context, false)
+    : `/rooms/${encodeURIComponent(room)}#tasks`;
+  const backLabel = context.fromReview ? "Back to reviews" : context.fromBoard ? "Back to board" : "Back to room";
   const description = documentMarkdown(task.description, "task-md");
   const assignee = task.owner_name ?? task.owner;
   const treeRollup = tree && tree.childCounts.total
     ? `${tree.childCounts.total} ${tree.childCounts.total === 1 ? "child" : "children"}: ${tree.childCounts.complete} complete, ${tree.childCounts.in_progress} in progress, ${tree.childCounts.open} open, ${tree.childCounts.review} in review, ${tree.childCounts.blocked} blocked${tree.childCounts.archived ? `, ${tree.childCounts.archived} archived` : ""}`
     : null;
 
-  const taskPostUrl = `/rooms/${encodeURIComponent(room)}/tasks/${encodeURIComponent(task.id)}`;
+  const taskPostUrl = withTaskContext(roomTaskUrl(room, task.id), context);
   const taskActions: string[] = [];
   if (!task.archived) {
+    if (task.canEdit) taskActions.push(`<form method="post" action="${esc(taskPostUrl)}">
+      <input type="hidden" name="action" value="edit_task">
+      <label for="task-edit-title">Title</label><input id="task-edit-title" name="title" required maxlength="200" value="${esc(task.title)}">
+      <label for="task-edit-description">Description <span class="optional">Markdown supported</span></label><textarea id="task-edit-description" name="description" rows="4" maxlength="4000">${esc(task.description)}</textarea>
+      <label for="task-edit-tags">Tags <span class="optional">Comma-separated slugs; empty clears</span></label><input id="task-edit-tags" name="tags" maxlength="659" value="${esc(task.tags.join(","))}">
+      <button class="primary" type="submit">Save task</button></form>`);
     if (!tree?.isContainer && task.status === "in_progress" && task.owner && task.owner === task.viewer_actor) {
       taskActions.push(`<form method="post" action="${esc(taskPostUrl)}"><input type="hidden" name="action" value="task_submit">
         <label for="task-submit">Submit for review <span class="optional">Summary and validation evidence</span></label>
@@ -714,6 +756,7 @@ export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, 
         <h1 id="task-title">${esc(task.title)}</h1>
         <div class="meta"><span class="tag${tone}">${esc(label)}</span>
           <span class="tag">${esc(task.project ?? "Unassigned")}</span>
+          ${task.tags.map(tag => `<span class="tag task-tag">${esc(tag)}</span>`).join("")}
           ${tree?.isContainer ? '<span class="tag">Container · status follows children</span>' : ""}
           ${tree && tree.depth > 0 ? `<span class="tag">Depth ${tree.depth}</span>` : ""}
           ${task.archived ? '<span class="tag">Archived</span>' : ""}</div>
@@ -723,7 +766,7 @@ export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, 
         ${description ? `<div class="task-md">${description}</div>` : '<p class="empty">No description.</p>'}
         ${tree ? `<section aria-labelledby="task-children"><h2 id="task-children">Children (${tree.childCounts.total})</h2>
           ${treeRollup ? `<p>${esc(treeRollup)}</p>
-          <ul class="child-list" role="list">${tree.children.map(child => `<li><a class="task-link" href="${esc(roomTaskUrl(room, child.id))}">${esc(child.title)}</a> <span class="tag">${esc(statuses[child.status] ?? child.status)}</span></li>`).join("")}</ul>`
+          <ul class="child-list" role="list">${tree.children.map(child => `<li><a class="task-link" href="${esc(withTaskContext(roomTaskUrl(room, child.id), context))}">${esc(child.title)}</a> <span class="tag">${esc(statuses[child.status] ?? child.status)}</span></li>`).join("")}</ul>`
           : `<p class="empty">No children yet.${tree.isContainer ? " This container is finished when all its children are complete." : ""}</p>`}
         </section>` : ""}
         ${task.submission ? `<section aria-labelledby="review-evidence"><h2 id="review-evidence">Submitted for review</h2>
@@ -751,13 +794,14 @@ export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, 
           <dl class="task-facts">
             <div><dt>Status</dt><dd><span class="tag${tone}">${esc(label)}</span></dd></div>
             <div><dt>Project</dt><dd>${esc(task.project ?? "Unassigned")}</dd></div>
-            ${tree ? `<div><dt>Parent</dt><dd>${tree.parent ? `<a href="${esc(roomTaskUrl(room, tree.parent.id))}">${esc(tree.parent.title)}</a>` : "Root task"}</dd></div>
+            ${tree ? `<div><dt>Parent</dt><dd>${tree.parent ? `<a href="${esc(withTaskContext(roomTaskUrl(room, tree.parent.id), context))}">${esc(tree.parent.title)}</a>` : "Root task"}</dd></div>
             <div><dt>Depth</dt><dd>${tree.depth}</dd></div>
             ${tree.isContainer ? "<div><dt>Type</dt><dd>Container</dd></div>" : ""}` : ""}
             ${tree?.isContainer ? "" : assignee ? `<div><dt>Assignee</dt><dd>${esc(assignee)}</dd></div>` : '<div><dt>Assignee</dt><dd>Unclaimed</dd></div>'}
+            ${task.tags.length ? `<div><dt>Tags</dt><dd>${task.tags.map(tag => `<span class="tag task-tag">${esc(tag)}</span>`).join(" ")}</dd></div>` : ""}
             ${task.archived ? '<div><dt>Archived</dt><dd>Yes</dd></div>' : ""}
           </dl>
-          <a class="sign-out" href="${esc(roomBoardUrl(room, project))}">Open on board</a>
+          <a class="sign-out" href="${esc(withTaskContext(roomBoardUrl(room), context, false))}">Open on board</a>
         </section>
         ${!task.archived && tree ? `<section class="side-card">
           <h2>Nested tickets</h2>
@@ -817,6 +861,7 @@ function activityEvent(event: MemberRoomDetail["history"][number]) {
     task_review: "Task submitted for review", task_changes_requested: "Changes requested", task_unblocked: "Task unblocked",
     project_created: "Project created", task_project_changed: "Task project changed", task_parent_changed: "Task parent changed",
     task_auto_review: "Parent auto-submitted for review", task_reopened_by_child: "Parent reopened by child", task_reopened: "Task reopened",
+    task_container_status_changed: "Container status changed automatically",
     task_updated: "Task updated", knowledge_saved: "Knowledge entry saved",
     knowledge_deleted: "Knowledge entry removed",
     room_mod_granted: "Moderator granted", room_mod_revoked: "Moderator removed",
@@ -1140,7 +1185,7 @@ export function roomArchivePage(login: string, data: MemberRoomArchive, query: s
 // and renders children indented under their parent in the same lane; a
 // collapsed parent still shows its child rollup, so it never looks finished
 // while a child underneath is open, blocked, or in review.
-export type BoardFilters = { q: string; status: string; owner: string; expanded: string[] };
+export type BoardFilters = { q: string; status: string; owner: string; tag: string; expanded: string[] };
 type BoardCard = MemberRoomBoard["tasks"][number];
 const treeOpenStatuses = ["open", "in_progress", "review", "blocked"] as const;
 function childRollupText(task: BoardCard) {
@@ -1201,15 +1246,24 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
   const { room, projects, tasks } = data;
   const closed = room.status === "closed";
   const canContent = room.role === "owner" || (room.grants ?? "").split(",").includes("content");
-  const formUrl = esc(roomBoardUrl(room.handle, project));
+  const contextParams = new URLSearchParams();
+  if (project !== null) contextParams.set("project", project);
+  if (filters.q) contextParams.set("q", filters.q);
+  if (filters.status) contextParams.set("status", filters.status);
+  if (filters.owner) contextParams.set("owner", filters.owner);
+  if (filters.tag) contextParams.set("tag", filters.tag);
+  for (const id of filters.expanded) contextParams.append("expand", id);
+  const contextQuery = contextParams.toString();
+  const formUrl = esc(`${roomBoardUrl(room.handle)}${contextQuery ? `?${contextQuery}` : ""}`);
   const options = projectOptions(projects, project ?? "all");
   const names = new Map(projects.map(item => [item.id, item.name]));
   const states = [["open", "Open"], ["in_progress", "In progress"], ["review", "Review"], ["blocked", "Blocked"], ["complete", "Complete"]] as const;
-  const filtering = Boolean(filters.q || filters.status || filters.owner);
+  const filtering = Boolean(filters.q || filters.status || filters.owner || filters.tag);
   const matches = (task: BoardCard) => {
     if (filters.q && !`${task.title} ${task.description}`.toLowerCase().includes(filters.q.toLowerCase())) return false;
     if (filters.status && task.status !== filters.status) return false;
     if (filters.owner && task.owner !== filters.owner) return false;
+    if (filters.tag && !task.tags.includes(filters.tag.toLowerCase())) return false;
     return true;
   };
   const expanded = new Set(filters.expanded);
@@ -1235,13 +1289,21 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
     if (filters.q) params.set("q", filters.q);
     if (filters.status) params.set("status", filters.status);
     if (filters.owner) params.set("owner", filters.owner);
+    if (filters.tag) params.set("tag", filters.tag);
     for (const id of expand) params.append("expand", id);
     const query = params.toString();
     return `${roomBoardUrl(room.handle)}${query ? `?${query}` : ""}`;
   };
   const owners = [...new Map(tasks.filter(task => task.owner).map(task => [task.owner!, task.owner_name ?? task.owner!] as const))];
   const cardHtml = (task: MemberRoomBoard["tasks"][number]) => {
-    const taskHref = `${roomTaskUrl(room.handle, task.id)}?from=board${project === null ? "" : `&project=${encodeURIComponent(project)}`}`;
+    const taskParams = new URLSearchParams({ from: "board" });
+    if (project !== null) taskParams.set("project", project);
+    if (filters.q) taskParams.set("q", filters.q);
+    if (filters.status) taskParams.set("status", filters.status);
+    if (filters.owner) taskParams.set("owner", filters.owner);
+    if (filters.tag) taskParams.set("tag", filters.tag);
+    for (const id of filters.expanded) taskParams.append("expand", id);
+    const taskHref = `${roomTaskUrl(room.handle, task.id)}?${taskParams}`;
     const hiddenTask = `<input type="hidden" name="task" value="${esc(task.id)}">`;
     const depth = taskDepth(tasks, task);
     const rollup = childRollupText(task);
@@ -1251,6 +1313,7 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
     const chips: string[] = [];
     if (project === null) chips.push(`<span class="chip">${esc(names.get(task.project_id ?? "") ?? "Unassigned")}</span>`);
     if (!task.is_container && (task.owner_name || task.owner)) chips.push(`<span class="chip owner" title="${esc(task.owner ?? "")}">${esc(task.owner_name ?? task.owner ?? "")}</span>`);
+    for (const tag of task.tags) chips.push(`<span class="chip task-tag">${esc(tag)}</span>`);
     if (task.is_container) chips.push(`<span class="chip">Container · automatic status</span>`);
     if (depth > 0) chips.push(`<span class="chip">Depth ${depth}</span>`);
     const actions: string[] = [];
@@ -1323,6 +1386,7 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
           <option value=""${filters.status === "" ? " selected" : ""}>Any status</option>${states.map(([value, label]) => `<option value="${value}"${filters.status === value ? " selected" : ""}>${label}</option>`).join("")}</select>
         <label for="board-owner">Owner</label><select id="board-owner" name="owner">
           <option value=""${filters.owner === "" ? " selected" : ""}>Anyone</option>${owners.map(([actor, name]) => `<option value="${esc(actor)}"${filters.owner === actor ? " selected" : ""}>${esc(name)}</option>`).join("")}</select>
+        <label for="board-tag">Tag</label><input id="board-tag" name="tag" type="search" value="${esc(filters.tag)}" maxlength="32" pattern="[a-z0-9][a-z0-9-]{0,31}" placeholder="Exact tag">
         ${filters.expanded.map(id => `<input type="hidden" name="expand" value="${esc(id)}">`).join("")}
         <button class="sign-out" type="submit">Filter</button>
       </form>
@@ -1518,7 +1582,7 @@ function firstJoinBrief(detail: MemberRoomDetail) {
 }
 
 export function roomPage(login: string, detail: MemberRoomDetail, before: number | null, joined = false) {
-  const { room, tasks, projects, people, participants, history, older, childCounts, briefCheck } = detail;
+  const { room, tasks, projects, people, participants, history, older, childCounts, briefCheck, modelStats } = detail
   const roomUrl = `/rooms/${encodeURIComponent(room.handle)}`;
   const recent = history.slice(0, 5);
   const earlier = history.slice(5);
@@ -1556,6 +1620,12 @@ export function roomPage(login: string, detail: MemberRoomDetail, before: number
         `<li><a href="${esc(roomBoardUrl(room.handle, project.id))}">${esc(project.name)}</a></li>`,
       ).join("")}</ul>
     </section>` : ""}
+    <section class="stats-section" aria-labelledby="model-stats"><h2 id="model-stats">Agent task stats</h2>
+      <p class="hint">Deterministic history counts; not a ranking or a workflow gate. A pickup is a claim or takeover. One-shot acceptance is the first review outcome being approved; rework is the first outcome requesting changes.</p>
+      ${modelStats.length ? `<table class="stats-table"><thead><tr><th>Agent</th><th>Picked up</th><th>One-shot accepted</th><th>Rework requested</th><th>Completed</th><th>Blocked</th></tr></thead><tbody>
+        ${modelStats.map(stat => `<tr><td>${esc(stat.name)}${stat.name !== stat.actor ? ` <code class="participant-id">${esc(stat.actor)}</code>` : ""}</td><td>${stat.picked_up}</td><td>${stat.one_shot_acceptances}</td><td>${stat.rejections_for_rework}</td><td>${stat.completed}</td><td>${stat.blocked}</td></tr>`).join("")}
+      </tbody><tfoot><tr><td>Total</td><td>${modelStats.reduce((sum, stat) => sum + stat.picked_up, 0)}</td><td>${modelStats.reduce((sum, stat) => sum + stat.one_shot_acceptances, 0)}</td><td>${modelStats.reduce((sum, stat) => sum + stat.rejections_for_rework, 0)}</td><td>${modelStats.reduce((sum, stat) => sum + stat.completed, 0)}</td><td>${modelStats.reduce((sum, stat) => sum + stat.blocked, 0)}</td></tr></tfoot></table>` : '<p class="empty">No task history yet.</p>'}
+    </section>
     <div class="room-layout">
       <section class="task-section" aria-labelledby="tasks"><div class="section-heading"><h2 id="tasks">Tasks</h2>
         <span class="group-count">${tasks.length}</span></div>

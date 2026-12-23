@@ -360,6 +360,64 @@ test("invite web pages are no-store, no-referrer, and preserve the invitation pa
   }
 });
 
+test("My rooms has a provider-neutral Accept button and a single audited invitation acceptance", async () => {
+  const f = fixtures();
+  try {
+    // The Google account already has a pending invitation. A GitHub account
+    // receives an equivalent pending access row, independent of the UI.
+    f.db.exec("INSERT INTO room_access (room, github_id, role, github_login) VALUES ('links-room', '555', 'invited', 'link-recipient')");
+    const path = "/rooms/links-room?accept-invitation=1";
+    for (const [cookie, accountId, actor] of [[session("d"), "google:gsub-42", "google:gsub-42:web"], [session("f"), "555", "github:555:web"]]) {
+      const dashboard = await f.web("/rooms", { headers: { Cookie: cookie } });
+      const html = await dashboard.text();
+      expect(html).toContain('action="/rooms/links-room?accept-invitation=1"');
+      expect(html).toContain('aria-label="Accept invitation to Links room"');
+      expect(html).not.toContain("Member-only working notes");
+      expect((await f.postForm(path, cookie, {}, "https://other.example")).status).toBe(403);
+      const results = await Promise.all([f.postForm(path, cookie, {}), f.postForm(path, cookie, {})]);
+      expect(results.map(response => response.status).sort()).toEqual([200, 303]);
+      expect(results.find(response => response.status === 303)?.headers.get("Location")).toBe("/rooms/links-room?joined=1");
+      expect(await results.find(response => response.status === 200)!.text()).toContain("already joined this room");
+      expect(f.db.query("SELECT role FROM room_access WHERE room = 'links-room' AND github_id = ?").get(accountId)).toEqual({ role: "member" });
+      expect(f.db.query("SELECT COUNT(*) AS n FROM activity WHERE room = 'links-room' AND actor = ? AND kind = 'room_joined' AND source = 'web'").get(actor)).toEqual({ n: 1 });
+      const updated = await (await f.web("/rooms", { headers: { Cookie: cookie } })).text();
+      expect(updated).not.toContain('action="/rooms/links-room?accept-invitation=1"');
+      expect(updated).toContain('/rooms/links-room');
+      expect((await f.web("/rooms/links-room", { headers: { Cookie: cookie } })).status).toBe(200);
+    }
+  } finally { f.db.close(); }
+});
+
+test("stale or wrong-account Accept requests cannot create membership or disclose private room details", async () => {
+  const f = fixtures();
+  try {
+    const path = "/rooms/links-room?accept-invitation=1";
+    const wrong = await f.postForm(path, session("c"), {});
+    expect(wrong.status).toBe(404);
+    const html = await wrong.text();
+    expect(html).toContain("signed in as @web-other");
+    expect(html).toContain("sent to a different account");
+    expect(html).not.toContain("Links room");
+    expect(html).not.toContain("google-invited");
+    f.db.exec("DELETE FROM room_access WHERE room = 'links-room' AND github_id = 'google:gsub-42'");
+    expect((await f.postForm(path, session("d"), {})).status).toBe(404);
+    expect(f.db.query("SELECT * FROM room_access WHERE room = 'links-room' AND github_id = 'google:gsub-42'").get()).toBeNull();
+    // Closing a room invalidates pending direct invitations. Unlike links,
+    // current direct invitations have no separate expiry timestamp.
+    f.db.exec("UPDATE rooms SET visibility = 'public', self_join = 1 WHERE id = 'second-room'");
+    f.db.exec("INSERT INTO room_access (room, github_id, role) VALUES ('second-room', '555', 'invited')");
+    const publicAccept = "/rooms/second-room?accept-invitation=1";
+    expect((await f.postForm(publicAccept, session("c"), {})).status).toBe(404);
+    expect(f.db.query("SELECT * FROM room_access WHERE room = 'second-room' AND github_id = '506'").get()).toBeNull();
+    f.db.exec("UPDATE rooms SET status = 'closed' WHERE id = 'second-room'");
+    const closed = await f.postForm(publicAccept, session("f"), {});
+    expect(closed.status).toBe(404);
+    expect(await closed.text()).toContain("expired");
+    expect(f.db.query("SELECT role FROM room_access WHERE room = 'second-room' AND github_id = '555'").get()).toEqual({ role: "invited" });
+    expect(f.db.query("SELECT COUNT(*) AS n FROM activity WHERE kind = 'room_joined'").get()).toEqual({ n: 0 });
+  } finally { f.db.close(); }
+});
+
 test("the members page creates, lists, and revokes links without showing the secret twice", async () => {
   const f = fixtures();
   try {
