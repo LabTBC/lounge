@@ -384,7 +384,8 @@ export async function memberRoomReviews(db: D1, githubId: string, roomId: string
     memberRoomTree(db, githubId, roomId),
     db.prepare(`SELECT t.id, t.title, t.parent_id, parent.title AS parent_title, t.is_container,
       s.id AS submission_id, s.actor AS submitter,
-      CASE WHEN s.source = 'web' THEN coalesce(s.actor_login, m.name, s.actor) ELSE coalesce(m.name, s.actor_login, s.actor) END AS submitter_name,
+      CASE WHEN s.source <> 'web' AND s.actor_login IS NOT NULL AND m.name IS NOT NULL AND s.actor_login <> m.name
+        THEN s.actor_login || ' · ' || m.name ELSE coalesce(s.actor_login, m.name, s.actor) END AS submitter_name,
       s.created_at AS submitted_at
       FROM tasks t LEFT JOIN tasks parent ON parent.room = t.room AND parent.id = t.parent_id AND parent.archived = 0
       LEFT JOIN activity s ON s.id = (SELECT id FROM activity WHERE room = t.room AND task = t.id AND kind = 'task_review' ORDER BY id DESC LIMIT 1)
