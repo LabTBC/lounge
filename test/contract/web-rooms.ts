@@ -818,7 +818,7 @@ export async function verifyWebRooms(origin: string) {
   assert.equal(inviteGoogleReturn.headers.get("Location"), inviteUrl);
   const googleInviteSession = sessionCookie(inviteGoogleReturn, "__Host-lounge-session");
   const inviteAccept = await callWith(inviteUrl, googleInviteSession);
-  assert.equal(inviteAccept.headers.get("Referrer-Policy"), "no-referrer");
+  assert.equal(inviteAccept.headers.get("Referrer-Policy"), "strict-origin");
   const inviteAcceptHtml = await inviteAccept.text();
   assert.match(inviteAcceptHtml, /been invited to Renamed project room/);
   assert.doesNotMatch(inviteAcceptHtml, /Get the build ready|Confirm/);
