@@ -77,6 +77,16 @@ export async function verifyWebRooms(origin: string) {
   assert.match(accountText, /<strong>Google<\/strong>/);
   assert.doesNotMatch(accountText, /<strong>GitHub<\/strong>/);
   assert.doesNotMatch(accountText, /example\.test/);
+  assert.match(accountText, /Choose your Lounge username/);
+  const claimUsername = await call("/account", {
+    method: "POST", headers: { Cookie: googleCookie, Origin: origin },
+    body: new URLSearchParams({ username: "GoogleTest123" }),
+  });
+  assert.equal(claimUsername.status, 303);
+  assert.equal(claimUsername.headers.get("Location"), "/account?saved=1");
+  const namedDashboard = await (await callWith("/rooms", googleCookie)).text();
+  assert.match(namedDashboard, /@googletest123/);
+  assert.doesNotMatch(namedDashboard, /Choose your Lounge username/);
   // Signed-out visitors get the sign-in prompt for the account page too.
   assert.equal((await call("/account")).status, 200);
   assert.match(await (await call("/account")).text(), /Sign in/);
