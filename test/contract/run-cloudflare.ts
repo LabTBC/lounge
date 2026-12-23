@@ -2,6 +2,7 @@ import { verifyBrowserOAuth } from "./browser-oauth";
 import { verifyChatgptSurface } from "./chatgpt-surface";
 import { verifyWebRooms } from "./web-rooms";
 import { verifyRoomRoles } from "./roles";
+import { verifyBoardRollup } from "./board-rollup-e2e";
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 
@@ -189,10 +190,34 @@ try {
       ('web-owned', 'web-complete', 'seed-agent', 'task_claimed', NULL),
       ('web-owned', 'web-complete', 'seed-agent', 'task_complete', 'Accepted');
   `], { cwd, env: localEnv });
+  const randomHex = () => crypto.randomUUID().replaceAll("-", "") + crypto.randomUUID().replaceAll("-", "");
+  const rollupA = { token: `lounge_${randomHex()}`, session: randomHex() };
+  const rollupB = { token: `lounge_${randomHex()}`, session: randomHex() };
+  const fixtureHash = (value: string) => new Bun.CryptoHasher("sha256").update(value).digest("hex");
+  await checked([...wrangler, "d1", "execute", "lounge-prototype", "--local", "--persist-to", dir, "--command", `
+    INSERT INTO rooms (id,name,goal,product_requirement,expected_output,background,out_of_scope,done_looks_like,status,visibility)
+    VALUES ('board-rollup-fixture','Board verification','Verify child review and parent roll-up',
+      'Show nested work and reviews in the correct lanes','Full parent-child board flow validated','Isolated fixture','none','All checks pass','active','private');
+    INSERT INTO room_access (room,github_id,github_login,role) VALUES
+      ('board-rollup-fixture','801','rollup-agent-a','owner'), ('board-rollup-fixture','802','rollup-agent-b','member');
+    INSERT INTO lounge_tokens (token_hash,github_id,github_login,actor,expires_at) VALUES
+      ('${fixtureHash(rollupA.token)}','801','rollup-agent-a','github:801:mcp',unixepoch()+3600),
+      ('${fixtureHash(rollupB.token)}','802','rollup-agent-b','github:802:mcp',unixepoch()+3600);
+    INSERT INTO web_sessions (token_hash,github_id,github_login,expires_at) VALUES
+      ('${fixtureHash(rollupA.session)}','801','rollup-agent-a',unixepoch()+3600),
+      ('${fixtureHash(rollupB.session)}','802','rollup-agent-b',unixepoch()+3600);
+    WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<10)
+    INSERT INTO tasks (id,room,title,description,is_container)
+    SELECT 'bulk-parent-'||i, 'board-rollup-fixture', 'Bulk parent '||i, '', 1 FROM n;
+    WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<50)
+    INSERT INTO tasks (id,room,title,description,parent_id)
+    SELECT 'bulk-child-'||i, 'board-rollup-fixture', 'Bulk child '||i, '', 'bulk-parent-'||((i-1)/5+1) FROM n;
+  `], { cwd, env: localEnv });
   worker = start(true, true);
   await ready(worker, null);
   await verifyBrowserOAuth(url);
   await verifyWebRooms(url);
+  await verifyBoardRollup(url, rollupA, rollupB, process.env.LOUNGE_BOARD_CAPTURE_DIR);
   await verifyChatgptSurface(url);
 
   await stop(worker);

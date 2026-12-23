@@ -7,10 +7,10 @@ import { browserAuthorizeUrl, browserCallbackPath, browserIdentity, browserProvi
 import { homepage } from "./homepage";
 import type { OAuthEnv } from "./mcp-oauth";
 import { createInvitationDiagnostics, writeInvitationLog, type InvitationLogWriter } from "./observability";
-import { acceptPendingRoomInvitation, archiveBoardTask, createBoardTask, createRoomProject, claimBoardTask, execute, findRoomHandle, joinableRoom, memberRooms, memberRoomArchive, memberRoomBoard, memberRoomDetail, memberRoomKnowledge, memberRoomTask, moveBoardTask, noteRoomTask, ownerRoomSettings, pendingRoomInvitations, previewRoomInviteLink, publicRooms, redeemRoomInviteLink, restoreBoardTask, reviewRoomTask, roomInviteLinks, roomMembershipRoster, setBoardTaskStatus, statusBoardTask, unblockBoardTask, type BoardStatus, type D1 } from "./store";
+import { acceptPendingRoomInvitation, archiveBoardTask, createBoardTask, createRoomProject, claimBoardTask, execute, findRoomHandle, joinableRoom, memberRooms, memberRoomArchive, memberRoomBoard, memberRoomDetail, memberRoomKnowledge, memberRoomReviews, memberRoomTask, moveBoardTask, noteRoomTask, ownerRoomSettings, pendingRoomInvitations, previewRoomInviteLink, publicRooms, redeemRoomInviteLink, restoreBoardTask, reviewRoomTask, roomInviteLinks, roomMembershipRoster, setBoardTaskStatus, statusBoardTask, unblockBoardTask, type BoardStatus, type D1 } from "./store";
 import { accountPage, createRoomPage, createRoomPath, docsPage, inviteAcceptPage, inviteLinkCreatedPage, inviteSignInPage, linkConfirmPage,
   linkStartPage, policyPage, roomArchivePage, roomArchiveUrl, roomJoinPage, roomMembersPage, roomBoardPage, roomBoardUrl, roomKnowledgePage,
-  roomKnowledgeUrl, roomPage, roomSettingsPage, roomTaskPage, roomsPage, signInChoicePage, webMessage,
+  roomKnowledgeUrl, roomPage, roomReviewsPage, roomReviewsUrl, roomSettingsPage, roomTaskPage, roomsPage, signInChoicePage, webMessage,
   type RoomDraft, type TaskBoardContext } from "./web-pages";
 
 // Loaded lazily so unit tests that import the web graph never parse markdown;
@@ -22,7 +22,7 @@ const loginCookie = "__Host-lounge-web-login";
 const statePrefix = "lounge-web-";
 const loginLifetime = 600;
 const sessionLifetime = 7 * 86400;
-const roomPath = /^\/rooms\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})(?:\/(?:(board|knowledge|members|settings|archive)|tasks\/([A-Za-z0-9_.!~*'()%-]+)))?$/;
+const roomPath = /^\/rooms\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})(?:\/(?:(board|reviews|knowledge|members|settings|archive)|tasks\/([A-Za-z0-9_.!~*'()%-]+)))?$/;
 // Invitation links are bearer credentials: 32 random bytes as 43 base64url
 // characters. The strict shape keeps them out of the OAuth return-path
 // allowlist and stops malformed tokens from reaching the hash lookup.
@@ -167,13 +167,16 @@ async function handleBoard(request: Request, url: URL, db: D1, room: string, git
     const params = contextParams();
     if (projectOverride !== undefined) params.set("project", projectOverride);
     else if (project !== null) params.set("project", project);
-    if (expand) params.append("expand", expand);
+    if (expand) { params.delete("expand"); params.append("expand", expand); }
     const query = params.toString();
     return redirect(`${roomBoardUrl(handle)}${query ? `?${query}` : ""}`);
   };
   if (action === "task_status") {
     const task = formText(form, "task");
     if (!task) return fail("Choose a task to update.", 400);
+    if (board.tasks.find(item => item.id === task)?.is_container) {
+      return fail("Container status comes from its children. Change an individual child instead.", 400);
+    }
     if (!board.tasks.some(item => item.id === task)) {
       return fail("The task changed before it could be updated. Refresh the board to see its current state.", 409);
     }
@@ -192,6 +195,9 @@ async function handleBoard(request: Request, url: URL, db: D1, room: string, git
   if (action === "task_claim" || action === "task_block" || action === "task_submit" || action === "task_unblock") {
     const task = formText(form, "task");
     if (!task) return fail("Choose a task to update.", 400);
+    if (board.tasks.find(item => item.id === task)?.is_container) {
+      return fail("Container status comes from its children. Choose an individual child instead.", 400);
+    }
     if ((action === "task_block" || action === "task_submit" || action === "task_unblock") && !draft.description) {
       return fail(action === "task_block"
         ? "Describe what is blocking the task so the room can help."
@@ -720,6 +726,7 @@ export async function handleWeb(
       if (!task) return unavailable();
       const taskContext: TaskBoardContext = {
         fromBoard: url.searchParams.get("from") === "board",
+        fromReview: url.searchParams.get("from") === "review",
         project: url.searchParams.has("project") ? url.searchParams.get("project") : null,
         q: url.searchParams.get("q") ?? "",
         status: url.searchParams.get("status") ?? "",
@@ -728,7 +735,7 @@ export async function handleWeb(
         expanded: url.searchParams.getAll("expand"),
       };
       const taskParams = new URLSearchParams();
-      if (taskContext.fromBoard) taskParams.set("from", "board");
+      if (taskContext.fromBoard || taskContext.fromReview) taskParams.set("from", taskContext.fromReview ? "review" : "board");
       if (taskContext.project !== null) taskParams.set("project", taskContext.project);
       if (taskContext.q) taskParams.set("q", taskContext.q);
       if (taskContext.status) taskParams.set("status", taskContext.status);
@@ -742,6 +749,9 @@ export async function handleWeb(
         const action = form?.get("action");
         const submission = Number(form?.get("submission"));
         const message = formText(form ?? new FormData(), "message");
+        if (task.is_container && (action === "task_status" || action === "task_submit" || action === "task_block" || action === "task_unblock")) {
+          return webMessage("Container status is automatic", "Container status comes from its children. Change an individual child instead.", 400, login);
+        }
         if (action === "edit_task") {
           const title = formText(form ?? new FormData(), "title");
           const description = formText(form ?? new FormData(), "description");
@@ -828,10 +838,14 @@ export async function handleWeb(
         if ((action !== "approve" && action !== "changes") || !Number.isSafeInteger(submission) || submission < 1 || !message) {
           return webMessage("Review could not be saved", "Add a review note and try again.", 400, login);
         }
+        if ((action === "approve" || task.is_container) && task.reviewBlockers.length) {
+          return webMessage("Review cannot be completed", `Parent has incomplete or archived children: ${task.reviewBlockers.join(", ")}`, 409, login);
+        }
+        if (task.reviewUnavailable) return webMessage("Review is unavailable", task.reviewUnavailable, 409, login);
         const reviewed = await reviewRoomTask(db, githubId, login, room.id, id, submission,
           action === "approve" ? "complete" : "open", message);
         if (!reviewed) return webMessage("Review is out of date", "Reload the task to see its current status and submission.", 409, login);
-        return redirect(taskPageUrl);
+        return redirect(taskContext.fromReview ? roomReviewsUrl(room.handle) : taskPageUrl);
       }
       // Nested ticket tree for this task: parent, children, move candidates
       // and counts come from task_show (PR 37) and the board task list.
@@ -887,6 +901,11 @@ export async function handleWeb(
       return roomTaskPage(login, room.handle, task, taskContext, tree);
     }
     if (view === "board") return await handleBoard(request, url, db, room.id, githubId, login);
+    if (view === "reviews") {
+      if (request.method !== "GET") return new Response(null, { status: 405, headers: { Allow: "GET" } });
+      const reviews = await memberRoomReviews(db, githubId, room.id);
+      return reviews ? roomReviewsPage(login, reviews) : webMessage("Room not found", "This room may be unavailable to your account.", 404, login);
+    }
     if (view === "archive") return await handleArchive(request, url, db, room.id, githubId, login);
     if (view === "knowledge") return await handleRoomKnowledge(request, url, db, room.id, githubId, login);
     if (view === "settings") return await handleRoomSettings(request, db, room.id, githubId, login);
