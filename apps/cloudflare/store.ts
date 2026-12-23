@@ -132,7 +132,7 @@ export async function memberRoomDetail(db: D1, githubId: string, roomId: string,
   // The overview lists root tickets in development; a root's children are
   // summarised by childCounts so a parent never looks finished while a
   // child underneath is still open, blocked, or in review.
-  const [room, tasks, openTasks, projects, people, participants, events, tree, briefCheck] = await db.batch([
+  const [room, tasks, openTasks, projects, people, participants, events, tree, briefCheck, statEvents] = await db.batch([
     db.prepare(`SELECT ${memberFields} ${joinedRooms} AND r.id = ?`).bind(githubId, roomId),
     db.prepare(`SELECT t.id, t.title, t.status, t.project_id, t.owner, t.parent_id, m.name AS owner_name
       FROM tasks t
@@ -159,6 +159,10 @@ export async function memberRoomDetail(db: D1, githubId: string, roomId: string,
       activity.created_at, activity.source
       FROM activity WHERE activity.room IN (${allowedRoom}) AND activity.kind = 'brief_check'
       AND activity.actor GLOB ? ORDER BY activity.id DESC LIMIT 1`).bind(githubId, roomId, accountActorGlob(githubId)),
+    db.prepare(`SELECT activity.actor, activity.kind, activity.task, members.name AS participant_name
+      FROM activity LEFT JOIN members ON members.room = activity.room AND members.actor = activity.actor
+      WHERE activity.room IN (${allowedRoom}) AND activity.kind IN ('task_claimed', 'task_taken_over', 'task_complete', 'task_changes_requested', 'task_blocked')
+      ORDER BY activity.id`).bind(githubId, roomId),
   ]);
   const details = room.results[0] as MemberRoom | undefined;
   if (!details) return null;
@@ -170,10 +174,40 @@ export async function memberRoomDetail(db: D1, githubId: string, roomId: string,
       if (status !== "total" && n > 0) childCounts.push({ parent_id: id, status, n });
     }
   }
+  type Stat = { actor: string; name: string; picked_up: number; one_shot_acceptances: number; rejections_for_rework: number; completed: number; blocked: number };
+  const stats = new Map<string, Stat>();
+  const owners = new Map<string, string>();
+  const firstReview = new Set<string>();
+  for (const row of statEvents.results) {
+    const actor = String(row.actor);
+    const name = String(row.participant_name ?? actor);
+    const stat = stats.get(actor) ?? { actor, name, picked_up: 0, one_shot_acceptances: 0, rejections_for_rework: 0, completed: 0, blocked: 0 };
+    stat.name = name;
+    if (row.kind === "task_claimed" || row.kind === "task_taken_over") {
+      stat.picked_up++;
+      if (row.task) owners.set(String(row.task), actor);
+    } else if (row.kind === "task_complete" || row.kind === "task_changes_requested") {
+      const task = String(row.task ?? "");
+      const owner = owners.get(task);
+      if (owner && !firstReview.has(task)) {
+        const ownerStat = stats.get(owner) ?? { actor: owner, name: owner, picked_up: 0, one_shot_acceptances: 0, rejections_for_rework: 0, completed: 0, blocked: 0 };
+        if (row.kind === "task_complete") ownerStat.one_shot_acceptances++;
+        else ownerStat.rejections_for_rework++;
+        stats.set(owner, ownerStat);
+        firstReview.add(task);
+      }
+      if (owner && row.kind === "task_complete") stats.get(owner)!.completed++;
+    } else if (row.kind === "task_blocked") {
+      const owner = owners.get(String(row.task ?? ""));
+      if (owner) stats.get(owner)!.blocked++;
+    }
+    stats.set(actor, stat);
+  }
+  const modelStats = [...stats.values()].sort((a, b) => b.picked_up - a.picked_up || a.name.localeCompare(b.name));
   return {
     room: details, tasks: (tasks.results as RoomOverviewTask[]).map(task => ({ ...task, ...taskRollupFields(rollups.get(task.id)!) })), openTasks: openTasks.results as RoomOverviewTask[],
     projects: projects.results as RoomProject[], people: people.results as RoomPerson[],
-    participants: participants.results as RoomParticipant[], history,
+    participants: participants.results as RoomParticipant[], history, modelStats,
     childCounts,
     briefCheck: (briefCheck.results[0] as RoomEvent | undefined) ?? null,
     older: events.results.length > pageSize ? history.at(-1)!.id : null,
@@ -511,6 +545,27 @@ const roomSettingsMod = `EXISTS (SELECT 1 FROM room_access ra WHERE ra.room = ? 
 const actorMember = "EXISTS (SELECT 1 FROM members WHERE room = ? AND actor = ?)";
 const projectInRoom = "(? IS NULL OR EXISTS (SELECT 1 FROM room_projects WHERE id = ? AND room = ?))";
 const webAuthor = (githubId: string, login: string): EventAuthor => ({ actor: accountActor(githubId, "web"), login, source: "web" });
+
+export async function acceptPendingRoomInvitation(db: D1, room: string, accountId: string, login: string) {
+  const author = webAuthor(accountId, login);
+  // Accept only an invitation belonging to the current account. Public
+  // self-join is deliberately outside this path. Promotion and journal
+  // attribution share a D1 transaction, so repeated submits are harmless.
+  const [promoted, , , access] = await db.batch([
+    db.prepare(`UPDATE room_access SET role = 'member', github_login = ?,
+      joined_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+      WHERE room = ? AND github_id = ? AND role = 'invited' AND ${activeRoom} RETURNING room`)
+      .bind(login, room, accountId, room),
+    eventStatement(db, room, author, "room_joined", null, null),
+    db.prepare(`INSERT INTO members (room, actor, name)
+      SELECT ?, ?, ? WHERE changes() > 0 AND ${accountMember}
+      ON CONFLICT(room, actor) DO NOTHING`).bind(room, author.actor, login, room, accountId),
+    db.prepare("SELECT role FROM room_access WHERE room = ? AND github_id = ?").bind(room, accountId),
+  ]);
+  if (promoted.results[0]) return "joined";
+  const role = access.results[0]?.role;
+  return role === "owner" || role === "member" ? "already_joined" : "unavailable";
+}
 
 export async function createRoomProject(db: D1, room: string, githubId: string, login: string, name: string) {
   const id = crypto.randomUUID();
