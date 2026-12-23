@@ -369,18 +369,62 @@ export type RoomTaskChildCount = { parent_id: string; status: string; n: number 
 
 export type RoomTaskDetail = NonNullable<Awaited<ReturnType<typeof memberRoomTask>>>;
 
+function reviewUnavailable(ready: boolean, container: boolean, childrenComplete: boolean, submission: number | null,
+  submitter: string | null, viewer: string, closed: boolean) {
+  if (closed) return "This room is closed. Reviews are read-only.";
+  if (container && !childrenComplete) return "Waiting for all child approvals before the final container review.";
+  if (!ready || !submission) return "Waiting for a current submission.";
+  if (submitter === viewer) return "You submitted this work. Another participant must review it.";
+  return null;
+}
+
+export async function memberRoomReviews(db: D1, githubId: string, roomId: string) {
+  const [rooms, tree, rows] = await db.batch([
+    db.prepare(`SELECT ${memberFields} ${joinedRooms} AND r.id = ?`).bind(githubId, roomId),
+    memberRoomTree(db, githubId, roomId),
+    db.prepare(`SELECT t.id, t.title, t.parent_id, parent.title AS parent_title, t.is_container,
+      s.id AS submission_id, s.actor AS submitter,
+      CASE WHEN s.source = 'web' THEN coalesce(s.actor_login, m.name, s.actor) ELSE coalesce(m.name, s.actor_login, s.actor) END AS submitter_name,
+      s.created_at AS submitted_at
+      FROM tasks t LEFT JOIN tasks parent ON parent.room = t.room AND parent.id = t.parent_id AND parent.archived = 0
+      LEFT JOIN activity s ON s.id = (SELECT id FROM activity WHERE room = t.room AND task = t.id AND kind = 'task_review' ORDER BY id DESC LIMIT 1)
+      LEFT JOIN members m ON m.room = t.room AND m.actor = s.actor
+      WHERE t.room IN (${allowedRoom}) AND t.archived = 0 AND (t.status = 'review' OR t.is_container = 1)`).bind(githubId, roomId),
+  ]);
+  const room = rooms.results[0] as MemberRoom | undefined;
+  if (!room) return null;
+  const rollups = rollupTasks(tree.results as RollupTask[]);
+  const viewer = accountActor(githubId, "web");
+  const reviews = (rows.results as { id: string; title: string; parent_id: string | null; parent_title: string | null;
+    is_container: number; submission_id: number | null; submitter: string | null; submitter_name: string | null; submitted_at: string | null }[])
+    .filter(row => rollups.get(row.id)?.effectiveStatus === "review")
+    .map(row => {
+      const rollup = rollups.get(row.id)!;
+      const fields = taskRollupFields(rollup);
+      const unavailable = reviewUnavailable(fields.review_ready, rollup.derived, rollup.childrenComplete,
+        row.submission_id, row.submitter, viewer, room.status === "closed");
+      return { ...row, ...fields, unavailable,
+        submitted_at: fields.review_ready ? row.submitted_at : null,
+        submitter_name: fields.review_ready ? row.submitter_name : null };
+    }).sort((a, b) => (a.submitted_at ?? "~").localeCompare(b.submitted_at ?? "~")
+      || (a.submission_id ?? Number.MAX_SAFE_INTEGER) - (b.submission_id ?? Number.MAX_SAFE_INTEGER) || a.id.localeCompare(b.id));
+  return { room, reviews };
+}
+
+export type MemberRoomReviews = NonNullable<Awaited<ReturnType<typeof memberRoomReviews>>>;
+
 export async function memberRoomTask(db: D1, githubId: string, roomId: string, taskId: string) {
   const access = await memberAccess(db, githubId, roomId);
   const moderator = contentModerator(access) ? 1 : 0;
   const task = await db.prepare(`SELECT t.id, t.title, t.description, t.status, t.owner, t.archived, t.parent_id, t.is_container,
-      p.name AS project, m.name AS owner_name,
+      p.name AS project, m.name AS owner_name, (SELECT status FROM rooms WHERE id = t.room) AS room_status,
       (SELECT id FROM activity a WHERE a.room = t.room AND a.task = t.id AND a.kind = 'task_review' ORDER BY id DESC LIMIT 1) AS submission_id,
       (SELECT message FROM activity a WHERE a.room = t.room AND a.task = t.id AND a.kind = 'task_review' ORDER BY id DESC LIMIT 1) AS submission
     FROM tasks t
     LEFT JOIN room_projects p ON p.id = t.project_id AND p.room = t.room
     LEFT JOIN members m ON m.room = t.room AND m.actor = t.owner
     WHERE t.room IN (${allowedRoom}) AND t.id = ? AND (? = 1 OR t.archived = 0)`)
-    .bind(githubId, roomId, taskId, moderator).first() as (RoomTask & { id: string; project: string | null; owner_name: string | null; submission_id: number | null; submission: string | null; parent_id: string | null; is_container: number }) | null;
+    .bind(githubId, roomId, taskId, moderator).first() as (RoomTask & { id: string; project: string | null; owner_name: string | null; submission_id: number | null; submission: string | null; parent_id: string | null; is_container: number; room_status: string }) | null;
   if (!task) return null;
   const [history, projects, tree, taskTags, creators] = await db.batch([
     db.prepare(`SELECT id, actor, actor_login, kind, message, created_at, source FROM activity
@@ -392,13 +436,17 @@ export async function memberRoomTask(db: D1, githubId: string, roomId: string, t
   ]);
   const roomTree = tree.results as RollupTask[];
   const roomRollups = rollupTasks(roomTree);
-  const rollup = taskRollupFields(roomRollups.get(task.id)!);
+  const model = roomRollups.get(task.id)!;
+  const rollup = taskRollupFields(model);
   const reviewBlockers = roomTree.filter(child => child.parent_id === task.id && (child.archived || roomRollups.get(child.id)?.effectiveStatus !== "complete")).map(child => child.id);
   const viewerActor = accountActor(githubId, "web");
+  const submission = history.results.find(row => row.id === task.submission_id);
+  const unavailable = reviewUnavailable(rollup.review_ready, model.derived, model.childrenComplete, task.submission_id,
+    submission?.actor as string | null ?? null, viewerActor, task.room_status === "closed");
   const creator = creators.results[0];
   const canEdit = contentModerator(access) || (task.status === "in_progress" && task.owner === viewerActor) ||
     (task.status === "open" && !task.owner && creator?.actor === viewerActor);
-  return { ...task, ...rollup, reviewBlockers, tags: taskTags.results.map(row => (row as { tag: string }).tag), canEdit, canReview: rollup.review_ready && Boolean(access && ["owner", "member"].includes(access.role)), canStatus: !task.is_container && contentModerator(access), viewer_actor: viewerActor,
+  return { ...task, ...rollup, reviewBlockers, tags: taskTags.results.map(row => (row as { tag: string }).tag), canEdit, reviewUnavailable: unavailable, canReview: !unavailable && Boolean(access && ["owner", "member"].includes(access.role)), canStatus: !task.is_container && contentModerator(access), viewer_actor: viewerActor,
     projects: projects.results as { id: string; name: string }[], history: history.results as RoomEvent[] };
 }
 
