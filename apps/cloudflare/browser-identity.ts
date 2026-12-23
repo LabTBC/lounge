@@ -3,9 +3,9 @@ import { GitHubSignInError, githubAuthorizeUrl, githubCallbackPath, githubIdenti
 import { GoogleSignInError, googleAuthorizeUrl, googleCallbackPath, googleIdentity } from "./google-browser";
 
 export type BrowserProvider = "github" | "google";
-// The email is transient: it exists only between the provider exchange and
-// the account resolver, and must never be persisted, rendered, logged, or
-// placed in MCP/session/token props.
+// The email is transient: only verified-email resolution and the private
+// browser settings flow may use it. Never store it in server data, logs or
+// MCP/token props.
 export type BrowserIdentity = { accountId: string; login: string; provider: BrowserProvider; email: VerifiedEmail | null };
 export type BrowserIdentityEnv = {
   GITHUB_CLIENT_ID?: string;

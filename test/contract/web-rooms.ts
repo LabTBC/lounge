@@ -46,6 +46,7 @@ export async function verifyWebRooms(origin: string) {
   assert.equal(signedIn.status, 303);
   assert.equal(signedIn.headers.get("Location"), "/rooms/web-owned");
   const cookie = sessionCookie(signedIn, "__Host-lounge-session");
+  const githubEmailCookie = sessionCookie(signedIn, "__Host-lounge-account-email");
   assert.equal((await callWith(callback, pending)).status, 400);
 
   const googleAuthorize = await call("/auth/web/google?next=%2Frooms");
@@ -61,23 +62,29 @@ export async function verifyWebRooms(origin: string) {
   assert.equal(googleSignedIn.status, 303);
   assert.equal(googleSignedIn.headers.get("Location"), "/rooms");
   const googleCookie = sessionCookie(googleSignedIn, "__Host-lounge-session");
+  const googleEmailCookie = sessionCookie(googleSignedIn, "__Host-lounge-account-email");
   const googleDashboard = await callWith("/rooms", googleCookie);
   assert.equal(googleDashboard.status, 200);
   const googleDashboardText = await googleDashboard.text();
   assert.match(googleDashboardText, /google-test/);
   assert.doesNotMatch(googleDashboardText, /google-oauth@example\.test/);
 
-  // The account page lists the linked sign-in methods without any email.
-  // These sign-ins are not linked (no HMAC secret in this deployment), so
-  // the Google account shows only its own identity row.
-  const account = await callWith("/account", googleCookie);
+  // The two provider fixtures have different verified emails. Each sees its
+  // own address and connected method, with no email in the other account.
+  const account = await callWith("/account", `${googleCookie}; ${googleEmailCookie}`);
   assert.equal(account.status, 200);
   const accountText = await account.text();
-  assert.match(accountText, /My sign-in methods/);
+  assert.match(accountText, /Account settings/);
+  assert.match(accountText, /google-oauth@example\.test/);
   assert.match(accountText, /<strong>Google<\/strong>/);
   assert.doesNotMatch(accountText, /<strong>GitHub<\/strong>/);
-  assert.doesNotMatch(accountText, /example\.test/);
+  assert.doesNotMatch(accountText, /oauth-test@example\.test/);
   assert.match(accountText, /Choose your Lounge username/);
+  const githubAccount = await callWith("/account", `${cookie}; ${githubEmailCookie}`);
+  assert.match(await githubAccount.text(), /oauth-test@example\.test/);
+  const mismatched = await callWith("/account", `${cookie}; ${googleEmailCookie}`);
+  assert.doesNotMatch(await mismatched.text(), /example\.test/);
+  assert.match(await (await callWith("/account", googleCookie)).text(), /Verified email is unavailable/);
   const claimUsername = await call("/account", {
     method: "POST", headers: { Cookie: googleCookie, Origin: origin },
     body: new URLSearchParams({ username: "GoogleTest123" }),

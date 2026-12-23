@@ -3,6 +3,7 @@ import { accountActor, accountProvider, hash } from "./auth";
 import { attachPendingIdentity, findPendingLinkRequest, linkedIdentities, providerIdentity, providerLabel,
   resolveHostedIdentity } from "./accounts";
 import { accountUsername, claimUsername } from "./usernames";
+import { readAccountEmail, sealAccountEmail } from "./account-email-cookie";
 import { browserAuthorizeUrl, browserCallbackPath, browserIdentity, browserProviderForCallbackPath, browserProviders,
   type BrowserProvider } from "./browser-identity";
 import { homepage } from "./homepage";
@@ -19,6 +20,7 @@ import { accountPage, createRoomPage, createRoomPath, docsPage, inviteAcceptPage
 const docsGuide = () => import("./docs-source").then(module => module.docsGuide);
 
 const sessionCookie = "__Host-lounge-session";
+const accountEmailCookie = "__Host-lounge-account-email";
 const loginCookie = "__Host-lounge-web-login";
 const statePrefix = "lounge-web-";
 const loginLifetime = 600;
@@ -55,9 +57,13 @@ const boardStatus = (value: string) => boardStatuses.find(lane => lane === value
 const random = () => (crypto.randomUUID() + crypto.randomUUID()).replaceAll("-", "");
 const now = () => Math.floor(Date.now() / 1000);
 
-function cookie(request: Request, name: string) {
+function cookieValue(request: Request, name: string) {
   const prefix = name + "=";
-  const value = request.headers.get("Cookie")?.split(";").map(part => part.trim()).find(part => part.startsWith(prefix))?.slice(prefix.length);
+  return request.headers.get("Cookie")?.split(";").map(part => part.trim()).find(part => part.startsWith(prefix))?.slice(prefix.length) ?? null;
+}
+
+function cookie(request: Request, name: string) {
+  const value = cookieValue(request, name);
   return value && /^[a-f0-9]{64}$/.test(value) ? value : null;
 }
 
@@ -514,7 +520,7 @@ async function handleLinkConfirmation(request: Request, db: D1, token: string, s
 // The username belongs to the authenticated canonical account. The page
 // also shows connected sign-in methods without exposing email fingerprints.
 async function handleAccountPage(request: Request, url: URL, db: D1, accountId: string, login: string,
-  providers: readonly BrowserProvider[]) {
+  providers: readonly BrowserProvider[], env: OAuthEnv, session: string | null) {
   let feedback: { status: number; message: string; draft: string } | undefined;
   if (request.method === "POST") {
     const form = await request.formData().catch(() => null);
@@ -524,9 +530,10 @@ async function handleAccountPage(request: Request, url: URL, db: D1, accountId: 
     if ("username" in result) return redirect("/account?saved=1");
     feedback = { status: result.status, message: result.message, draft: draft.slice(0, 30) };
   }
-  const [identities, username] = await Promise.all([linkedIdentities(db, accountId), accountUsername(db, accountId)]);
-  return accountPage(login, { accountId, login, providers }, identities, url.searchParams.get("linked") === "1",
-    username, url.searchParams.get("saved") === "1", feedback);
+  const [identities, username, email] = await Promise.all([linkedIdentities(db, accountId), accountUsername(db, accountId),
+    readAccountEmail(db, env, cookieValue(request, accountEmailCookie), session, accountId)]);
+  return accountPage(login, providers, identities, url.searchParams.get("linked") === "1",
+    username, url.searchParams.get("saved") === "1", feedback, email);
 }
 
 export function isWebRequest(url: URL) {
@@ -613,8 +620,8 @@ export async function handleWeb(
       if (!code || url.searchParams.has("error")) return redirect("/rooms", cookies);
       const callback = url.origin + browserCallbackPath(callbackProvider);
       const identity = await browserIdentity(callbackProvider, fetcher, env, callback, code, verifier);
-      // The provider email lives only in `identity`; the resolver fingerprints
-      // it in memory and returns account-level facts.
+      // The resolver fingerprints the provider email in memory. Only a
+      // successful browser session may retain an encrypted copy for settings.
       const currentSession = sessionHash ? await db.prepare(
         "SELECT github_id, github_login FROM web_sessions WHERE token_hash = ? AND expires_at > ?",
       ).bind(sessionHash, now()).first() as { github_id: string; github_login: string } | null : null;
@@ -647,17 +654,19 @@ export async function handleWeb(
           resolved.linkToken, currentSession?.github_login ?? null);
       }
       const token = random();
+      const sealedEmail = await sealAccountEmail(env, identity.email, token, resolved.accountId);
       await db.batch([
         db.prepare("DELETE FROM web_sessions WHERE expires_at <= ? OR token_hash = ?").bind(now(), sessionHash),
         db.prepare("INSERT INTO web_sessions VALUES (?, ?, ?, ?)").bind(
           await hash(token), resolved.accountId, resolved.login, now() + sessionLifetime),
       ]);
-      return redirect(pending.return_path, [...cookies, setCookie(sessionCookie, token, sessionLifetime)]);
+      return redirect(pending.return_path, [...cookies, setCookie(sessionCookie, token, sessionLifetime),
+        setCookie(accountEmailCookie, sealedEmail, sealedEmail ? sessionLifetime : 0)]);
     }
 
     if (signOut) {
       if (sessionHash) await db.prepare("DELETE FROM web_sessions WHERE token_hash = ?").bind(sessionHash).all();
-      return redirect("/rooms", [setCookie(sessionCookie, "", 0)]);
+      return redirect("/rooms", [setCookie(sessionCookie, "", 0), setCookie(accountEmailCookie, "", 0)]);
     }
 
     const lookupUser = () => sessionHash && db.prepare(
@@ -691,7 +700,7 @@ export async function handleWeb(
       if (!user) return request.method === "POST"
         ? webMessage("Sign in to continue", "Your session may have expired. Go to My rooms and sign in again.", 401)
         : roomsPage(null, [], [], "/account", providers);
-      return await handleAccountPage(request, url, db, String(user.github_id), String(user.github_login), providers);
+      return await handleAccountPage(request, url, db, String(user.github_id), String(user.github_login), providers, env, session);
     }
     if (!slug && !newRoom && path !== "/rooms") return webMessage("Room not found", "Check the room address and try again.", 404);
     if (!user) return request.method === "POST"

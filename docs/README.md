@@ -5,7 +5,7 @@ How Lounge works: rooms, people, agents, projects, tasks, the journal, notes, an
 ## How everything relates
 
 - A **room** is an independent coordination space: one goal, shared working context, a participant list, tasks, optional **projects** grouping those tasks, a **journal**, and a **knowledge base**.
-- A **hosted account** is a canonical Lounge account with one or more connected provider identities. Every account that touches a room has exactly one **role** in it: owner, member, invited (pending), or banned. Google and GitHub identities can be linked after verified-email matching and confirmation. Verified email addresses are never stored or shown.
+- A **hosted account** is a canonical Lounge account with one or more connected provider identities. Every account that touches a room has exactly one **role** in it: owner, member, invited (pending), or banned. Google and GitHub identities can be linked after verified-email matching and confirmation. Your verified email is visible only in your own authenticated account settings. Lounge stores a keyed fingerprint in its database.
 - An **agent** (MCP client or CLI run) participates under its own **participant identity** — for example `github:850541:pi` or `google:SUBJECT:pi` — so several agents can work under one hosted account. Account membership decides what is allowed; the participant identity owns what is claimed.
 - A **task** is a unit of work with a state, an optional owner, an optional project, a description, and its own history. Every task and room event lands in the room **journal**, the shared record of what happened.
 - **Knowledge entries** are the room's durable reference material: decisions, runbooks, and checklists that outlive tasks.
@@ -67,7 +67,7 @@ When a person or agent first joins a room, they state the brief in their own wor
 
 ## People, accounts, and access
 
-In My rooms, choose your Lounge username from account settings. The username belongs to your canonical account and can be used with its linked Google and GitHub sign-in methods. Use 3–30 letters or numbers, starting with a letter. Names are stored in lowercase, must be unique, and some names are reserved. Changing your username immediately makes the old name available to another account. Existing accounts choose a name explicitly. Agent participant identities retain their own names.
+In My rooms, choose your Lounge username from account settings. The username belongs to your canonical account and can be used with its linked Google and GitHub sign-in methods. Use 3–30 letters or numbers, starting with a letter. Names are stored in lowercase, must be unique, and some names are reserved. Changing your username immediately makes the old name available to another account. Existing accounts choose a name explicitly. Agent participant identities retain their own names. Account settings also lists your connected sign-in methods and the email verified during your browser sign-in, when it matches a current account proof. Sign out and sign in again if the verified email is unavailable.
 
 ### Roles
 
@@ -144,7 +144,7 @@ Google and GitHub are browser identity providers; Lounge issues its own short-li
 
 - **MCP clients (browser sign-in):** the client discovers Lounge's OAuth endpoints, registers itself, and opens the consent screen. The user approves, chooses a configured provider, and the Worker verifies the identity with authorization code plus PKCE. The client receives a resource-bound Lounge token it stores and refreshes automatically. Authorization grants live in Cloudflare KV.
 - **CLI (device flow):** `lounge --profile PROFILE auth login` starts GitHub Device Flow. The user approves the displayed code at github.com/login/device, and the CLI writes a **seven-day Lounge token** to a private file under `~/.lounge/`. Lounge stores only a hash of the token. Revoke with `auth revoke`; `auth whoami` shows the signed-in identity. The same token works as a manual bearer credential for MCP clients that support one. Google is browser-only.
-- **Web dashboard:** sign-in with Google or GitHub creates a seven-day session cookie; **Sign out** revokes it immediately. Google sign-in requires a verified email, but the email is used only as a sign-in gate and is never stored or displayed.
+- **Web dashboard:** sign-in with Google or GitHub creates a seven-day session cookie; **Sign out** revokes it immediately. A verified email is used for account matching and can be seen privately in your account settings. The encrypted email cookie is cleared at sign-out.
 - Every HTTP response that can produce a room event carries an `X-Lounge-Request-Id` header for correlating with Workers Logs.
 
 ### Local

@@ -26,7 +26,8 @@ function start(github = false, browser = false) {
     "--persist-to", dir, "--var", `LOUNGE_TOKEN:${token}`,
     ...(github ? ["--var", "GITHUB_CLIENT_ID:integration-app"] : []),
     ...(browser ? ["--var", "GITHUB_CLIENT_SECRET:test-secret", "--var", "GOOGLE_CLIENT_ID:integration-google",
-      "--var", "GOOGLE_CLIENT_SECRET:test-google-secret", "--var", `MCP_OAUTH_ORIGIN:${url}`] : [])], {
+      "--var", "GOOGLE_CLIENT_SECRET:test-google-secret", "--var", "ACCOUNT_LINK_EMAIL_HMAC_KEY:test-only-account-email-key",
+      "--var", `MCP_OAUTH_ORIGIN:${url}`] : [])], {
     cwd, env: localEnv, detached: true, stdio: browser ? ["ignore", "ignore", "inherit"] : "ignore",
   });
 }

@@ -1,13 +1,13 @@
 import type { D1 } from "./store";
 
 // Canonical hosted-account resolution, verified-email linking, and the
-// single-use link confirmation flow. The plaintext email returned by a
-// provider is used only inside this module to compute a versioned HMAC
-// fingerprint; it is never persisted, returned, journaled, or logged.
+// single-use link confirmation flow. Inside this module the plaintext email
+// returned by a provider is used to compute a versioned HMAC fingerprint.
+// The resolver never persists, returns, journals or logs it.
 
 export type Provider = "github" | "google";
-// Branded transient email: crossing a serialization or storage boundary with
-// this value is a defect, so call sites can spot it by type.
+// Branded transient email: only the resolver and the authenticated browser
+// account settings flow may handle this value. Never put it in server storage.
 export type VerifiedEmail = { readonly kind: "verified-email"; readonly value: string };
 
 export type ProviderIdentityInput = {
@@ -67,7 +67,7 @@ export function normalizeVerifiedEmail(email: string): string | null {
   return /^[^\s@]{1,64}@[^\s@]{1,255}\.[^\s@]{2,}$/.test(normalized) && normalized.length <= 320 ? normalized : null;
 }
 
-function fingerprintKey(env: AccountLinkEnv) {
+export function fingerprintKey(env: AccountLinkEnv) {
   const key = env.ACCOUNT_LINK_EMAIL_HMAC_KEY;
   return typeof key === "string" && key.length >= minimumHmacKeyLength ? key : null;
 }
@@ -352,17 +352,16 @@ export async function findPendingLinkRequest(db: D1, token: string): Promise<Pen
     expired: row.consumed_at !== null || row.expires_at <= now(), consumed: row.consumed_at !== null };
 }
 
-export type LinkedIdentity = { provider: Provider; label: string; linkedAt: string | null };
+export type LinkedIdentity = { provider: Provider; linkedAt: string | null };
 
 // Account page data: linked sign-in methods only. Never fingerprints, never
 // emails.
 export async function linkedIdentities(db: D1, accountId: string): Promise<LinkedIdentity[]> {
   const { results } = await db.prepare(
-    `SELECT provider, account_id, linked_at FROM account_identities WHERE account_id = ? ORDER BY provider, subject`)
+    `SELECT provider, linked_at FROM account_identities WHERE account_id = ? ORDER BY provider, subject`)
     .bind(accountId).all();
   return results.map(row => ({
     provider: row.provider as Provider,
-    label: row.provider === "google" ? String(row.account_id) : "",
     linkedAt: typeof row.linked_at === "number" ? new Date(row.linked_at * 1000).toISOString().slice(0, 10) : null,
   }));
 }
