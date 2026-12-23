@@ -2,6 +2,7 @@ import { LoungeError, validate } from "../../packages/protocol";
 import { accountActor, accountProvider, hash } from "./auth";
 import { attachPendingIdentity, findPendingLinkRequest, linkedIdentities, providerIdentity, providerLabel,
   resolveHostedIdentity } from "./accounts";
+import { accountUsername, claimUsername } from "./usernames";
 import { browserAuthorizeUrl, browserCallbackPath, browserIdentity, browserProviderForCallbackPath, browserProviders,
   type BrowserProvider } from "./browser-identity";
 import { homepage } from "./homepage";
@@ -510,12 +511,22 @@ async function handleLinkConfirmation(request: Request, db: D1, token: string, s
   return linkConfirmPage(session.github_login, pending.provider, pending.accountId, pending.login, token, returnTo);
 }
 
-// My sign-in methods: read-only view of the linked provider identities of
-// the canonical account. Shows provider labels and account IDs only —
-// never verified emails or their fingerprints.
-async function handleAccountPage(db: D1, accountId: string, login: string, linkedParam: string | null,
+// The username belongs to the authenticated canonical account. The page
+// also shows connected sign-in methods without exposing email fingerprints.
+async function handleAccountPage(request: Request, url: URL, db: D1, accountId: string, login: string,
   providers: readonly BrowserProvider[]) {
-  return accountPage(login, { accountId, login, providers }, await linkedIdentities(db, accountId), linkedParam === "1");
+  let feedback: { status: number; message: string; draft: string } | undefined;
+  if (request.method === "POST") {
+    const form = await request.formData().catch(() => null);
+    const input = form?.get("username");
+    const draft = typeof input === "string" ? input : "";
+    const result = await claimUsername(db, accountId, draft);
+    if ("username" in result) return redirect("/account?saved=1");
+    feedback = { status: result.status, message: result.message, draft: draft.slice(0, 30) };
+  }
+  const [identities, username] = await Promise.all([linkedIdentities(db, accountId), accountUsername(db, accountId)]);
+  return accountPage(login, { accountId, login, providers }, identities, url.searchParams.get("linked") === "1",
+    username, url.searchParams.get("saved") === "1", feedback);
 }
 
 export function isWebRequest(url: URL) {
@@ -680,7 +691,7 @@ export async function handleWeb(
       if (!user) return request.method === "POST"
         ? webMessage("Sign in to continue", "Your session may have expired. Go to My rooms and sign in again.", 401)
         : roomsPage(null, [], [], "/account", providers);
-      return await handleAccountPage(db, String(user.github_id), String(user.github_login), url.searchParams.get("linked"), providers);
+      return await handleAccountPage(request, url, db, String(user.github_id), String(user.github_login), providers);
     }
     if (!slug && !newRoom && path !== "/rooms") return webMessage("Room not found", "Check the room address and try again.", 404);
     if (!user) return request.method === "POST"
@@ -701,8 +712,8 @@ export async function handleWeb(
           throw error;
         }
       };
-      const [rooms, invitations] = await Promise.all([memberRooms(db, githubId), listInvitations()]);
-      return correlated(roomsPage(login, rooms, invitations, undefined, providers));
+      const [rooms, invitations, username] = await Promise.all([memberRooms(db, githubId), listInvitations(), accountUsername(db, githubId)]);
+      return correlated(roomsPage(login, rooms, invitations, undefined, providers, username));
     }
     const room = await findRoomHandle(db, slug);
     if (!view && !taskId && request.method === "POST" && url.searchParams.get("accept-invitation") === "1") {

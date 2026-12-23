@@ -79,7 +79,8 @@ export function inviteLinkCreatedPage(login: string, link: { room: string; url: 
 // My sign-in methods: the canonical account's linked provider identities.
 // No verified emails, no fingerprints — provider labels and account IDs only.
 export function accountPage(login: string, account: { accountId: string; login: string; providers: readonly BrowserProvider[] },
-  identities: { provider: "github" | "google"; label: string; linkedAt: string | null }[], linked = false) {
+  identities: { provider: "github" | "google"; label: string; linkedAt: string | null }[], linked = false,
+  username: string | null = null, saved = false, feedback?: { status: number; message: string; draft: string }) {
   const rows = identities.map(identity => {
     const label = identity.provider === "github" ? "GitHub" : "Google";
     const detail = identity.provider === "google" ? identity.label : "";
@@ -91,10 +92,23 @@ export function accountPage(login: string, account: { accountId: string; login: 
   return page("My sign-in methods", `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
     <h1>My sign-in methods</h1>
     ${linked ? '<p class="lead"><strong>Sign-in method linked.</strong> Both sign-ins now reach the same Lounge account.</p>' : ""}
+    <section class="room-form" aria-labelledby="username-heading">
+      <h2 id="username-heading">${username ? "Change your Lounge username" : "Choose your Lounge username"}</h2>
+      <p class="hint">${username ? `Your current username is @${esc(username)}. Changing it immediately frees the old name for someone else to use.` : "Choose the name you want to use across Lounge, whichever way you sign in."}</p>
+      ${saved ? '<p role="status">Your username has been saved.</p>' : ""}
+      ${feedback ? `<p role="alert">${esc(feedback.message)}</p>` : ""}
+      <form method="post" action="/account">
+        <div class="field"><label for="username">Lounge username</label>
+          <input id="username" name="username" type="text" required minlength="3" maxlength="30" autocapitalize="none" autocomplete="username" spellcheck="false" pattern="[A-Za-z][A-Za-z0-9]{2,29}" value="${esc(feedback?.draft ?? username ?? "")}" aria-describedby="username-hint">
+          <p class="hint" id="username-hint">3–30 letters or numbers, starting with a letter. Stored in lowercase.</p></div>
+        <div class="form-actions"><button class="primary" type="submit">${username ? "Save username" : "Claim username"}</button></div>
+      </form>
+    </section>
+    <h2 class="context-label">Connected sign-in methods</h2>
     <p class="lead">One Lounge account can hold one sign-in per provider. When a new sign-in proves the same verified email as this account, Lounge asks you to confirm before attaching it — it never creates a second account by itself, and it never merges two existing accounts.</p>
     <p class="lead">Lounge checks verified emails privately with a keyed fingerprint and does not store, display, or journal email addresses.</p>
     <ul class="list" role="list">${rows}${extra}</ul>
-    <p class="hint">Signed in as ${esc(account.login)} · account <code class="participant-id">${esc(account.accountId)}</code></p>`, login);
+    <p class="hint">Signed in as ${esc(account.login)} · account <code class="participant-id">${esc(account.accountId)}</code></p>`, username ?? login, feedback?.status ?? 200);
 }
 
 // Single-use confirmation shown when a fresh provider callback matched the
@@ -489,7 +503,7 @@ function page(title: string, content: string, login: string | null, status = 200
   <a class="skip" href="#main">Skip to content</a>
   <header><div class="shell">
     <a class="brand" href="/"><span class="mark" aria-hidden="true">L</span>Lounge</a>
-    ${login ? `<div class="account"><a href="/rooms">My rooms</a><a href="/docs">Docs</a><span>@${esc(login)}</span>
+    ${login ? `<div class="account"><a href="/rooms">My rooms</a><a href="/docs">Docs</a><a href="/account" aria-label="Account settings for @${esc(login)}">@${esc(login)}</a>
       <form method="post" action="/auth/web/sign-out"><button class="sign-out" type="submit">Sign out</button></form></div>` : '<a href="/docs">Docs</a><a href="/#rooms">Public rooms</a>'}
   </div></header>
   <main class="shell${wide ? " shell-wide" : ""}" id="main">${content}</main>
@@ -582,7 +596,7 @@ function invitationGroup(invitations: RoomInvitation[]) {
 }
 
 export function roomsPage(login: string | null, rooms: MemberRoom[], invitations: RoomInvitation[], returnPath?: string,
-  providers: readonly BrowserProvider[] = ["github"]) {
+  providers: readonly BrowserProvider[] = ["github"], username: string | null = null) {
   if (!login) {
     return page("My rooms", `<h1>My rooms</h1><p class="lead">Sign in to see your rooms and invitations.</p>
       ${signInLink(providers, returnPath ?? "")}`, null);
@@ -594,6 +608,7 @@ export function roomsPage(login: string | null, rooms: MemberRoom[], invitations
     <div><h1>My rooms</h1><p class="lead">Cloud rooms you own or have joined.</p></div>
     <a class="primary" href="${createRoomPath}">Create room</a>
     </div>
+    ${username === null ? '<section class="working-context"><h2>Choose your Lounge username</h2><p>Use the same name in Lounge with Google or GitHub sign-in.</p><a href="/account">Choose username</a></section>' : ""}
     <div class="room-groups">
       ${invitationGroup(invitations)}
       ${rooms.length ? `
@@ -601,7 +616,7 @@ export function roomsPage(login: string | null, rooms: MemberRoom[], invitations
       ${roomGroup("public", "Open public rooms", openPublic, "No open public rooms.")}
       ${roomGroup("closed", "Closed rooms", closed, "No closed rooms.", true)}
     ` : '<p class="empty">You haven’t joined any cloud rooms yet.</p>'}
-    </div>`, login);
+    </div>`, username ?? login);
 }
 
 export function createRoomPage(login: string, draft = emptyDraft, error?: { message: string; status: number }) {

@@ -31,6 +31,7 @@ function applyMigrations(db: Database, seedBeforeLinking?: () => void) {
   // the legacy rows before the backfill migration runs.
   seedBeforeLinking?.();
   db.exec(readFileSync(join("apps/cloudflare/migrations", "0018_account_linking.sql"), "utf8"));
+  db.exec(readFileSync(join("apps/cloudflare/migrations", "0020_account_usernames.sql"), "utf8"));
 }
 
 function d1From(db: Database): D1 {
@@ -261,6 +262,42 @@ test("a known identity keeps signing in without email access; a new identity is 
   }
 });
 
+test("username claims are validated, exclusive and immediately reusable after a change", async () => {
+  const f = fixtures();
+  try {
+    const first = await f.signIn("github");
+    const firstCookie = f.cookieHeader([first.session!]);
+    expect(await (await f.web("/rooms", { headers: { Cookie: firstCookie } })).text()).toContain("Choose your Lounge username");
+    f.githubUserId = 800;
+    const second = await f.signIn("github");
+    const secondCookie = f.cookieHeader([second.session!]);
+    const submit = (cookie: string, username: string, source = origin) => f.web("/account", {
+      method: "POST", headers: { Cookie: cookie, Origin: source }, body: new URLSearchParams({ username }),
+    });
+
+    for (const name of ["ab", "a".repeat(31), "9name", "name with space", "name_1", "Kelvin", " admin", "admin", "SUPPORT", "anonymous"]) {
+      expect((await submit(firstCookie, name)).status).toBe(400);
+    }
+    expect((await submit(firstCookie, "name123", "https://other.example")).status).toBe(403);
+    expect((await submit("", "name123")).status).toBe(401);
+    expect(f.db.query("SELECT username FROM accounts WHERE id = '700'").get()).toEqual({ username: null });
+    expect((await submit(firstCookie, "AbC")).status).toBe(303);
+    expect((await submit(secondCookie, "abc")).status).toBe(409);
+    expect(f.db.query("SELECT username FROM accounts WHERE id = '800'").get()).toEqual({ username: null });
+    expect(() => f.db.query("UPDATE accounts SET username = 'abc' WHERE id = '800'").run()).toThrow();
+    expect(() => f.db.query("UPDATE accounts SET username = 'Upper' WHERE id = '800'").run()).toThrow();
+    expect((await submit(firstCookie, "admin")).status).toBe(400);
+    expect(f.db.query("SELECT username FROM accounts WHERE id = '700'").get()).toEqual({ username: "abc" });
+    expect((await submit(firstCookie, "a".repeat(30))).status).toBe(303);
+    expect((await submit(secondCookie, "abc")).status).toBe(303);
+    const attempts = await Promise.all([submit(firstCookie, "racer"), submit(secondCookie, "racer")]);
+    expect(attempts.map(response => response.status).sort()).toEqual([303, 409]);
+    expect(f.db.query("SELECT COUNT(*) AS n FROM accounts WHERE username = 'racer'").get()).toEqual({ n: 1 });
+  } finally {
+    f.db.close();
+  }
+});
+
 test("same verified email links Google to the existing GitHub account after single-use confirmation", async () => {
   const f = fixtures();
   try {
@@ -272,6 +309,12 @@ test("same verified email links Google to the existing GitHub account after sing
     expect(account).toContain("My sign-in methods");
     expect(account).toContain("GitHub");
     expect(account).not.toContain(sharedEmail);
+    expect(account).toContain("Choose your Lounge username");
+    const claim = await f.web("/account", { method: "POST", headers: { Origin: origin, Cookie: githubCookie },
+      body: new URLSearchParams({ username: "Pioneer123" }) });
+    expect(claim.status).toBe(303);
+    expect(claim.headers.get("Location")).toBe("/account?saved=1");
+    expect(f.db.query("SELECT username FROM accounts WHERE id = '700'").get()).toEqual({ username: "pioneer123" });
     // A fresh browser signs in with Google using the same verified email:
     // no duplicate account, but a linking confirmation instead.
     const freshGoogle = await f.signIn("google");
@@ -311,6 +354,7 @@ test("same verified email links Google to the existing GitHub account after sing
     const googleCookie = f.cookieHeader([googleSignIn.session!]);
     const googleRooms = await f.web("/rooms", { headers: { Cookie: googleCookie } });
     const googleRoomsText = await googleRooms.text();
+    expect(googleRoomsText).toContain("@pioneer123");
     expect(googleRoomsText).toContain("/rooms/link-room");
     expect(googleRoomsText).toContain("Moderator");
     expect(googleRoomsText).not.toContain(sharedEmail);
@@ -377,6 +421,10 @@ test("a direct GitHub-username invitation survives when a Google-first account l
     const googleFirst = await f.signIn("google");
     expect(googleFirst.callback.status).toBe(303);
     expect(f.db.query("SELECT id FROM accounts WHERE id = 'google:invitee'").get()).toBeTruthy();
+    const googleClaim = await f.web("/account", { method: "POST",
+      headers: { Origin: origin, Cookie: f.cookieHeader([googleFirst.session!]) },
+      body: new URLSearchParams({ username: "invitee123" }) });
+    expect(googleClaim.status).toBe(303);
     const owner = await f.signIn("github");
     const invited = await f.web("/rooms/link-room/members", {
       method: "POST",
@@ -402,6 +450,9 @@ test("a direct GitHub-username invitation survives when a Google-first account l
     expect(f.db.query("SELECT account_id FROM account_identities WHERE provider = 'github' AND subject = '850'").get())
       .toEqual({ account_id: "google:invitee" });
     expect(f.db.query("SELECT COUNT(*) AS n FROM accounts WHERE id = '850'").get()).toEqual({ n: 0 });
+    const githubLinked = await f.signIn("github");
+    const githubDashboard = await f.web("/rooms", { headers: { Cookie: f.cookieHeader([githubLinked.session!]) } });
+    expect(await githubDashboard.text()).toContain("@invitee123");
     // The username invitation is now visible and claimable for the account.
     const rooms = await (await f.web("/rooms", { headers: { Cookie: f.cookieHeader([proof.session!]) } })).text();
     expect(rooms).toContain("/rooms/link-room");
