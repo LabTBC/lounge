@@ -10,15 +10,39 @@ import { createWorker } from "../../apps/cloudflare/worker";
 const origin = "https://lounge.example";
 const session = (letter: string) => `__Host-lounge-session=${letter.repeat(64)}`;
 
-function applyMigrations(db: Database) {
+function applyMigrations(db: Database, sentHistory = true) {
   for (const migration of ["0001_demo.sql", "0002_workflow.sql", "0003_auth.sql", "0004_room_access.sql",
     "0005_web_sessions.sql", "0006_room_activity_attribution.sql", "0007_room_projects.sql", "0008_room_roles.sql",
     "0009_public_self_join.sql", "0010_room_handles.sql", "0011_room_knowledge.sql", "0012_room_member_join_dates.sql",
     "0013_room_brief.sql", "0014_task_parent.sql", "0015_task_claim_timestamps.sql", "0016_google_oauth.sql",
-    "0017_room_invite_links.sql", "0018_account_linking.sql"]) {
+    "0017_room_invite_links.sql", "0018_account_linking.sql", "0019_task_tags.sql", "0020_account_usernames.sql", "0022_targeted_invites.sql", ...(sentHistory ? ["0023_sent_invitations.sql"] : [])]) {
     db.exec(readFileSync(join("apps/cloudflare/migrations", migration), "utf8"));
   }
 }
+
+test("sent invitation migration retains evidenced legacy outcomes and unknown sender details", () => {
+  const db = new Database(":memory:");
+  try {
+    applyMigrations(db, false);
+    db.exec(`INSERT INTO room_access (room, github_id, github_login, role) VALUES
+      ('demo', '901', 'legacy-pending', 'invited'), ('demo', '902', 'legacy-accepted', 'member'), ('demo', '903', 'unknown-pending', 'invited');
+      INSERT INTO activity (room, actor, actor_login, kind, message, created_at) VALUES
+      ('demo', 'github:101:web', 'sender', 'room_invited', 'Invited @legacy-pending', '2026-01-01T09:00:00Z'),
+      ('demo', 'github:101:web', 'sender', 'room_invited', 'Invited @legacy-accepted', '2026-01-01T09:01:00Z'),
+      ('demo', 'github:902:web', 'legacy-accepted', 'room_joined', NULL, '2026-01-01T09:02:00Z'),
+      ('demo', 'github:902:api', 'legacy-accepted', 'room_joined', NULL, '2026-01-01T09:03:00Z'),
+      ('demo', 'github:101:web', 'sender', 'room_invited', 'Invited @legacy-revoked', '2026-01-01T09:04:00Z'),
+      ('demo', 'github:101:web', 'sender', 'room_invite_revoked', 'Revoked invitation for @legacy-revoked', '2026-01-01T09:05:00Z');`);
+    db.exec(readFileSync(join("apps/cloudflare/migrations", "0023_sent_invitations.sql"), "utf8"));
+    const records = db.query("SELECT target_login, status, sent_by_login, sent_at, status_at, accepted_by FROM room_direct_invites ORDER BY target_login").all();
+    expect(records).toEqual([
+      { target_login: "legacy-accepted", status: "accepted", sent_by_login: "sender", sent_at: "2026-01-01T09:01:00Z", status_at: "2026-01-01T09:02:00Z", accepted_by: "902" },
+      { target_login: "legacy-pending", status: "pending", sent_by_login: "sender", sent_at: "2026-01-01T09:00:00Z", status_at: null, accepted_by: null },
+      { target_login: "legacy-revoked", status: "revoked", sent_by_login: "sender", sent_at: "2026-01-01T09:04:00Z", status_at: "2026-01-01T09:05:00Z", accepted_by: null },
+      { target_login: "unknown-pending", status: "pending", sent_by_login: null, sent_at: null, status_at: null, accepted_by: null },
+    ]);
+  } finally { db.close(); }
+});
 
 function d1From(db: Database): D1 {
   const statement = (sql: string) => ({
@@ -87,6 +111,7 @@ function fixtures(invitationLog?: InvitationLogWriter) {
     if (url === "https://github.com/login/oauth/access_token") return Response.json({ access_token: "github-browser-token" });
     if (url === "https://api.github.com/user") return Response.json({ id: 555, login: "link-recipient" });
     if (url === "https://api.github.com/user/emails") return Response.json([{ email: "link-recipient@example.test", verified: true, primary: true }]);
+    if (url === "https://api.github.com/users/web-other") return Response.json({ id: 506, login: "web-other", type: "User" });
     throw new Error(`Unexpected fetch: ${url}`);
   }) as typeof fetch;
   const worker = createWorker(identityFetch, invitationLog);
@@ -305,7 +330,65 @@ test("two concurrent eligible accounts cannot both redeem one link", async () =>
   }
 });
 
-test("invite web pages are no-store, no-referrer, and preserve the invitation path through sign-in", async () => {
+// Chrome follows Fetch's append-Origin algorithm for browser navigation
+// forms: no-referrer produces Origin: null; strict-origin retains the origin
+// on same-origin requests while omitting the token-bearing path from Referer.
+for (const provider of ["google", "github"] as const) {
+  for (const signedIn of [true, false]) {
+    test(`invite join works for ${provider} ${signedIn ? "already signed in" : "after browser sign-in"}`, async () => {
+      const f = fixtures();
+      try {
+        const link = await f.createLink("lounge_" + "1".repeat(64));
+        const accountId = provider === "google" ? "google:gsub-777" : "555";
+        let cookie = session(provider === "google" ? "e" : "f");
+        if (!signedIn) {
+          const prompt = await f.web(link.path);
+          expect(prompt.status).toBe(200);
+          expect(await prompt.text()).not.toContain("Links room");
+          const start = await f.web(`/auth/web/${provider}?next=${encodeURIComponent(link.path)}`);
+          expect(start.status).toBe(303);
+          const state = new URL(start.headers.get("Location")!).searchParams.get("state")!;
+          const pending = start.headers.getSetCookie().find(value => value.startsWith("__Host-lounge-web-login="))!.split(";")[0];
+          const callback = await f.web(`/auth/${provider}/callback?` + new URLSearchParams({ state, code: "test-provider-code" }),
+            { headers: { Cookie: pending } });
+          expect(callback.status).toBe(303);
+          expect(callback.headers.get("Location")).toBe(link.path);
+          cookie = callback.headers.getSetCookie().find(value => value.startsWith("__Host-lounge-session="))!.split(";")[0];
+        }
+
+        const page = await f.web(link.path, { headers: { Cookie: cookie } });
+        expect(page.status).toBe(200);
+        expect(page.headers.get("Cache-Control")).toBe("no-store");
+        const html = await page.text();
+        expect(html).toContain("Join Links room");
+        expect(html).not.toContain("Member-only working notes");
+        expect((await f.web("/rooms/links-room", { headers: { Cookie: cookie } })).status).toBe(404);
+
+        // Refusing an opaque or hostile Origin must leave the link usable.
+        const rejected = await f.postForm(link.path, cookie, {}, "null");
+        expect(rejected.status).toBe(403);
+        expect(await rejected.text()).toContain("Open the invitation link again in the same browser");
+        expect(rejected.headers.get("Referrer-Policy")).toBe("no-referrer");
+        expect(f.db.query("SELECT redeemed_by FROM room_invite_links WHERE id = ?").get(link.invitation)).toEqual({ redeemed_by: null });
+
+        const policy = page.headers.get("Referrer-Policy");
+        const browserHeaders = policy === "no-referrer" ? { Origin: "null" } : { Origin: origin, Referer: `${origin}/` };
+        const joined = await f.web(link.path, { method: "POST", headers: { Cookie: cookie, ...browserHeaders }, body: new URLSearchParams({}) });
+        expect(joined.status).toBe(303);
+        expect(policy).toBe("strict-origin");
+        expect(joined.headers.get("Location")).toBe("/rooms/links-room?joined=1");
+        expect(f.db.query("SELECT role FROM room_access WHERE room = 'links-room' AND github_id = ?").get(accountId)).toEqual({ role: "member" });
+        expect(f.db.query("SELECT redeemed_by FROM room_invite_links WHERE id = ?").get(link.invitation)).toEqual({ redeemed_by: accountId });
+        const actor = provider === "google" ? `${accountId}:web` : `github:${accountId}:web`;
+        expect(f.db.query("SELECT source FROM activity WHERE room = 'links-room' AND actor = ? AND kind = 'room_invite_link_accepted'").get(actor)).toEqual({ source: "web" });
+        expect((await f.web("/rooms/links-room", { headers: { Cookie: cookie } })).status).toBe(200);
+        expect((await f.postForm(link.path, session("9"), {})).status).toBe(404);
+      } finally { f.db.close(); }
+    });
+  }
+}
+
+test("invite sign-in pages are no-store, no-referrer, and preserve the invitation path through sign-in", async () => {
   const f = fixtures();
   try {
     const link = await f.createLink("lounge_" + "1".repeat(64));
@@ -366,6 +449,64 @@ test("invite web pages are no-store, no-referrer, and preserve the invitation pa
   }
 });
 
+test("My rooms has a provider-neutral Accept button and a single audited invitation acceptance", async () => {
+  const f = fixtures();
+  try {
+    // The Google account already has a pending invitation. A GitHub account
+    // receives an equivalent pending access row, independent of the UI.
+    f.db.exec("INSERT INTO room_access (room, github_id, role, github_login) VALUES ('links-room', '555', 'invited', 'link-recipient')");
+    const path = "/rooms/links-room?accept-invitation=1";
+    for (const [cookie, accountId, actor] of [[session("d"), "google:gsub-42", "google:gsub-42:web"], [session("f"), "555", "github:555:web"]]) {
+      const dashboard = await f.web("/rooms", { headers: { Cookie: cookie } });
+      const html = await dashboard.text();
+      expect(html).toContain('action="/rooms/links-room?accept-invitation=1"');
+      expect(html).toContain('aria-label="Accept invitation to Links room"');
+      expect(html).not.toContain("Member-only working notes");
+      expect((await f.postForm(path, cookie, {}, "https://other.example")).status).toBe(403);
+      const results = await Promise.all([f.postForm(path, cookie, {}), f.postForm(path, cookie, {})]);
+      expect(results.map(response => response.status).sort()).toEqual([200, 303]);
+      expect(results.find(response => response.status === 303)?.headers.get("Location")).toBe("/rooms/links-room?joined=1");
+      expect(await results.find(response => response.status === 200)!.text()).toContain("already joined this room");
+      expect(f.db.query("SELECT role FROM room_access WHERE room = 'links-room' AND github_id = ?").get(accountId)).toEqual({ role: "member" });
+      expect(f.db.query("SELECT COUNT(*) AS n FROM activity WHERE room = 'links-room' AND actor = ? AND kind = 'room_joined' AND source = 'web'").get(actor)).toEqual({ n: 1 });
+      const updated = await (await f.web("/rooms", { headers: { Cookie: cookie } })).text();
+      expect(updated).not.toContain('action="/rooms/links-room?accept-invitation=1"');
+      expect(updated).toContain('/rooms/links-room');
+      expect((await f.web("/rooms/links-room", { headers: { Cookie: cookie } })).status).toBe(200);
+    }
+  } finally { f.db.close(); }
+});
+
+test("stale or wrong-account Accept requests cannot create membership or disclose private room details", async () => {
+  const f = fixtures();
+  try {
+    const path = "/rooms/links-room?accept-invitation=1";
+    const wrong = await f.postForm(path, session("c"), {});
+    expect(wrong.status).toBe(404);
+    const html = await wrong.text();
+    expect(html).toContain("signed in as @web-other");
+    expect(html).toContain("sent to a different account");
+    expect(html).not.toContain("Links room");
+    expect(html).not.toContain("google-invited");
+    f.db.exec("DELETE FROM room_access WHERE room = 'links-room' AND github_id = 'google:gsub-42'");
+    expect((await f.postForm(path, session("d"), {})).status).toBe(404);
+    expect(f.db.query("SELECT * FROM room_access WHERE room = 'links-room' AND github_id = 'google:gsub-42'").get()).toBeNull();
+    // Closing a room invalidates pending direct invitations. Unlike links,
+    // current direct invitations have no separate expiry timestamp.
+    f.db.exec("UPDATE rooms SET visibility = 'public', self_join = 1 WHERE id = 'second-room'");
+    f.db.exec("INSERT INTO room_access (room, github_id, role) VALUES ('second-room', '555', 'invited')");
+    const publicAccept = "/rooms/second-room?accept-invitation=1";
+    expect((await f.postForm(publicAccept, session("c"), {})).status).toBe(404);
+    expect(f.db.query("SELECT * FROM room_access WHERE room = 'second-room' AND github_id = '506'").get()).toBeNull();
+    f.db.exec("UPDATE rooms SET status = 'closed' WHERE id = 'second-room'");
+    const closed = await f.postForm(publicAccept, session("f"), {});
+    expect(closed.status).toBe(404);
+    expect(await closed.text()).toContain("expired");
+    expect(f.db.query("SELECT role FROM room_access WHERE room = 'second-room' AND github_id = '555'").get()).toEqual({ role: "invited" });
+    expect(f.db.query("SELECT COUNT(*) AS n FROM activity WHERE kind = 'room_joined'").get()).toEqual({ n: 0 });
+  } finally { f.db.close(); }
+});
+
 test("the members page creates, lists, and revokes links without showing the secret twice", async () => {
   const f = fixtures();
   try {
@@ -387,12 +528,11 @@ test("the members page creates, lists, and revokes links without showing the sec
     const listed = await (await f.web(roster, { headers: { Cookie: session("a") } })).text();
     const managementId = /name="invitation" value="([0-9a-f-]{36})"/.exec(listed)?.[1];
     expect(managementId).toBeTruthy();
-    expect(listed).toContain("Invite links");
-    expect(listed).toContain("Link ");
+    expect(listed).toContain("One-time link ");
     expect(listed).toContain("Sent invitations");
     expect(listed).toContain("Pending");
-    expect(listed).toContain("Sent by @room-owner");
-    expect(listed).toContain("confirm('Revoke this one-time invitation link?')");
+    expect(listed).toContain("Last sent by @room-owner");
+    expect(listed).toContain("confirm('Revoke this invitation?')");
     expect(listed).not.toContain(token!);
 
     const revoked = await f.postForm(roster, session("a"), { action: "revoke_link", invitation: managementId! });
@@ -416,6 +556,46 @@ test("the members page creates, lists, and revokes links without showing the sec
   } finally {
     f.db.close();
   }
+});
+
+test("sent invitations retain direct history, record link failures, and resend one live record", async () => {
+  const f = fixtures();
+  try {
+    const roster = "/rooms/links-room/members";
+    const owner = session("a");
+    const view = async () => (await f.web(roster, { headers: { Cookie: owner } })).text();
+    expect((await f.postForm(roster, owner, { action: "invite", github: "web-other" })).status).toBe(303);
+    const direct = f.db.query("SELECT id, sent_by_account, status FROM room_direct_invites WHERE room = 'links-room' AND target_account_id = '506'").get() as { id: string; sent_by_account: string; status: string };
+    expect(direct).toMatchObject({ sent_by_account: "101", status: "pending" });
+    expect((await f.postForm(roster, owner, { action: "resend_direct", invitation: direct.id })).status).toBe(303);
+    expect(f.db.query("SELECT COUNT(*) AS n FROM room_direct_invites WHERE target_account_id = '506'").get()).toEqual({ n: 1 });
+    expect((await f.postForm("/rooms/links-room?accept-invitation=1", session("c"), {})).status).toBe(303);
+    expect(f.db.query("SELECT status, accepted_by FROM room_direct_invites WHERE id = ?").get(direct.id)).toEqual({ status: "accepted", accepted_by: "506" });
+    expect(await view()).toContain("Accepted by @web-other");
+    const legacy = f.db.query("SELECT id FROM room_direct_invites WHERE target_account_id = '605' AND status = 'pending'").get() as { id: string };
+    expect((await f.postForm(roster, owner, { action: "revoke_direct", invitation: legacy.id })).status).toBe(303);
+    expect(f.db.query("SELECT status FROM room_direct_invites WHERE id = ?").get(legacy.id)).toEqual({ status: "revoked" });
+    expect(await view()).toContain("@invited-person");
+    const created = await f.postForm(roster, owner, { action: "create_link" });
+    const token = /value="[^\"]*\/invite\/([A-Za-z0-9_-]{43})"/.exec(await created.text())?.[1];
+    expect(token).toBeTruthy();
+    const link = f.db.query("SELECT id FROM room_invite_links WHERE token_hash = ?").get(await hash(token!)) as { id: string };
+    expect((await f.postForm(`/invite/${token}`, session("b"), {})).status).toBe(404);
+    expect(f.db.query("SELECT last_failure_reason, redeemed_at FROM room_invite_links WHERE id = ?").get(link.id)).toEqual({ last_failure_reason: "banned", redeemed_at: null });
+    expect(await view()).toContain("Failed");
+    const resent = await f.postForm(roster, owner, { action: "resend_link", invitation: link.id });
+    expect(resent.status).toBe(200);
+    const replacement = /value="[^\"]*\/invite\/([A-Za-z0-9_-]{43})"/.exec(await resent.text())?.[1];
+    expect(replacement).toBeTruthy();
+    expect(replacement).not.toBe(token);
+    expect(f.db.query("SELECT COUNT(*) AS n FROM room_invite_links").get()).toEqual({ n: 1 });
+    expect(f.db.query("SELECT last_failure_at, last_failure_reason FROM room_invite_links WHERE id = ?").get(link.id)).toEqual({ last_failure_at: null, last_failure_reason: null });
+    expect((await f.postForm(`/invite/${token}`, session("f"), {})).status).toBe(404);
+    expect((await f.postForm(`/invite/${replacement}`, session("f"), {})).status).toBe(303);
+    expect(await view()).toContain("Accepted by @link-recipient");
+    expect((await f.postForm(roster, session("7"), { action: "resend_link", invitation: link.id })).status).toBe(403);
+    expect((await f.postForm(roster, session("7"), { action: "revoke_direct", invitation: legacy.id })).status).toBe(403);
+  } finally { f.db.close(); }
 });
 
 test("a redeemer replaying their spent link cannot re-grant or promote membership", async () => {

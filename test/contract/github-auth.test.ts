@@ -13,7 +13,7 @@ function fixtures(includeJoinDates = true, invitationLog?: InvitationLogWriter) 
   db.exec("PRAGMA foreign_keys = ON");
   for (const migration of ["0001_demo.sql", "0002_workflow.sql", "0003_auth.sql", "0004_room_access.sql",
     "0005_web_sessions.sql", "0006_room_activity_attribution.sql", "0007_room_projects.sql", "0008_room_roles.sql",
-    "0009_public_self_join.sql", "0010_room_handles.sql", "0011_room_knowledge.sql", "0013_room_brief.sql", "0014_task_parent.sql", "0015_task_claim_timestamps.sql", "0016_google_oauth.sql", "0018_account_linking.sql", ...(includeJoinDates ? [joinDatesMigration] : [])]) {
+    "0009_public_self_join.sql", "0010_room_handles.sql", "0011_room_knowledge.sql", "0013_room_brief.sql", "0014_task_parent.sql", "0015_task_claim_timestamps.sql", "0016_google_oauth.sql", "0017_room_invite_links.sql", "0018_account_linking.sql", "0019_task_tags.sql", "0020_account_usernames.sql", "0022_targeted_invites.sql", "0023_sent_invitations.sql", ...(includeJoinDates ? [joinDatesMigration] : [])]) {
     db.exec(readFileSync(join("apps/cloudflare/migrations", migration), "utf8"));
   }
   // The demo room needs a complete brief: room_invite now refuses
@@ -121,12 +121,28 @@ test("GitHub device sign-in issues scoped participant tokens and enforces revoca
     expect((await api(b.token, "task_list", { room: "demo" })).status).toBe(403);
     expect((await api(b.token, "room_join", { room: "demo" })).status).toBe(403);
     expect((await api(a.token, "room_invite", { room: "demo", github: "user-102" })).status).toBe(200);
+    const init = await f.request("/mcp", {
+      jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25" },
+    }, b.token);
+    const { instructions } = (await init.json()).result;
+    expect(instructions).toContain("room_invitations");
+    expect(instructions).toContain("Join only when the user asks");
+    expect(instructions).toContain("one useful next step");
+    expect(instructions).toContain("one-time invitation link (room_invite_link_create)");
+    const pending = await f.request("/mcp", {
+      jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "room_invitations", arguments: {} },
+    }, b.token);
+    expect(JSON.parse((await pending.json()).result.content[0].text)).toMatchObject({ invitations: [{ id: "demo" }] });
+    expect((await api(b.token, "task_list", { room: "demo" })).status).toBe(403);
     const list = await f.request("/mcp", { jsonrpc: "2.0", id: 1, method: "tools/list" }, b.token);
     expect((await list.json()).result.tools.find(x => x.name === "task_status").inputSchema.properties.actor).toBeUndefined();
     const join = await f.request("/mcp", {
       jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "room_join", arguments: { room: "demo" } },
     }, b.token);
-    expect(JSON.parse((await join.json()).result.content[0].text).actor).toBe(b.actor);
+    expect(JSON.parse((await join.json()).result.content[0].text)).toMatchObject({
+      actor: b.actor,
+      brief: { goal: expect.any(String), role: "contributor", openTasks: expect.any(Array) },
+    });
     expect((await api(b.token, "task_status", { room: "demo", task, status: "blocked", message: "Waiting for owner; next action: ask owner" })).status).toBe(409);
     expect((await api(a.token, "task_status", { room: "demo", task, status: "blocked", message: "Waiting for owner; next action: ask owner" })).status).toBe(200);
     const history = (await (await api(b.token, "room_journal", { room: "demo" })).json()).result.entries;

@@ -15,6 +15,7 @@ export default createWorker(async (input, init) => {
   if (url === "https://api.github.com/user/emails" && new Headers(init?.headers).get("Authorization") === "Bearer test-github-access-token") {
     return Response.json([{ email: "oauth-test@example.test", verified: true, primary: true }]);
   }
+  if (url === "https://api.github.com/users/sent-fixture") return Response.json({ id: 512, login: "sent-fixture", type: "User" });
   if (url === "https://oauth2.googleapis.com/token") {
     const values = init?.body as URLSearchParams;
     if (values.get("code") !== "test-google-code" || !values.get("code_verifier") ||

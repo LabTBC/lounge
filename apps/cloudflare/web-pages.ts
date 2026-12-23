@@ -1,6 +1,6 @@
 import { markdownHtml } from "./markdown";
 import { BRIEF_FIELDS, parseBrief } from "../../packages/protocol/brief";
-import type { MemberRoom, MemberRoomArchive, MemberRoomBoard, MemberRoomDetail, MemberRoomKnowledge, RoomInviteLink, RoomInvitation, RoomMembershipRoster, RoomProject, RoomTaskDetail } from "./store";
+import type { MemberRoom, MemberRoomArchive, MemberRoomBoard, MemberRoomDetail, MemberRoomKnowledge, MemberRoomReviews, RoomInviteLink, RoomInvitation, RoomMembershipRoster, RoomProject, RoomTaskDetail, SentDirectInvite } from "./store";
 import type { BrowserProvider } from "./browser-identity";
 
 const esc = (value: string) => value.replace(/[&<>"']/g, char => `&#${char.charCodeAt(0)};`);
@@ -55,10 +55,10 @@ export function inviteSignInPage(providers: readonly BrowserProvider[], returnPa
 
 // The signed-in acceptance page shows only the room name and the join
 // decision — no goal, tasks, journal, members, or other room content.
-export function inviteAcceptPage(login: string, room: string, action: string) {
+export function inviteAcceptPage(login: string, room: string, action: string, targeted = false) {
   return page("Room invitation", `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
     <h1>You’ve been invited to ${esc(room)}</h1>
-    <p class="lead">Joining makes your signed-in account a member of this room. The invitation is single-use: the first account that accepts it joins, and the link stops working.</p>
+    <p class="lead">Joining makes your signed-in account a member of this room. ${targeted ? "This invitation is for your account and can be accepted once." : "The invitation is single-use: the first account that accepts it joins, and the link stops working."}</p>
     <form method="post" action="${esc(action)}">
       <div class="form-actions"><button class="primary" type="submit">Join ${esc(room)}</button><a href="/rooms">Not now</a></div>
     </form>`, login);
@@ -66,10 +66,10 @@ export function inviteAcceptPage(login: string, room: string, action: string) {
 
 // Shown once, immediately after a link is created on the Members page. The
 // full bearer URL is rendered exactly once and can never be retrieved again.
-export function inviteLinkCreatedPage(login: string, link: { room: string; url: string; expiresAt: string; back: string }) {
+export function inviteLinkCreatedPage(login: string, link: { room: string; url: string; expiresAt: string; back: string; targeted?: boolean }) {
   return page("Invitation link created", `<a class="breadcrumb" href="${esc(link.back)}">Back to members</a>
     <h1>Invitation link created</h1>
-    <p class="lead">Share this link with one person to join ${esc(link.room)}. It works with Google or GitHub sign-in, is usable once, and expires ${esc(link.expiresAt.slice(0, 10))}. Anyone who has the link can redeem it first — treat it like a password.</p>
+    <p class="lead">Share this link with one person to join ${esc(link.room)}. It works with Google or GitHub sign-in, is usable once, and expires ${esc(link.expiresAt.slice(0, 10))}. ${link.targeted ? "Only the invited account can accept it. They can also accept in My rooms after signing in. Lounge has not sent an email; copy the link to share it yourself." : "Anyone who has the link can redeem it first — treat it like a password."}</p>
     <div class="field"><label for="invite-link">Invitation link</label>
       <input id="invite-link" type="text" readonly value="${esc(link.url)}" aria-describedby="invite-link-hint">
       <p class="hint" id="invite-link-hint">Copy the full link now. This is the only time it is shown.</p></div>
@@ -79,7 +79,8 @@ export function inviteLinkCreatedPage(login: string, link: { room: string; url: 
 // My sign-in methods: the canonical account's linked provider identities.
 // No verified emails, no fingerprints — provider labels and account IDs only.
 export function accountPage(login: string, account: { accountId: string; login: string; providers: readonly BrowserProvider[] },
-  identities: { provider: "github" | "google"; label: string; linkedAt: string | null }[], linked = false) {
+  identities: { provider: "github" | "google"; label: string; linkedAt: string | null }[], linked = false,
+  username: string | null = null, saved = false, feedback?: { status: number; message: string; draft: string }) {
   const rows = identities.map(identity => {
     const label = identity.provider === "github" ? "GitHub" : "Google";
     const detail = identity.provider === "google" ? identity.label : "";
@@ -91,10 +92,23 @@ export function accountPage(login: string, account: { accountId: string; login: 
   return page("My sign-in methods", `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
     <h1>My sign-in methods</h1>
     ${linked ? '<p class="lead"><strong>Sign-in method linked.</strong> Both sign-ins now reach the same Lounge account.</p>' : ""}
+    <section class="room-form" aria-labelledby="username-heading">
+      <h2 id="username-heading">${username ? "Change your Lounge username" : "Choose your Lounge username"}</h2>
+      <p class="hint">${username ? `Your current username is @${esc(username)}. Changing it immediately frees the old name for someone else to use.` : "Choose the name you want to use across Lounge, whichever way you sign in."}</p>
+      ${saved ? '<p role="status">Your username has been saved.</p>' : ""}
+      ${feedback ? `<p role="alert">${esc(feedback.message)}</p>` : ""}
+      <form method="post" action="/account">
+        <div class="field"><label for="username">Lounge username</label>
+          <input id="username" name="username" type="text" required minlength="3" maxlength="30" autocapitalize="none" autocomplete="username" spellcheck="false" pattern="[A-Za-z][A-Za-z0-9]{2,29}" value="${esc(feedback?.draft ?? username ?? "")}" aria-describedby="username-hint">
+          <p class="hint" id="username-hint">3–30 letters or numbers, starting with a letter. Stored in lowercase.</p></div>
+        <div class="form-actions"><button class="primary" type="submit">${username ? "Save username" : "Claim username"}</button></div>
+      </form>
+    </section>
+    <h2 class="context-label">Connected sign-in methods</h2>
     <p class="lead">One Lounge account can hold one sign-in per provider. When a new sign-in proves the same verified email as this account, Lounge asks you to confirm before attaching it — it never creates a second account by itself, and it never merges two existing accounts.</p>
-    <p class="lead">Lounge checks verified emails privately with a keyed fingerprint and does not store, display, or journal email addresses.</p>
+    <p class="lead">Lounge checks verified emails privately with a keyed fingerprint.</p>
     <ul class="list" role="list">${rows}${extra}</ul>
-    <p class="hint">Signed in as ${esc(account.login)} · account <code class="participant-id">${esc(account.accountId)}</code></p>`, login);
+    <p class="hint">Signed in as ${esc(account.login)} · account <code class="participant-id">${esc(account.accountId)}</code></p>`, username ?? login, feedback?.status ?? 200);
 }
 
 // Single-use confirmation shown when a fresh provider callback matched the
@@ -106,25 +120,28 @@ export function accountPage(login: string, account: { accountId: string; login: 
 export function linkConfirmPage(login: string | null, pendingProvider: "github" | "google",
   accountId: string, pendingLogin: string | null, token: string, returnTo: string | null = null) {
   const action = `/auth/link/${esc(token)}${returnTo ? `?return=${encodeURIComponent(returnTo)}` : ""}`;
-  return page("Confirm linking", `<h1>Link this sign-in to your Lounge account?</h1>
+  const confirmation = page("Confirm linking", `<h1>Link this sign-in to your Lounge account?</h1>
     <p class="lead">Signing in with ${pendingProvider === "google" ? "Google" : "GitHub"}${pendingLogin ? ` as ${esc(pendingLogin)}` : ""} proved the same verified email as this Lounge account. Confirming attaches it to account <code class="participant-id">${esc(accountId)}</code>, so both sign-ins reach the same rooms and permissions.</p>
-    <p class="lead">Lounge compared verified emails privately and stores no email address. If this was not you, do not confirm — start from My rooms instead.</p>
+    <p class="lead">Lounge compared verified emails privately using a keyed fingerprint. If this was not you, do not confirm — start from My rooms instead.</p>
     <form method="post" action="${action}">
       <div class="form-actions"><button class="primary" type="submit">Link ${pendingProvider === "google" ? "Google" : "GitHub"} sign-in</button><a href="/rooms">Not now</a></div>
     </form>
     <p class="hint">This confirmation is single-use and expires after ten minutes.</p>`, login);
+  if (returnTo?.startsWith("/invite/")) confirmation.headers.set("Referrer-Policy", "strict-origin");
+  return confirmation;
 }
 
 // Proof-of-both page: a fresh callback matched an existing account's email
 // while no session was active. The user proves the existing account by
 // signing in with a different method; the link page then asks to confirm.
-export function linkStartPage(providers: readonly BrowserProvider[], token: string, login: string | null = null) {
+export function linkStartPage(providers: readonly BrowserProvider[], token: string, login: string | null = null, returnTo: string | null = null) {
+  const next = `/auth/link/${token}${returnTo ? `?return=${encodeURIComponent(returnTo)}` : ""}`;
   const options = providers.map(provider =>
-    `<a class="primary" href="/auth/web/${provider}?next=${encodeURIComponent(`/auth/link/${token}`)}">Sign in with ${provider === "google" ? "Google" : "GitHub"}</a>`).join("");
+    `<a class="primary" href="/auth/web/${provider}?next=${encodeURIComponent(next)}">Sign in with ${provider === "google" ? "Google" : "GitHub"}</a>`).join("");
   return page("Confirm this sign-in", `<h1>One more step to link this sign-in</h1>
     <p class="lead">This sign-in proved the same verified email as an existing Lounge account, so Lounge did not create a duplicate account. To finish, prove the existing account by signing in with your other method${options ? " below" : " from My rooms"}; then confirm the link.</p>
     ${options ? `<div class="form-actions">${options}</div>` : ""}
-    <p class="hint">Linking requests are single-use and expire after ten minutes. Lounge stores no email addresses — comparisons use a keyed fingerprint.</p>`, login);
+    <p class="hint">Linking requests are single-use and expire after ten minutes. Email comparisons use a keyed fingerprint.</p>`, login);
 }
 
 function documentMarkdown(source: string, classes = "") {
@@ -207,12 +224,15 @@ function page(title: string, content: string, login: string | null, status = 200
     .roster-account { min-width:0; overflow-wrap:anywhere; }
     .roster-account p { margin-top:.15rem; color:var(--muted); font-size:.88rem; }
     .roster .pending { background:#f9efdb; color:#624713; }
+    .roster .invitations { grid-column:1/-1; min-width:0; }
+    .invite-forms { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
     .invite-form { display:flex; flex-wrap:wrap; gap:.5rem; align-items:end; padding:.9rem 1rem; }
-    .invite-form .field { flex:1; min-width:12rem; }
+    .invite-form .field { flex:1; min-width:min(12rem,100%); }
     .invite-actions { display:flex; flex-wrap:wrap; gap:.4rem; align-items:center; justify-content:flex-end; }
     .invite-actions form { margin:0; }
-    @media(max-width:760px) { .roster { grid-template-columns:1fr; } }
+    @media(max-width:760px) { .roster,.invite-forms { grid-template-columns:minmax(0,1fr); } .roster .invitations .row { grid-template-columns:minmax(0,1fr); } .roster .invitations .invite-actions { justify-content:flex-start; } }
     .room-group.invitations { --group-ink:#624713; --group-wash:#f9efdb; }
+    .invitations .primary { margin-top:0; }
     .room-group.private { --group-ink:#245543; --group-wash:#e4f1e9; }
     .room-group.public { --group-ink:#473384; --group-wash:#eee8fa; }
     .room-group.closed { --group-ink:#454d60; --group-wash:#e9ecf2; }
@@ -228,6 +248,11 @@ function page(title: string, content: string, login: string | null, status = 200
     details[open] > summary.group-heading::after { transform:rotate(225deg); }
     .room-group .list { margin-top:0; border-bottom:0; }
     .room-group .row { padding-inline:1rem; }
+    .review-queue { margin-top:1.25rem; }
+    .review-queue > .hint { padding:.65rem 1rem; }
+    .review-queue .review-container { border-inline-start:.2rem dashed var(--violet); background:#fdfbff; }
+    .review-queue .row > .action { align-self:center; }
+    @media(max-width:600px) { .review-queue .row { grid-template-columns:minmax(0,1fr); } .review-queue .row > .action { justify-self:start; } }
     .room-group .room-link { display:inline-block; color:var(--ink); text-decoration:none; }
     .room-group .room-link:hover { background:var(--group-wash); }
     .room-summary { margin-top:.25rem; max-width:58ch; }
@@ -264,6 +289,10 @@ function page(title: string, content: string, login: string | null, status = 200
     .task-link { display:block; min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; color:var(--ink); font-weight:650; text-decoration:none; }
     .task-link:hover { background:#ebe5fb; color:var(--deep); text-decoration:underline; text-underline-offset:.2em; }
     .task-more { margin-top:.85rem; font-size:.92rem; }
+    .stats-table { width:100%; margin-top:1rem; border-collapse:collapse; font-size:.9rem; }
+    .stats-table th,.stats-table td { padding:.55rem .45rem; border-bottom:1px solid var(--line); text-align:right; font-variant-numeric:tabular-nums; }
+    .stats-table th:first-child,.stats-table td:first-child { text-align:left; }
+    .stats-table tfoot { font-weight:700; }
     .task-detail h1 { font-size:clamp(1.9rem,5vw,3rem); }
     .task-detail h2 { font-size:1.2rem; margin-top:2.1rem; }
     .task-detail .meta { margin-top:1rem; }
@@ -389,7 +418,7 @@ function page(title: string, content: string, login: string | null, status = 200
     .board-form .primary { justify-self:start; margin-top:.15rem; }
     .board-columns { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); align-items:start; gap:1rem; }
     .board-column { min-width:0; padding:.8rem .7rem .9rem; border:1px solid var(--line); border-top:.22rem solid var(--column-accent,var(--line)); border-radius:.6rem; background:#eeebf4; }
-    .column-title { display:flex; align-items:center; gap:.5rem; padding:.3rem .2rem .7rem; }
+    .column-title { display:flex; align-items:center; flex-wrap:wrap; gap:.35rem .5rem; padding:.3rem .2rem .7rem; }
     .column-title::before { content:""; width:.55rem; height:.55rem; border-radius:50%; background:var(--column-accent,var(--muted)); }
     .column-title h2 { font-size:1rem; letter-spacing:-.01em; }
     .column-title .group-count { margin-inline-start:auto; text-align:center; padding:.05rem .5rem; border:1px solid var(--line); border-radius:1rem; background:white; font-variant-numeric:tabular-nums; }
@@ -412,6 +441,17 @@ function page(title: string, content: string, login: string | null, status = 200
     .board-dialog .form-actions button { margin-top:0; }
     .board-card .task-link { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; white-space:normal; overflow:hidden; }
     .board-card.child-card { border-left:.22rem solid var(--accent); }
+    .board-card.container-card { border:1px dashed var(--column-accent,var(--line)); background:#fdfbff; }
+    .board-card.container-card.child-card { border-left:.22rem dashed var(--column-accent,var(--line)); }
+    .board-card .board-move,.board-card .board-move form { min-width:0; max-width:100%; }
+    .board-card .board-move input:not([type="checkbox"]),.board-card .board-move textarea,.board-card .board-move select { box-sizing:border-box; min-width:0; width:100%; max-width:100%; }
+    .board-counts { display:flex; flex-wrap:wrap; gap:.25rem; margin-inline-start:auto; }
+    .board-counts .group-count { margin-inline-start:0; font-size:.78rem; }
+    .board-tree { margin-block:.6rem 1rem; padding:.5rem .75rem; border:1px solid var(--line); border-radius:.45rem; background:white; }
+    .board-tree summary { color:var(--deep); cursor:pointer; font-weight:650; }
+    .board-tree-list { list-style:none; padding:0; margin-top:.6rem; }
+    .board-tree-list li { display:flex; flex-wrap:wrap; align-items:center; gap:.3rem .5rem; padding-block:.2rem; overflow-wrap:anywhere; }
+    .board-focus { display:flex; flex-wrap:wrap; gap:.4rem .8rem; align-items:center; margin-block:.6rem; }
     .tree-rollup { margin-top:.5rem; color:var(--muted); font-size:.82rem; }
     .tree-rollup strong { color:var(--ink); }
     .tree-toggle { margin-top:.5rem; font-size:.86rem; }
@@ -424,7 +464,7 @@ function page(title: string, content: string, login: string | null, status = 200
     .chip { display:inline-block; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:.08rem .5rem; border:1px solid var(--line); border-radius:1rem; background:var(--paper); color:var(--muted); font-size:.78rem; font-weight:600; }
     .chip.owner { background:#f3effc; color:var(--deep); }
     .card-actions { display:flex; flex-wrap:wrap; align-items:center; gap:.4rem; margin-top:.55rem; padding-top:.55rem; border-top:1px solid var(--line); }
-    .card-move { display:none; }
+    .card-move { display:block; }
     .card-move-actions { display:flex; flex-wrap:wrap; align-items:center; gap:.4rem; margin-top:.55rem; padding-top:.55rem; border-top:1px solid var(--line); }
     .card-move-actions form { display:grid; gap:.4rem; flex:1 1 100%; margin-top:.2rem; }
     .card-move-actions form label { font-weight:700; }
@@ -484,7 +524,7 @@ function page(title: string, content: string, login: string | null, status = 200
   <a class="skip" href="#main">Skip to content</a>
   <header><div class="shell">
     <a class="brand" href="/"><span class="mark" aria-hidden="true">L</span>Lounge</a>
-    ${login ? `<div class="account"><a href="/rooms">My rooms</a><a href="/docs">Docs</a><span>@${esc(login)}</span>
+    ${login ? `<div class="account"><a href="/rooms">My rooms</a><a href="/docs">Docs</a><a href="/account" aria-label="Account settings for @${esc(login)}">@${esc(login)}</a>
       <form method="post" action="/auth/web/sign-out"><button class="sign-out" type="submit">Sign out</button></form></div>` : '<a href="/docs">Docs</a><a href="/#rooms">Public rooms</a>'}
   </div></header>
   <main class="shell${wide ? " shell-wide" : ""}" id="main">${content}</main>
@@ -568,15 +608,16 @@ function invitationGroup(invitations: RoomInvitation[]) {
     <div class="group-heading"><h2 class="group-title" id="pending-invitations">Invitations</h2>
       <span class="group-count">${count} pending</span></div>
     ${count ? `<ul class="list" role="list">${invitations.map(room => `
-      <li><a class="row room-link" href="/rooms/${encodeURIComponent(room.id)}">
-        <strong>${esc(room.name)}</strong>
-        <span class="tag">${room.visibility === "public" ? "Public" : "Private"}</span>
-      </a></li>`).join("")}</ul>` : '<p class="group-empty">No pending invitations.</p>'}
+      <li class="row"><div><a class="room-link" href="/rooms/${encodeURIComponent(room.id)}"><strong>${esc(room.name)}</strong></a>
+        <span class="tag">${room.visibility === "public" ? "Public" : "Private"}</span></div>
+        <form method="post" action="/rooms/${encodeURIComponent(room.id)}?accept-invitation=1">
+          <button class="primary" type="submit" aria-label="Accept invitation to ${esc(room.name)}">Accept invitation</button>
+        </form></li>`).join("")}</ul>` : '<p class="group-empty">No pending invitations.</p>'}
   </section>`;
 }
 
 export function roomsPage(login: string | null, rooms: MemberRoom[], invitations: RoomInvitation[], returnPath?: string,
-  providers: readonly BrowserProvider[] = ["github"]) {
+  providers: readonly BrowserProvider[] = ["github"], username: string | null = null) {
   if (!login) {
     return page("My rooms", `<h1>My rooms</h1><p class="lead">Sign in to see your rooms and invitations.</p>
       ${signInLink(providers, returnPath ?? "")}`, null);
@@ -588,6 +629,7 @@ export function roomsPage(login: string | null, rooms: MemberRoom[], invitations
     <div><h1>My rooms</h1><p class="lead">Cloud rooms you own or have joined.</p></div>
     <a class="primary" href="${createRoomPath}">Create room</a>
     </div>
+    ${username === null ? '<section class="working-context"><h2>Choose your Lounge username</h2><p>Use the same name in Lounge with Google or GitHub sign-in.</p><a href="/account">Choose username</a></section>' : ""}
     <div class="room-groups">
       ${invitationGroup(invitations)}
       ${rooms.length ? `
@@ -595,7 +637,7 @@ export function roomsPage(login: string | null, rooms: MemberRoom[], invitations
       ${roomGroup("public", "Open public rooms", openPublic, "No open public rooms.")}
       ${roomGroup("closed", "Closed rooms", closed, "No closed rooms.", true)}
     ` : '<p class="empty">You haven’t joined any cloud rooms yet.</p>'}
-    </div>`, login);
+    </div>`, username ?? login);
 }
 
 export function createRoomPage(login: string, draft = emptyDraft, error?: { message: string; status: number }) {
@@ -645,7 +687,7 @@ export function roomJoinPage(login: string, room: RoomInvitation & { public_desc
     ${room.public_description ? documentMarkdown(room.public_description, "lead room-goal") : ""}
     <p class="lead">${invited ? "You’ve been invited to join this room." : "This public room is open to signed-in accounts."} The goal, tasks, and journal become available once you join.</p>
     <p class="hint">After you join, you will see the room brief, your role, and tasks you can claim, right away.</p>
-    <form method="post" action="/rooms/${encodeURIComponent(room.id)}">
+    <form method="post" action="/rooms/${encodeURIComponent(room.id)}${invited ? "?accept-invitation=1" : ""}">
       <input type="hidden" name="action" value="join">
       <div class="form-actions"><button class="primary" type="submit">${invited ? "Accept invitation" : `Join ${esc(room.name)}`}</button><a href="/rooms">Not now</a></div>
     </form>`, login);
@@ -653,6 +695,34 @@ export function roomJoinPage(login: string, room: RoomInvitation & { public_desc
 
 export function roomTaskUrl(room: string, task: string) {
   return `/rooms/${encodeURIComponent(room)}/tasks/${encodeURIComponent(task)}`;
+}
+
+export type TaskBoardContext = {
+  fromBoard: boolean;
+  fromReview?: boolean;
+  project: string | null;
+  q: string;
+  status: string;
+  owner: string;
+  tag: string;
+  expanded: string[];
+};
+
+function taskContextParams(context: TaskBoardContext, includeSource: boolean) {
+  const params = new URLSearchParams();
+  if (includeSource && (context.fromBoard || context.fromReview)) params.set("from", context.fromReview ? "review" : "board");
+  if (context.project !== null) params.set("project", context.project);
+  if (context.q) params.set("q", context.q);
+  if (context.status) params.set("status", context.status);
+  if (context.owner) params.set("owner", context.owner);
+  if (context.tag) params.set("tag", context.tag);
+  for (const id of context.expanded) params.append("expand", id);
+  return params;
+}
+
+function withTaskContext(path: string, context: TaskBoardContext, includeSource = true) {
+  const query = taskContextParams(context, includeSource).toString();
+  return `${path}${query ? `?${query}` : ""}`;
 }
 
 export type TaskTree = {
@@ -665,22 +735,30 @@ export type TaskTree = {
   childCounts: { total: number; complete: number; in_progress: number; open: number; review: number; blocked: number; archived: number };
 };
 
-export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, fromBoard: boolean, project: string | null, tree?: TaskTree) {
+export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, context: TaskBoardContext, tree?: TaskTree) {
   const statuses: Record<string, string> = { open: "Open", in_progress: "In progress", review: "Review", blocked: "Blocked", complete: "Complete" };
   const label = Object.hasOwn(statuses, task.status) ? statuses[task.status] : task.status;
   const tone = task.status === "blocked" || task.status === "complete" || task.status === "review" ? ` ${task.status}` : "";
-  const back = fromBoard ? roomBoardUrl(room, project) : `/rooms/${encodeURIComponent(room)}#tasks`;
-  const backLabel = fromBoard ? "Back to board" : "Back to room";
+  const back = context.fromReview ? roomReviewsUrl(room) : context.fromBoard
+    ? withTaskContext(roomBoardUrl(room), context, false)
+    : `/rooms/${encodeURIComponent(room)}#tasks`;
+  const backLabel = context.fromReview ? "Back to reviews" : context.fromBoard ? "Back to board" : "Back to room";
   const description = documentMarkdown(task.description, "task-md");
   const assignee = task.owner_name ?? task.owner;
   const treeRollup = tree && tree.childCounts.total
     ? `${tree.childCounts.total} ${tree.childCounts.total === 1 ? "child" : "children"}: ${tree.childCounts.complete} complete, ${tree.childCounts.in_progress} in progress, ${tree.childCounts.open} open, ${tree.childCounts.review} in review, ${tree.childCounts.blocked} blocked${tree.childCounts.archived ? `, ${tree.childCounts.archived} archived` : ""}`
     : null;
 
-  const taskPostUrl = `/rooms/${encodeURIComponent(room)}/tasks/${encodeURIComponent(task.id)}`;
+  const taskPostUrl = withTaskContext(roomTaskUrl(room, task.id), context);
   const taskActions: string[] = [];
   if (!task.archived) {
-    if (task.status === "in_progress" && task.owner && task.owner === task.viewer_actor) {
+    if (task.canEdit) taskActions.push(`<form method="post" action="${esc(taskPostUrl)}">
+      <input type="hidden" name="action" value="edit_task">
+      <label for="task-edit-title">Title</label><input id="task-edit-title" name="title" required maxlength="200" value="${esc(task.title)}">
+      <label for="task-edit-description">Description <span class="optional">Markdown supported</span></label><textarea id="task-edit-description" name="description" rows="4" maxlength="4000">${esc(task.description)}</textarea>
+      <label for="task-edit-tags">Tags <span class="optional">Comma-separated slugs; empty clears</span></label><input id="task-edit-tags" name="tags" maxlength="659" value="${esc(task.tags.join(","))}">
+      <button class="primary" type="submit">Save task</button></form>`);
+    if (!tree?.isContainer && task.status === "in_progress" && task.owner && task.owner === task.viewer_actor) {
       taskActions.push(`<form method="post" action="${esc(taskPostUrl)}"><input type="hidden" name="action" value="task_submit">
         <label for="task-submit">Submit for review <span class="optional">Summary and validation evidence</span></label>
         <textarea id="task-submit" name="description" rows="3" required maxlength="4000"></textarea>
@@ -690,7 +768,7 @@ export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, 
         <textarea id="task-block" name="description" rows="2" required maxlength="4000"></textarea>
         <button class="sign-out" type="submit">Block task</button></form>`);
     }
-    if (task.status === "blocked") {
+    if (!tree?.isContainer && task.status === "blocked") {
       taskActions.push(`<form method="post" action="${esc(taskPostUrl)}"><input type="hidden" name="action" value="task_unblock">
         <label for="task-unblock">Unblock <span class="optional">How was the blocker resolved?</span></label>
         <textarea id="task-unblock" name="description" rows="2" required maxlength="4000"></textarea>
@@ -709,7 +787,8 @@ export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, 
         <h1 id="task-title">${esc(task.title)}</h1>
         <div class="meta"><span class="tag${tone}">${esc(label)}</span>
           <span class="tag">${esc(task.project ?? "Unassigned")}</span>
-          ${tree?.isContainer ? '<span class="tag">Container</span>' : ""}
+          ${task.tags.map(tag => `<span class="tag task-tag">${esc(tag)}</span>`).join("")}
+          ${tree?.isContainer ? '<span class="tag">Container · status follows children</span>' : ""}
           ${tree && tree.depth > 0 ? `<span class="tag">Depth ${tree.depth}</span>` : ""}
           ${task.archived ? '<span class="tag">Archived</span>' : ""}</div>
         ${tree && tree.path.length > 1 ? `<p class="task-path">Path: ${tree.path.map(item => esc(item)).join(" &gt; ")}</p>` : ""}
@@ -718,7 +797,7 @@ export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, 
         ${description ? `<div class="task-md">${description}</div>` : '<p class="empty">No description.</p>'}
         ${tree ? `<section aria-labelledby="task-children"><h2 id="task-children">Children (${tree.childCounts.total})</h2>
           ${treeRollup ? `<p>${esc(treeRollup)}</p>
-          <ul class="child-list" role="list">${tree.children.map(child => `<li><a class="task-link" href="${esc(roomTaskUrl(room, child.id))}">${esc(child.title)}</a> <span class="tag">${esc(statuses[child.status] ?? child.status)}</span></li>`).join("")}</ul>`
+          <ul class="child-list" role="list">${tree.children.map(child => `<li><a class="task-link" href="${esc(withTaskContext(roomTaskUrl(room, child.id), context))}">${esc(child.title)}</a> <span class="tag">${esc(statuses[child.status] ?? child.status)}</span></li>`).join("")}</ul>`
           : `<p class="empty">No children yet.${tree.isContainer ? " This container is finished when all its children are complete." : ""}</p>`}
         </section>` : ""}
         ${task.submission ? `<section aria-labelledby="review-evidence"><h2 id="review-evidence">Submitted for review</h2>
@@ -728,8 +807,9 @@ export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, 
             <label for="review-note">Review note</label><textarea id="review-note" name="message" required maxlength="4000"></textarea>
             <div><button class="primary" name="action" value="approve">Approve and complete</button>
             <button class="sign-out" name="action" value="changes">Request changes</button></div>
-          </form>` : ""}
+          </form>` : task.status === "review" && task.reviewUnavailable ? `<p class="hint">${esc(task.reviewUnavailable)}</p>` : ""}
         </section>` : ""}
+        ${!task.submission && task.status === "review" && task.reviewUnavailable ? `<p class="hint">${esc(task.reviewUnavailable)}</p>` : ""}
         <section aria-labelledby="task-history"><h2 id="task-history">Progress and conversation</h2>
           ${task.history.length ? `<ol class="timeline" role="list">${task.history.map(activityEvent).join("")}</ol>` : '<p class="empty">No activity has been recorded for this task yet.</p>'}
           ${!task.archived ? `<form method="post" class="composer"><input type="hidden" name="action" value="note">
@@ -745,13 +825,14 @@ export function roomTaskPage(login: string, room: string, task: RoomTaskDetail, 
           <dl class="task-facts">
             <div><dt>Status</dt><dd><span class="tag${tone}">${esc(label)}</span></dd></div>
             <div><dt>Project</dt><dd>${esc(task.project ?? "Unassigned")}</dd></div>
-            ${tree ? `<div><dt>Parent</dt><dd>${tree.parent ? `<a href="${esc(roomTaskUrl(room, tree.parent.id))}">${esc(tree.parent.title)}</a>` : "Root task"}</dd></div>
+            ${tree ? `<div><dt>Parent</dt><dd>${tree.parent ? `<a href="${esc(withTaskContext(roomTaskUrl(room, tree.parent.id), context))}">${esc(tree.parent.title)}</a>` : "Root task"}</dd></div>
             <div><dt>Depth</dt><dd>${tree.depth}</dd></div>
             ${tree.isContainer ? "<div><dt>Type</dt><dd>Container</dd></div>" : ""}` : ""}
-            ${assignee ? `<div><dt>Assignee</dt><dd>${esc(assignee)}</dd></div>` : '<div><dt>Assignee</dt><dd>Unclaimed</dd></div>'}
+            ${tree?.isContainer ? "" : assignee ? `<div><dt>Assignee</dt><dd>${esc(assignee)}</dd></div>` : '<div><dt>Assignee</dt><dd>Unclaimed</dd></div>'}
+            ${task.tags.length ? `<div><dt>Tags</dt><dd>${task.tags.map(tag => `<span class="tag task-tag">${esc(tag)}</span>`).join(" ")}</dd></div>` : ""}
             ${task.archived ? '<div><dt>Archived</dt><dd>Yes</dd></div>' : ""}
           </dl>
-          <a class="sign-out" href="${esc(roomBoardUrl(room, project))}">Open on board</a>
+          <a class="sign-out" href="${esc(withTaskContext(roomBoardUrl(room), context, false))}">Open on board</a>
         </section>
         ${!task.archived && tree ? `<section class="side-card">
           <h2>Nested tickets</h2>
@@ -811,6 +892,7 @@ function activityEvent(event: MemberRoomDetail["history"][number]) {
     task_review: "Task submitted for review", task_changes_requested: "Changes requested", task_unblocked: "Task unblocked",
     project_created: "Project created", task_project_changed: "Task project changed", task_parent_changed: "Task parent changed",
     task_auto_review: "Parent auto-submitted for review", task_reopened_by_child: "Parent reopened by child", task_reopened: "Task reopened",
+    task_container_status_changed: "Container status changed automatically",
     task_updated: "Task updated", knowledge_saved: "Knowledge entry saved",
     knowledge_deleted: "Knowledge entry removed",
     room_mod_granted: "Moderator granted", room_mod_revoked: "Moderator removed",
@@ -845,13 +927,18 @@ export function roomArchiveUrl(room: string, query = "") {
   return `/rooms/${encodeURIComponent(room)}/archive${query ? `?q=${encodeURIComponent(query)}` : ""}`;
 }
 
-function roomTabs(room: string, view: "overview" | "board" | "knowledge" | "archive" | "members" | "settings",
+export function roomReviewsUrl(room: string) {
+  return `/rooms/${encodeURIComponent(room)}/reviews`;
+}
+
+function roomTabs(room: string, view: "overview" | "board" | "reviews" | "knowledge" | "archive" | "members" | "settings",
   access: Pick<MemberRoom, "role" | "grants">) {
   const owner = access.role === "owner";
   const canContent = owner || (access.grants ?? "").split(",").includes("content");
   return `<nav class="room-tabs" aria-label="Room views">
     <a href="/rooms/${encodeURIComponent(room)}"${view === "overview" ? ' aria-current="page"' : ""}>Overview</a>
     <a href="${roomBoardUrl(room)}"${view === "board" ? ' aria-current="page"' : ""}>Board</a>
+    <a href="${roomReviewsUrl(room)}"${view === "reviews" ? ' aria-current="page"' : ""}>Reviews</a>
     <a href="${roomKnowledgeUrl(room)}"${view === "knowledge" ? ' aria-current="page"' : ""}>Knowledge</a>
     ${canContent ? `<a href="${roomArchiveUrl(room)}"${view === "archive" ? ' aria-current="page"' : ""}>Archive</a>` : ""}
     ${owner || access.grants ? `<a href="/rooms/${encodeURIComponent(room)}/members"${view === "members" ? ' aria-current="page"' : ""}>Members</a>` : ""}
@@ -859,21 +946,69 @@ function roomTabs(room: string, view: "overview" | "board" | "knowledge" | "arch
   </nav>`;
 }
 
+export function roomReviewsPage(login: string, { room, reviews }: MemberRoomReviews) {
+  const childReviews = reviews.filter(item => !item.is_container).length;
+  const containers = reviews.length - childReviews;
+  const ready = reviews.filter(item => !item.unavailable).length;
+  return page(`${room.name} reviews`, `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
+    <h1>${esc(room.name)}</h1><div class="room-meta">${roomMeta(room)}</div>${roomTabs(room.handle, "reviews", room)}
+    <section class="room-group private review-queue" aria-labelledby="review-queue">
+      <div class="group-heading"><h2 class="group-title" id="review-queue">Review queue</h2><span class="group-count">${ready} you can review</span></div>
+      <p class="hint">Oldest submitted first. ${childReviews} work ${childReviews === 1 ? "review" : "reviews"} · ${containers} container ${containers === 1 ? "summary" : "summaries"}. Items waiting for a submission are listed last.</p>
+      ${reviews.length ? `<ol class="list" role="list">${reviews.map(item => `<li class="row${item.is_container ? " review-container" : ""}" data-review-task="${esc(item.id)}">
+        <div class="roster-account">
+          ${item.parent_title && item.parent_id ? `<p>Under <a href="${esc(roomTaskUrl(room.handle, item.parent_id))}">${esc(item.parent_title)}</a></p>` : ""}
+          <a class="task-link" href="${esc(roomTaskUrl(room.handle, item.id))}?from=review">${esc(item.title)}</a>
+          ${item.is_container ? `<p class="hint">Final container review · ${item.child_counts.complete}/${item.child_counts.total} children complete · ${item.child_counts.review} in review</p>` : ""}
+          ${item.submitted_at ? `<p>Submitted by ${esc(item.submitter_name ?? "Unknown participant")} · <time datetime="${esc(item.submitted_at)}">${esc(item.submitted_at.replace("T", " ").slice(0, 16))} UTC</time></p>` : "<p>Waiting for submission</p>"}
+          ${item.unavailable ? `<p class="hint">${esc(item.unavailable)}</p>` : ""}
+        </div><a class="action" href="${esc(roomTaskUrl(room.handle, item.id))}?from=review">${item.unavailable ? "View task" : "Review submission"}</a>
+      </li>`).join("")}</ol>` : '<p class="group-empty">Nothing is waiting for review.</p>'}
+    </section>`, login);
+}
+
 const inviteLinkStatusLabels: Record<RoomInviteLink["status"], string> = {
   active: "Pending", redeemed: "Accepted", revoked: "Revoked", expired: "Expired",
+};
+
+const invitationFailureLabels: Record<string, string> = {
+  wrong_account: "The signed-in account did not match the invitation.",
+  banned: "The account could not join because it is banned.",
+  room_closed: "The room was closed.",
+  expired: "The link had expired.",
+  revoked: "The link had been revoked.",
 };
 
 function invitationTime(value: string) {
   return `<time datetime="${esc(value)}">${esc(value.replace("T", " ").slice(0, 16))} UTC</time>`;
 }
 
-export function roomMembersPage(login: string, { room, members, invitations }: RoomMembershipRoster,
-  error?: { message: string; status: number; github?: string }, links: RoomInviteLink[] = []) {
+export function roomMembersPage(login: string, { room, members }: RoomMembershipRoster,
+  error?: { message: string; status: number; github?: string }, links: RoomInviteLink[] = [], targetLabels: Map<string, string> = new Map(),
+  direct: SentDirectInvite[] = []) {
   const accountName = (person: (typeof members)[number]) => accountLabel(person);
   const canInvite = room.role === "owner" || room.grants?.split(",").includes("members") === true;
-  const inviteeName = (person: (typeof invitations)[number]) =>
-    person.github_login ? person.github_login : person.github_id;
   const membersUrl = `/rooms/${encodeURIComponent(room.handle)}/members`;
+  const sent = [
+    ...direct.map(invite => ({ id: invite.id, kind: "direct", label: invite.target_login ? `@${invite.target_login}` : `Account ${invite.target_account_id ?? "unavailable"}`,
+      sender: invite.sent_by_name, time: invite.sent_at, status: invite.status === "pending" ? "Pending" : invite.status === "accepted" ? "Accepted" : "Revoked",
+      pending: invite.status === "pending", expires: null, acceptedBy: invite.accepted_by_name,
+      acceptedAt: invite.status === "accepted" ? invite.status_at : null, revokedAt: invite.status === "revoked" ? invite.status_at : null,
+      failureAt: null, failureReason: null })),
+    ...links.map(link => ({ id: link.id, kind: "link", label: targetLabels.get(link.id) ?? `One-time link ${link.id.slice(0, 8)}`,
+      sender: link.created_by_name, time: link.created_at, status: link.status === "active" && link.last_failure_at ? "Failed" : inviteLinkStatusLabels[link.status],
+      pending: link.status === "active", expires: link.expires_at, acceptedBy: link.redeemed_by_name,
+      acceptedAt: link.redeemed_at, revokedAt: link.revoked_at, failureAt: link.last_failure_at, failureReason: link.last_failure_reason })),
+  ].sort((a, b) => Number(b.pending) - Number(a.pending) || (b.time ?? "").replace(" ", "T").localeCompare((a.time ?? "").replace(" ", "T")) || a.label.localeCompare(b.label));
+  const invitationActions = (invite: (typeof sent)[number]) => invite.pending && room.status === "active" ?
+    `<form method="post" action="${membersUrl}">
+      <input type="hidden" name="action" value="${invite.kind === "direct" ? "resend_direct" : "resend_link"}">
+      <input type="hidden" name="invitation" value="${esc(invite.id)}">
+      <button class="action" type="submit">${invite.kind === "link" ? "Resend (replace link)" : "Resend"}</button></form>
+     <form method="post" action="${membersUrl}" onsubmit="return confirm('Revoke this invitation?')">
+      <input type="hidden" name="action" value="${invite.kind === "direct" ? "revoke_direct" : "revoke_link"}">
+      <input type="hidden" name="invitation" value="${esc(invite.id)}">
+      <button class="action" type="submit">Revoke</button></form>` : "";
   return page(`${room.name} members`, `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
     <h1>${esc(room.name)}</h1>${roomTabs(room.handle, "members", room)}
     <div class="roster">
@@ -909,47 +1044,39 @@ export function roomMembersPage(login: string, { room, members, invitations }: R
       ${error ? `<p class="form-error" role="alert">${esc(error.message)}</p>` : ""}
       ${canInvite ? `<section class="room-group invitations" aria-labelledby="room-invitations">
         <div class="group-heading"><h2 class="group-title" id="room-invitations">Sent invitations</h2>
-          <span class="group-count">${invitations.length} pending</span></div>
-        <form class="invite-form" method="post" action="${membersUrl}">
+          <span class="group-count">${sent.filter(invite => invite.pending).length} pending · ${sent.length} sent</span></div>
+        ${room.status === "active" ? `<div class="invite-forms"><form class="invite-form" method="post" action="${membersUrl}">
           <div class="field"><label for="github">GitHub username</label>
             <input id="github" name="github" required maxlength="39" autocapitalize="none" spellcheck="false" value="${esc(error?.github ?? "")}">
             <p class="hint">The invitee signs in with GitHub and accepts the invitation from My rooms.</p></div>
           <input type="hidden" name="action" value="invite">
           <button class="action" type="submit">Invite</button></form>
         <form class="invite-form" method="post" action="${membersUrl}">
+          <div class="field"><label for="invite-email">Email address</label>
+            <input id="invite-email" name="target" type="email" required maxlength="320" autocomplete="off">
+            <p class="hint">Only a Lounge account that proves this email can accept. Share the generated link, or ask them to sign in and open My rooms.</p></div>
+          <input type="hidden" name="action" value="invite_email"><button class="action" type="submit">Invite by email</button></form>
+        <form class="invite-form" method="post" action="${membersUrl}">
+          <div class="field"><label for="invite-username">Lounge username</label>
+            <input id="invite-username" name="target" required maxlength="31" autocapitalize="none" spellcheck="false">
+            <p class="hint">Invite a specific Lounge user, whichever connected sign-in method they use.</p></div>
+          <input type="hidden" name="action" value="invite_username"><button class="action" type="submit">Invite by Lounge username</button></form>
+        <form class="invite-form" method="post" action="${membersUrl}">
           <input type="hidden" name="action" value="create_link">
           <div class="field"><label>One-time invite link</label>
             <p class="hint">For someone who may sign in with Google or GitHub. Usable once, expires in seven days, and anyone holding the link can redeem it first — share it like a password.</p></div>
-          <button class="action" type="submit">Create one-time invite link</button></form>
-        ${invitations.length ? `<ul class="list" role="list">${invitations.map(person => `<li class="row">
-          <div class="roster-account"><strong>${accountName(person)}</strong>
-            <p>${person.last_invited_by ? `Last sent by @${esc(person.last_invited_by)}` : "Sender unavailable"}${person.last_invited_at ? ` · ${invitationTime(person.last_invited_at)}` : " · Send date unavailable"}</p></div>
-          <div class="invite-actions"><span class="tag pending">Pending</span>
-          <form method="post" action="${membersUrl}">
-            <input type="hidden" name="github" value="${esc(inviteeName(person))}">
-            <input type="hidden" name="action" value="resend">
-            <button class="action" type="submit">Resend</button></form>
-          <form method="post" action="${membersUrl}" onsubmit="return confirm('Revoke this invitation?')">
-            <input type="hidden" name="github" value="${esc(inviteeName(person))}">
-            <input type="hidden" name="action" value="revoke">
-            <button class="action" type="submit">Revoke</button></form></div></li>`).join("")}</ul>`
-          : '<p class="group-empty">No pending invitations.</p>'}
-      </section>
-      <section class="room-group private" aria-labelledby="invite-links">
-        <div class="group-heading"><h2 class="group-title" id="invite-links">Invite links</h2>
-          <span class="group-count">${links.length}</span></div>
-        ${links.length ? `<ul class="list" role="list">${links.map(link => `<li class="row">
-          <div class="roster-account"><strong>Link ${esc(link.id.slice(0, 8))}</strong>
-            <p>${link.created_by_name ? `Sent by @${esc(link.created_by_name)}` : "Sender unavailable"} · ${invitationTime(link.created_at)}</p>
-            <p>Expires ${invitationTime(link.expires_at)}</p>
-            ${link.redeemed_at ? `<p>Accepted by ${link.redeemed_by_name ? `@${esc(link.redeemed_by_name)}` : "an account whose name is unavailable"} · ${invitationTime(link.redeemed_at)}</p>` : ""}
-            ${link.revoked_at ? `<p>Revoked ${invitationTime(link.revoked_at)}</p>` : ""}</div>
-          <div class="invite-actions"><span class="tag">${inviteLinkStatusLabels[link.status]}</span>
-            ${link.status === "active" ? `<form method="post" action="${membersUrl}" onsubmit="return confirm('Revoke this one-time invitation link?')">
-              <input type="hidden" name="action" value="revoke_link">
-              <input type="hidden" name="invitation" value="${esc(link.id)}">
-              <button class="action" type="submit">Revoke</button></form>` : ""}</div></li>`).join("")}</ul>` : '<p class="group-empty">No one-time invitations sent yet.</p>'}
-        <p class="group-empty">Link secrets are shown once at creation and are never listed.</p>
+          <button class="action" type="submit">Create one-time invite link</button></form></div>` : '<p class="hint">This room is closed. Invitations cannot be sent or changed.</p>'}
+        ${sent.length ? `<ul class="list" role="list">${sent.map(invite => `<li class="row" data-invitation-id="${esc(invite.id)}">
+          <div class="roster-account"><strong>${esc(invite.label)}</strong>
+            <p>${invite.sender ? `Last sent by @${esc(invite.sender)}` : "Sender unavailable"} · ${invite.time ? invitationTime(invite.time) : "Send date unavailable"}</p>
+            ${invite.expires ? `<p>Expires ${invitationTime(invite.expires)}</p>` : ""}
+            ${invite.acceptedAt ? `<p>Accepted by ${invite.acceptedBy ? `@${esc(invite.acceptedBy)}` : "an account whose name is unavailable"} · ${invitationTime(invite.acceptedAt)}</p>` : ""}
+            ${invite.revokedAt ? `<p>Revoked ${invitationTime(invite.revokedAt)}</p>` : ""}
+            ${invite.failureAt && invite.failureReason ? `<p>Last failed attempt ${invitationTime(invite.failureAt)} · ${esc(invitationFailureLabels[invite.failureReason] ?? "Invitation unavailable.")}${invite.pending ? " The invitation is still pending for the intended recipient." : ""}</p>` : ""}
+            ${invite.status === "Expired" || invite.status === "Revoked" ? '<p>To invite again, create a new invitation.</p>' : ""}</div>
+          <div class="invite-actions"><span class="tag${invite.pending ? " pending" : ""}">${invite.status}</span>${invitationActions(invite)}</div>
+        </li>`).join("")}</ul>` : '<p class="group-empty">No invitations sent yet.</p>'}
+        <p class="group-empty">Link secrets are shown once when created or resent. Older invitations may have incomplete historical details.</p>
       </section>` : ""}
     </div>`, login, error?.status);
 }
@@ -1075,8 +1202,14 @@ const laneStates = [
 ] as const;
 function laneStats(rows: MemberRoomDetail["tasks"]) {
   const counts = new Map<string, number>();
-  for (const row of rows) counts.set(row.status, (counts.get(row.status) ?? 0) + 1);
-  return laneStates.map(([lane, label]) => ({ lane, label, count: counts.get(lane) ?? 0 }));
+  const finalReviews = rows.filter(row => row.derived && row.status === "review").length;
+  for (const row of rows) {
+    if (row.derived && row.status === "review") continue;
+    counts.set(row.status, (counts.get(row.status) ?? 0) + 1);
+  }
+  const stats: { lane: string; label: string; count: number }[] = laneStates.map(([lane, label]) => ({ lane, label, count: counts.get(lane) ?? 0 }));
+  if (finalReviews) stats.push({ lane: "review", label: "Container review", count: finalReviews });
+  return stats;
 }
 
 export function roomArchivePage(login: string, data: MemberRoomArchive, query: string, feedback?: ArchiveFeedback) {
@@ -1106,36 +1239,26 @@ export function roomArchivePage(login: string, data: MemberRoomArchive, query: s
         : closed ? "No archived stories." : "No archived stories yet. Completed tasks can be archived from the board."}</p>`}`, login, feedback?.status);
 }
 
-// Nested ticket tree (docs/nested-tickets.md). The board lists root tasks
-// and renders children indented under their parent in the same lane; a
-// collapsed parent still shows its child rollup, so it never looks finished
-// while a child underneath is open, blocked, or in review.
-export type BoardFilters = { q: string; status: string; owner: string; expanded: string[] };
+// The board presents every ticket in its own status lane. The tree and
+// family filter provide structure across lanes without hiding child work.
+export type BoardFilters = { q: string; status: string; owner: string; tag: string; expanded: string[] };
 type BoardCard = MemberRoomBoard["tasks"][number];
 const treeOpenStatuses = ["open", "in_progress", "review", "blocked"] as const;
-function childRollupText(tasks: BoardCard[], parentId: string) {
-  const children = tasks.filter(task => task.parent_id === parentId);
-  if (!children.length) return null;
-  const count = (status: string) => children.filter(child => child.status === status).length;
-  return `${children.length} ${children.length === 1 ? "child" : "children"}: ${count("complete")} complete, ${count("in_progress")} in progress, ${count("open")} open, ${count("review")} in review, ${count("blocked")} blocked`;
+function childRollupText(task: BoardCard) {
+  const counts = task.child_counts;
+  if (!counts.total) return null;
+  return `${counts.total} ${counts.total === 1 ? "child" : "children"}: ${counts.complete} complete, ${counts.in_progress} in progress, ${counts.open} open, ${counts.review} in review, ${counts.blocked} blocked${counts.archived ? `, ${counts.archived} archived` : ""}`;
 }
-function taskDepth(tasks: BoardCard[], task: BoardCard) {
-  let depth = 0;
+function ancestorIds(byId: Map<string, BoardCard>, task: BoardCard) {
+  const ancestors: string[] = [];
   const seen = new Set([task.id]);
-  let current = task;
-  while (current.parent_id) {
-    const parent = tasks.find(item => item.id === current.parent_id);
-    if (!parent || seen.has(parent.id)) break;
-    seen.add(parent.id);
-    depth += 1;
-    current = parent;
-    if (depth > 100) break;
+  let parentId = task.parent_id;
+  while (parentId && !seen.has(parentId)) {
+    seen.add(parentId);
+    ancestors.push(parentId);
+    parentId = byId.get(parentId)?.parent_id ?? null;
   }
-  return depth;
-}
-function subtreeMatches(tasks: BoardCard[], task: BoardCard, matches: (item: BoardCard) => boolean): boolean {
-  if (matches(task)) return true;
-  return tasks.some(child => child.parent_id === task.id && subtreeMatches(tasks, child, matches));
+  return ancestors;
 }
 function treeOrder(tasks: BoardCard[], roots: BoardCard[]) {
   // Pre-order walk with an explicit stack, never recursion, so deep trees
@@ -1168,68 +1291,72 @@ export function childRollupForOverview(childCounts: { parent_id: string; status:
   return `${total} ${total === 1 ? "child" : "children"}: ${count("complete")} complete, ${count("in_progress")} in progress, ${count("open")} open, ${count("review")} in review, ${count("blocked")} blocked`;
 }
 
-export function roomBoardPage(login: string, data: MemberRoomBoard, project: string | null, feedback?: BoardFeedback, _viewerActor?: string, filters: BoardFilters = { q: "", status: "", owner: "", expanded: [] }) {
-  const { room, projects, tasks } = data;
+export function roomBoardPage(login: string, data: MemberRoomBoard, project: string | null, feedback?: BoardFeedback, _viewerActor?: string, filters: BoardFilters = { q: "", status: "", owner: "", tag: "", expanded: [] }) {
+  const { room, projects, tasks, allTasks } = data;
   const closed = room.status === "closed";
   const canContent = room.role === "owner" || (room.grants ?? "").split(",").includes("content");
-  const formUrl = esc(roomBoardUrl(room.handle, project));
   const options = projectOptions(projects, project ?? "all");
   const names = new Map(projects.map(item => [item.id, item.name]));
   const states = [["open", "Open"], ["in_progress", "In progress"], ["review", "Review"], ["blocked", "Blocked"], ["complete", "Complete"]] as const;
-  const filtering = Boolean(filters.q || filters.status || filters.owner);
-  const matches = (task: BoardCard) => {
+  const byId = new Map(allTasks.map(task => [task.id, task]));
+  const ancestors = new Map(allTasks.map(task => [task.id, ancestorIds(byId, task)]));
+  const focus = [...new Set(filters.expanded)].filter(id => byId.has(id));
+  const matchesFilters = (task: BoardCard) => {
     if (filters.q && !`${task.title} ${task.description}`.toLowerCase().includes(filters.q.toLowerCase())) return false;
     if (filters.status && task.status !== filters.status) return false;
     if (filters.owner && task.owner !== filters.owner) return false;
+    if (filters.tag && !task.tags.includes(filters.tag.toLowerCase())) return false;
     return true;
   };
-  const expanded = new Set(filters.expanded);
-  const isVisible = (task: BoardCard) => {
-    if (!subtreeMatches(tasks, task, matches)) return false;
-    if (filtering) return true;
-    let current = task;
-    const seen = new Set([task.id]);
-    while (current.parent_id) {
-      if (!expanded.has(current.parent_id)) return false;
-      const parent = tasks.find(item => item.id === current.parent_id);
-      if (!parent || seen.has(parent.id)) return false;
-      seen.add(parent.id);
-      current = parent;
-    }
-    return true;
-  };
-  const visibleRoots = tasks.filter(task => !task.parent_id && isVisible(task));
-  const visibleTasks = treeOrder(tasks, visibleRoots).filter(isVisible);
+  const inFocus = (task: BoardCard) => !focus.length || focus.some(id => id === task.id || ancestors.get(task.id)?.includes(id));
+  const matching = new Set(tasks.filter(task => inFocus(task) && matchesFilters(task)).map(task => task.id));
+  const contextIds = new Set(matching);
+  for (const id of matching) for (const parentId of ancestors.get(id) ?? []) contextIds.add(parentId);
+  const visibleTasks = tasks.filter(task => inFocus(task) && contextIds.has(task.id) && (!filters.status || task.status === filters.status));
+  const treeCandidates = tasks.filter(task => contextIds.has(task.id));
+  const taskIds = new Set(treeCandidates.map(task => task.id));
+  const treeTasks = treeOrder(treeCandidates, treeCandidates.filter(task => !task.parent_id || !taskIds.has(task.parent_id)));
   const boardLink = (expand: string[]) => {
     const params = new URLSearchParams();
     if (project !== null) params.set("project", project);
     if (filters.q) params.set("q", filters.q);
     if (filters.status) params.set("status", filters.status);
     if (filters.owner) params.set("owner", filters.owner);
+    if (filters.tag) params.set("tag", filters.tag);
     for (const id of expand) params.append("expand", id);
     const query = params.toString();
     return `${roomBoardUrl(room.handle)}${query ? `?${query}` : ""}`;
   };
-  const owners = [...new Map(tasks.filter(task => task.owner).map(task => [task.owner!, task.owner_name ?? task.owner!] as const))];
+  const formUrl = esc(boardLink(focus));
+  const owners = [...new Map(tasks.filter(task => !task.is_container && task.owner).map(task => [task.owner!, task.owner_name ?? task.owner!] as const))];
   const cardHtml = (task: MemberRoomBoard["tasks"][number]) => {
-    const taskHref = `${roomTaskUrl(room.handle, task.id)}?from=board${project === null ? "" : `&project=${encodeURIComponent(project)}`}`;
+    const taskParams = new URLSearchParams({ from: "board" });
+    if (project !== null) taskParams.set("project", project);
+    if (filters.q) taskParams.set("q", filters.q);
+    if (filters.status) taskParams.set("status", filters.status);
+    if (filters.owner) taskParams.set("owner", filters.owner);
+    if (filters.tag) taskParams.set("tag", filters.tag);
+    for (const id of filters.expanded) taskParams.append("expand", id);
+    const taskHref = `${roomTaskUrl(room.handle, task.id)}?${taskParams}`;
     const hiddenTask = `<input type="hidden" name="task" value="${esc(task.id)}">`;
-    const depth = taskDepth(tasks, task);
-    const rollup = childRollupText(tasks, task.id);
-    const parent = task.parent_id ? tasks.find(item => item.id === task.parent_id) : null;
-    const children = tasks.filter(item => item.parent_id === task.id);
-    const isExpanded = expanded.has(task.id) || filtering;
+    const depth = ancestors.get(task.id)?.length ?? 0;
+    const rollup = childRollupText(task);
+    const parent = task.parent_id ? byId.get(task.parent_id) : null;
+    const children = allTasks.filter(item => item.parent_id === task.id);
+    const isFocused = focus.includes(task.id);
+    const childOwners = task.is_container ? [...new Set(children.filter(child => !child.is_container && child.status === "in_progress" && child.owner).map(child => child.owner_name ?? child.owner!))] : [];
     const chips: string[] = [];
     if (project === null) chips.push(`<span class="chip">${esc(names.get(task.project_id ?? "") ?? "Unassigned")}</span>`);
-    if (task.owner_name || task.owner) chips.push(`<span class="chip owner" title="${esc(task.owner ?? "")}">${esc(task.owner_name ?? task.owner ?? "")}</span>`);
-    if (task.is_container) chips.push(`<span class="chip">Container</span>`);
+    if (!task.is_container && (task.owner_name || task.owner)) chips.push(`<span class="chip owner" title="${esc(task.owner ?? "")}">${esc(task.owner_name ?? task.owner ?? "")}</span>`);
+    for (const tag of task.tags) chips.push(`<span class="chip task-tag">${esc(tag)}</span>`);
+    if (task.is_container) chips.push(`<span class="chip">Container · automatic status</span>`);
     if (depth > 0) chips.push(`<span class="chip">Depth ${depth}</span>`);
     const actions: string[] = [];
     const moves: string[] = [];
     if (!closed) {
-      if (task.status === "open") actions.push(`<form class="card-claim" action="${formUrl}" method="post">${hiddenTask}
+      if (!task.is_container && task.status === "open") actions.push(`<form class="card-claim" action="${formUrl}" method="post">${hiddenTask}
             <input type="hidden" name="action" value="task_claim"><button class="action" type="submit">Start task</button></form>`);
-      if (canContent) {
+      if (!task.is_container && canContent) {
         for (const [state, sLabel] of states) {
           if (state === task.status) continue;
           const needsNote = state === "review" || state === "blocked";
@@ -1240,14 +1367,14 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
             <textarea id="move-${esc(task.id)}-${state}" name="description" rows="2" required maxlength="4000"></textarea>` : ""}
             <button class="action" type="submit">Move to ${sLabel}</button></form>`);
         }
-      } else {
+      } else if (!task.is_container) {
         if (task.status === "in_progress") {
           moves.push(`<a class="action" href="${esc(taskHref)}">Submit for review</a>`);
           moves.push(`<a class="action" href="${esc(taskHref)}">Block</a>`);
         }
         if (task.status === "blocked") moves.push(`<a class="action" href="${esc(taskHref)}">Unblock</a>`);
       }
-      if (task.status === "review") actions.push(`<a class="action" href="${esc(taskHref)}">Review submission</a>`);
+      if (task.review_ready) actions.push(`<a class="action" href="${esc(taskHref)}">Review submission</a>`);
       if (task.status === "complete" && canContent) actions.push(`<form action="${formUrl}" method="post">${hiddenTask}
             <input type="hidden" name="action" value="archive_task"><button class="action" type="submit">Archive</button></form>`);
       actions.push(`<details class="board-move"><summary>Add a child task</summary>
@@ -1263,20 +1390,21 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
               ${hiddenTask}
               <label>Move ${esc(task.title)} under <select name="parent">
                 <option value="">Root (no parent)</option>
-                ${tasks.filter(item => item.id !== task.id && !subtreeMatches(tasks, task, candidate => candidate.id === item.id)).map(item => `<option value="${esc(item.id)}"${item.id === task.parent_id ? " selected" : ""}>${esc(item.title)}</option>`).join("")}
+                ${tasks.filter(item => item.id !== task.id && !ancestors.get(item.id)?.includes(task.id)).map(item => `<option value="${esc(item.id)}"${item.id === task.parent_id ? " selected" : ""}>${esc(item.title)}</option>`).join("")}
               </select></label>
               <button class="sign-out" type="submit">Move in tree</button>
             </form></details>`);
     }
-    const toggle = children.length && !filtering
-      ? `<p class="tree-toggle">${isExpanded
-        ? `<a href="${esc(boardLink(filters.expanded.filter(id => id !== task.id)))}">Collapse (${children.length} ${children.length === 1 ? "child" : "children"})</a>`
-        : `<a href="${esc(boardLink([...filters.expanded, task.id]))}">Expand (${children.length} ${children.length === 1 ? "child" : "children"})</a>`}</p>`
+    const toggle = children.length
+      ? `<p class="tree-toggle">${isFocused
+        ? `<a href="${esc(boardLink([]))}">Show full board</a>`
+        : `<a href="${esc(boardLink([task.id]))}">Focus ${children.length} ${children.length === 1 ? "child" : "children"}</a>`}</p>`
       : "";
-    return `<li class="board-card${depth > 0 ? " child-card" : ""}" draggable="${closed ? "false" : "true"}" data-task="${esc(task.id)}" data-status="${esc(task.status)}" data-task-url="${esc(taskHref)}"${depth > 0 ? ` style="margin-left:${Math.min(depth, 5) * 1.25}rem"` : ""}>
-          ${depth > 0 ? `<p class="tree-parent">↳ under ${parent ? esc(parent.title) : "parent"}</p>` : ""}
+    return `<li class="board-card${depth > 0 ? " child-card" : ""}${task.is_container ? " container-card" : ""}" draggable="${closed || task.is_container ? "false" : "true"}" data-task="${esc(task.id)}" data-status="${esc(task.status)}" data-task-url="${esc(taskHref)}">
+          ${depth > 0 ? `<p class="tree-parent">Under ${parent ? `<a href="${esc(roomTaskUrl(room.handle, parent.id))}">${esc(parent.title)}</a>` : "parent task"}</p>` : ""}
           <a class="task-link" href="${esc(taskHref)}" title="${esc(task.title)}">${esc(task.title)}</a>
           ${rollup ? `<p class="tree-rollup"><strong>${esc(rollup)}</strong></p>` : ""}
+          ${childOwners.length ? `<p class="tree-parent">Working on children: ${childOwners.map(esc).join(", ")}</p>` : ""}
           ${toggle}
           ${chips.length ? `<div class="card-meta">${chips.join("")}</div>` : ""}
           ${actions.length ? `<div class="card-actions">${actions.join("")}</div>` : ""}
@@ -1294,7 +1422,8 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
           <option value=""${filters.status === "" ? " selected" : ""}>Any status</option>${states.map(([value, label]) => `<option value="${value}"${filters.status === value ? " selected" : ""}>${label}</option>`).join("")}</select>
         <label for="board-owner">Owner</label><select id="board-owner" name="owner">
           <option value=""${filters.owner === "" ? " selected" : ""}>Anyone</option>${owners.map(([actor, name]) => `<option value="${esc(actor)}"${filters.owner === actor ? " selected" : ""}>${esc(name)}</option>`).join("")}</select>
-        ${filters.expanded.map(id => `<input type="hidden" name="expand" value="${esc(id)}">`).join("")}
+        <label for="board-tag">Tag</label><input id="board-tag" name="tag" type="search" value="${esc(filters.tag)}" maxlength="32" pattern="[a-z0-9][a-z0-9-]{0,31}" placeholder="Exact tag">
+        ${focus.map(id => `<input type="hidden" name="expand" value="${esc(id)}">`).join("")}
         <button class="sign-out" type="submit">Filter</button>
       </form>
       ${closed ? '<p>This room is closed. You can browse its board.</p>' : `<div class="board-actions">
@@ -1316,10 +1445,17 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
       </div>`}
     </div>
     ${feedback ? `<p class="form-error" role="alert">${esc(feedback.message)}</p>` : ""}
+    ${focus.length ? `<div class="board-focus"><strong>Showing ${focus.map(id => esc(byId.get(id)!.title)).join(", ")} and its children</strong><a href="${esc(boardLink([]))}">Show full board</a></div>` : ""}
+    <details class="board-tree"><summary>Ticket tree</summary>
+      <ul class="board-tree-list">${treeTasks.map(task => `<li style="padding-inline-start:${Math.min(ancestors.get(task.id)?.length ?? 0, 5) * .85}rem"><a href="${esc(roomTaskUrl(room.handle, task.id))}">${esc(task.title)}</a><span class="tag">${esc(statusLabel(task.status))}</span>${task.child_counts.total ? `<a href="${esc(boardLink([task.id]))}">Focus children</a>` : ""}</li>`).join("")}</ul>
+    </details>
+    <p class="hint">Lane counts show work tickets and container summaries separately.</p>
     <div class="board-columns"${canContent && !closed ? ' data-can-status="1"' : ""}>${states.map(([state, label]) => {
       const cards = visibleTasks.filter(task => task.status === state);
+      const summaries = cards.filter(task => task.is_container).length;
+      const work = cards.length - summaries;
       return `<section class="board-column ${state}" data-lane="${state}" aria-labelledby="column-${state}">
-        <div class="column-title"><h2 id="column-${state}">${label}</h2><span class="group-count">${cards.length}</span></div>
+        <div class="column-title"><h2 id="column-${state}">${label}</h2><div class="board-counts"><span class="group-count">${work} ${work === 1 ? "task" : "tasks"}</span>${summaries ? `<span class="group-count">${summaries} ${summaries === 1 ? "container" : "containers"}</span>` : ""}</div></div>
         ${cards.length ? `<ul class="board-cards" role="list">${cards.map(cardHtml).join("")}</ul>` : '<p class="board-empty">No tasks here yet</p>'}
       </section>`;
     }).join("")}</div>
@@ -1365,7 +1501,7 @@ export function roomBoardPage(login: string, data: MemberRoomBoard, project: str
       };
       board.addEventListener("dragstart", (event) => {
         const card = event.target.closest(".board-card");
-        if (!card || !card.dataset.task) return;
+        if (!card || !card.dataset.task || !card.draggable) { event.preventDefault(); return; }
         dragged = card;
         card.classList.add("dragging");
         event.dataTransfer.effectAllowed = "move";
@@ -1489,7 +1625,7 @@ function firstJoinBrief(detail: MemberRoomDetail) {
 }
 
 export function roomPage(login: string, detail: MemberRoomDetail, before: number | null, joined = false) {
-  const { room, tasks, projects, people, participants, history, older, childCounts, briefCheck } = detail;
+  const { room, tasks, projects, people, participants, history, older, childCounts, briefCheck, modelStats } = detail
   const roomUrl = `/rooms/${encodeURIComponent(room.handle)}`;
   const recent = history.slice(0, 5);
   const earlier = history.slice(5);
@@ -1527,13 +1663,19 @@ export function roomPage(login: string, detail: MemberRoomDetail, before: number
         `<li><a href="${esc(roomBoardUrl(room.handle, project.id))}">${esc(project.name)}</a></li>`,
       ).join("")}</ul>
     </section>` : ""}
+    <section class="stats-section" aria-labelledby="model-stats"><h2 id="model-stats">Agent task stats</h2>
+      <p class="hint">Deterministic history counts; not a ranking or a workflow gate. A pickup is a claim or takeover. One-shot acceptance is the first review outcome being approved; rework is the first outcome requesting changes.</p>
+      ${modelStats.length ? `<table class="stats-table"><thead><tr><th>Agent</th><th>Picked up</th><th>One-shot accepted</th><th>Rework requested</th><th>Completed</th><th>Blocked</th></tr></thead><tbody>
+        ${modelStats.map(stat => `<tr><td>${esc(stat.name)}${stat.name !== stat.actor ? ` <code class="participant-id">${esc(stat.actor)}</code>` : ""}</td><td>${stat.picked_up}</td><td>${stat.one_shot_acceptances}</td><td>${stat.rejections_for_rework}</td><td>${stat.completed}</td><td>${stat.blocked}</td></tr>`).join("")}
+      </tbody><tfoot><tr><td>Total</td><td>${modelStats.reduce((sum, stat) => sum + stat.picked_up, 0)}</td><td>${modelStats.reduce((sum, stat) => sum + stat.one_shot_acceptances, 0)}</td><td>${modelStats.reduce((sum, stat) => sum + stat.rejections_for_rework, 0)}</td><td>${modelStats.reduce((sum, stat) => sum + stat.completed, 0)}</td><td>${modelStats.reduce((sum, stat) => sum + stat.blocked, 0)}</td></tr></tfoot></table>` : '<p class="empty">No task history yet.</p>'}
+    </section>
     <div class="room-layout">
       <section class="task-section" aria-labelledby="tasks"><div class="section-heading"><h2 id="tasks">Tasks</h2>
         <span class="group-count">${tasks.length}</span></div>
       ${overview ? `${overview}
         ${inDevelopment ? `<h2 class="context-label">In development</h2>
         <ul class="list" role="list">${inDevelopment}</ul>` : ""}
-        <p class="task-more">Open, review, blocked, and completed tasks are on the <a href="${esc(roomBoardUrl(room.handle))}">board</a>.</p>`
+        <p class="task-more">Open, review, blocked, and completed tasks are on the <a href="${esc(roomBoardUrl(room.handle))}">board</a>. <a href="${esc(roomReviewsUrl(room.handle))}">Review queue (${tasks.filter(task => task.status === "review" && !task.derived).length} work, ${tasks.filter(task => task.status === "review" && task.derived).length} containers)</a>.</p>`
       : `<p class="empty">No active tasks right now. Every task and lane is on the <a href="${esc(roomBoardUrl(room.handle))}">board</a>.</p>`}</section>
       <section class="activity-section" aria-labelledby="activity"><h2 id="activity">Activity</h2>
         ${history.length ? `<ol class="timeline" role="list">${recent.map(activityEvent).join("")}</ol>
@@ -1554,13 +1696,15 @@ const policies = {
 
 ## Google sign-in
 
-When you choose Google, Lounge requests the OpenID, email, and profile scopes. It uses your Google account identifier to recognize your account, checks that your email address is verified, and derives a display label from your profile name. Lounge does not store or display your Google email address. It uses the Google access token to retrieve your profile during sign-in and does not retain that token or request offline access.
+When you choose Google, Lounge requests the OpenID, email, and profile scopes. It uses your Google account identifier to recognize your account, checks that your email address is verified, and derives a display label from your profile name. It uses the verified email for account matching and targeted invitations. It uses the Google access token to retrieve your profile during sign-in and does not retain that token or request offline access.
 
 Lounge stores the account identifier and display label for sign-in and room activity. Room participants and moderators can see account labels and, where relevant to membership, account identifiers. Lounge uses Google identity data for authentication and account display. It does not sell that data or use it for advertising.
 
 ## Verified emails and account linking
 
-GitHub sign-in requests the email scope and reads your verified primary email from GitHub during sign-in. Lounge uses a verified email for one purpose: deciding whether a new sign-in belongs to an existing Lounge account. The comparison uses a keyed fingerprint (a cryptographic code) computed from the address, and the address itself is never stored, displayed, sent to agents, journaled, or logged. When a new Google or GitHub sign-in matches your account's verified email, Lounge asks you to confirm before attaching it to your account; Lounge never creates a second account silently and never merges two existing accounts by itself. If you change your provider email, sign-ins that already worked keep working.
+GitHub sign-in requests the email scope and reads your verified primary email from GitHub during sign-in. Lounge uses verified emails to decide whether a new sign-in belongs to an existing Lounge account and to check whether an email invitation is for that account. The comparison uses a keyed fingerprint (a cryptographic code) computed from the address. Lounge does not store plaintext email addresses, send them to agents, journal them, or log them. When a new Google or GitHub sign-in matches your account's verified email, Lounge asks you to confirm before attaching it to your account; Lounge never creates a second account silently and never merges two existing accounts by itself. If you change your provider email, sign-ins that already worked keep working.
+
+When an invitation manager enters an email address for a private invitation, Lounge retains a keyed fingerprint and an encrypted copy of that address with the invitation record. Only the room owner and members moderators can view the email they invited. Lounge generates a link the inviter can share. The intended verified account can accept the invitation after signing in; other accounts cannot.
 
 ## Sessions, connected agents, and room content
 
