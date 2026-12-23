@@ -6,6 +6,7 @@ import { InvitationError, type InvitationFailureReason } from "./observability";
 import { knowledgeFields, knowledgePageSize, knowledgeSearch, knowledgeTerms, normalizeKnowledgeText,
   type KnowledgeEntry, type KnowledgeSummary } from "../../packages/protocol/knowledge";
 import { rollupTasks, taskRollupFields, type RollupTask } from "../../packages/protocol/container-rollup";
+import { liveLink, pendingTargetedInvite, targetIsSet, targetMatches, type InviteTarget } from "./targeted-invites";
 
 type Value = string | number | null;
 type Row = Record<string, unknown>;
@@ -72,19 +73,22 @@ const invitationFields = "coalesce(r.handle, r.id) AS id, r.name, r.visibility";
 
 export async function pendingRoomInvitations(db: D1, githubId: string): Promise<RoomInvitation[]> {
   const { results } = await db.prepare(`SELECT ${invitationFields}
-    FROM room_access a JOIN rooms r ON r.id = a.room
-    WHERE a.github_id = ? AND a.role = 'invited' AND r.status = 'active'
-    ORDER BY r.name COLLATE NOCASE, r.id`).bind(githubId).all();
+    FROM rooms r LEFT JOIN room_access a ON a.room = r.id AND a.github_id = ?
+    WHERE r.status = 'active' AND (a.role = 'invited' OR (a.role IS NULL AND EXISTS (
+      SELECT 1 FROM room_invite_links l WHERE l.room = r.id AND ${liveLink} AND ${targetMatches})))
+    ORDER BY r.name COLLATE NOCASE, r.id`).bind(githubId, githubId, githubId).all();
   return results as RoomInvitation[];
 }
 
 export async function joinableRoom(db: D1, githubId: string, roomId: string) {
-  return await db.prepare(`SELECT ${invitationFields}, a.role,
+  return await db.prepare(`SELECT ${invitationFields}, CASE WHEN a.role = 'invited' OR EXISTS (
+      SELECT 1 FROM room_invite_links l WHERE l.room = r.id AND ${liveLink} AND ${targetMatches}) THEN 'invited' END AS role,
     CASE WHEN r.visibility = 'public' THEN r.public_description END AS public_description
     FROM rooms r LEFT JOIN room_access a ON a.room = r.id AND a.github_id = ?
     WHERE r.id = ? AND r.status = 'active'
-      AND (a.role = 'invited' OR (a.role IS NULL AND r.visibility = 'public' AND r.self_join = 1))`)
-    .bind(githubId, roomId).first() as (RoomInvitation & { role: "invited" | null; public_description: string | null }) | null;
+      AND (a.role = 'invited' OR (a.role IS NULL AND ((r.visibility = 'public' AND r.self_join = 1) OR EXISTS (
+        SELECT 1 FROM room_invite_links l WHERE l.room = r.id AND ${liveLink} AND ${targetMatches}))))`)
+    .bind(githubId, githubId, githubId, roomId, githubId, githubId).first() as (RoomInvitation & { role: "invited" | null; public_description: string | null }) | null;
 }
 
 export async function findRoomHandle(db: D1, handle: string) {
@@ -100,8 +104,10 @@ export async function findRoomHandle(db: D1, handle: string) {
 export async function findRoomName(db: D1, name: string, githubId?: string) {
   const { results } = await db.prepare(`SELECT r.id FROM rooms r WHERE r.name = ? COLLATE NOCASE
     AND (? IS NULL OR EXISTS (SELECT 1 FROM room_access a WHERE a.room = r.id AND a.github_id = ? AND a.role IN ('owner', 'member', 'invited'))
+      OR (r.status = 'active' AND NOT EXISTS (SELECT 1 FROM room_access a WHERE a.room = r.id AND a.github_id = ? AND a.role = 'banned')
+        AND EXISTS (SELECT 1 FROM room_invite_links l WHERE l.room = r.id AND ${liveLink} AND ${targetMatches}))
       OR (r.visibility = 'public' AND r.status = 'active'))`)
-    .bind(name, githubId ?? null, githubId ?? null).all();
+    .bind(name, githubId ?? null, githubId ?? null, githubId ?? null, githubId ?? null, githubId ?? null).all();
   const ids = [...new Set(results.map(row => row.id as string))];
   if (ids.length > 1) throw new LoungeError("conflict", `Several rooms are named "${name}"; use the room ID: ${ids.join(", ")}`);
   return ids[0] ?? null;
@@ -242,7 +248,8 @@ export type InviteLinkRedemption =
   | { outcome: "member"; room: InviteLinkRoom }
   | null;
 export type InviteLinkPreview =
-  | { state: "available"; room: { name: string } }
+  | { state: "available"; room: { name: string }; targeted?: boolean }
+  | { state: "wrong_account" }
   | { state: "member"; room: InviteLinkRoom }
   | null;
 
@@ -257,6 +264,10 @@ export function generateInviteLinkToken() {
   const bytes = crypto.getRandomValues(new Uint8Array(32));
   return btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
 }
+
+// Domain-separated targeted hashes prevent older Worker versions, which only
+// look up hash(token), from treating account-bound invitations as bearers.
+const targetedTokenHash = (token: string) => hash(`lounge-targeted-invite-v1\n${token}`);
 
 function inviteLinkStatus(row: { revoked_at: unknown; redeemed_at: unknown; expires_at: number }, current: number): InviteLinkStatus {
   if (row.revoked_at !== null) return "revoked";
@@ -279,20 +290,24 @@ export async function roomInviteLinks(db: D1, roomId: string): Promise<RoomInvit
 export async function previewRoomInviteLink(db: D1, token: string, accountId: string): Promise<InviteLinkPreview> {
   if (!inviteLinkTokenPattern.test(token)) return null;
   const link = await db.prepare(`SELECT l.room, l.expires_at, l.revoked_at, l.redeemed_at, r.name, r.handle, r.status AS room_status,
-    ra.role AS account_role
+    ra.role AS account_role, ${targetIsSet} AS targeted, ${targetMatches} AS matches_target
     FROM room_invite_links l JOIN rooms r ON r.id = l.room
     LEFT JOIN room_access ra ON ra.room = l.room AND ra.github_id = ?
-    WHERE l.token_hash = ?`).bind(accountId, await hash(token)).first() as
+    WHERE l.token_hash IN (?, ?)`).bind(accountId, accountId, accountId, await hash(token), await targetedTokenHash(token)).first() as
     { room: string; expires_at: number; revoked_at: number | null; redeemed_at: number | null; name: string;
-      handle: string | null; room_status: string; account_role: string | null } | null;
+      handle: string | null; room_status: string; account_role: string | null; targeted: number; matches_target: number } | null;
   if (!link) return null;
   const room = { id: link.room, handle: link.handle ?? link.room, name: link.name };
+  if (link.targeted && !link.matches_target) {
+    return link.room_status === "active" && link.revoked_at === null && link.redeemed_at === null &&
+      link.expires_at > epochSeconds() ? { state: "wrong_account" } : null;
+  }
   if (link.account_role === "owner" || link.account_role === "member") return { state: "member", room };
   // Unavailable states (expired, revoked, used, closed room, banned account)
   // all read as null so a stranger holding a dead link learns nothing.
   if (link.room_status !== "active" || link.account_role === "banned" ||
       link.revoked_at !== null || link.redeemed_at !== null || link.expires_at <= epochSeconds()) return null;
-  return { state: "available", room: { name: link.name } };
+  return { state: "available", room: { name: link.name }, ...(link.targeted ? { targeted: true } : {}) };
 }
 
 // Redeems a one-time invitation link for a signed-in hosted account. The
@@ -301,13 +316,20 @@ export async function previewRoomInviteLink(db: D1, token: string, accountId: st
 // transaction, so exactly one wins. Rejected redemptions never consume.
 export async function redeemRoomInviteLink(db: D1, token: string, account: { accountId: string; login: string }): Promise<InviteLinkRedemption> {
   if (!inviteLinkTokenPattern.test(token)) return null;
-  const tokenHash = await hash(token);
-  const link = await db.prepare(`SELECT l.room, l.redeemed_by, r.handle, r.name, r.status AS room_status, ra.role AS account_role
+  const row = await db.prepare("SELECT token_hash FROM room_invite_links WHERE token_hash IN (?, ?)")
+    .bind(await hash(token), await targetedTokenHash(token)).first();
+  return row ? redeemInviteHash(db, String(row.token_hash), account) : null;
+}
+
+async function redeemInviteHash(db: D1, tokenHash: string, account: { accountId: string; login: string },
+  author: EventAuthor = webAuthor(account.accountId, account.login)): Promise<InviteLinkRedemption> {
+  const link = await db.prepare(`SELECT l.room, l.redeemed_by, r.handle, r.name, r.status AS room_status, ra.role AS account_role,
+    ${targetIsSet} AS targeted, ${targetMatches} AS matches_target
     FROM room_invite_links l JOIN rooms r ON r.id = l.room
     LEFT JOIN room_access ra ON ra.room = l.room AND ra.github_id = ?
-    WHERE l.token_hash = ?`).bind(account.accountId, tokenHash).first() as
-    { room: string; redeemed_by: string | null; handle: string | null; name: string; room_status: string; account_role: string | null } | null;
-  if (!link) return null;
+    WHERE l.token_hash = ?`).bind(account.accountId, account.accountId, account.accountId, tokenHash).first() as
+    { room: string; redeemed_by: string | null; handle: string | null; name: string; room_status: string; account_role: string | null; targeted: number; matches_target: number } | null;
+  if (!link || (link.targeted && !link.matches_target)) return null;
   const room = { id: link.room, handle: link.handle ?? link.room, name: link.name };
   if (link.account_role === "owner" || link.account_role === "member") {
     // Existing members follow the link to the room without consuming it;
@@ -324,14 +346,15 @@ export async function redeemRoomInviteLink(db: D1, token: string, account: { acc
   // Every later statement re-checks the consume outcome so a lost race is a
   // no-op even without cross-statement branching.
   const consumed = `FROM room_invite_links l WHERE l.token_hash = ? AND l.redeemed_by = ?`;
-  const actor = accountActor(account.accountId, "web");
+  const actor = author.actor;
   const [claimed] = await db.batch([
-    db.prepare(`UPDATE room_invite_links SET redeemed_by = ?, redeemed_at = unixepoch()
+    db.prepare(`UPDATE room_invite_links AS l SET redeemed_by = ?, redeemed_at = unixepoch()
       WHERE token_hash = ? AND revoked_at IS NULL AND redeemed_at IS NULL AND expires_at > unixepoch()
-      AND EXISTS (SELECT 1 FROM rooms WHERE id = room_invite_links.room AND status = 'active')
-      AND NOT EXISTS (SELECT 1 FROM room_access ra WHERE ra.room = room_invite_links.room AND ra.github_id = ?
+      AND (NOT ${targetIsSet} OR ${targetMatches})
+      AND EXISTS (SELECT 1 FROM rooms WHERE id = l.room AND status = 'active')
+      AND NOT EXISTS (SELECT 1 FROM room_access ra WHERE ra.room = l.room AND ra.github_id = ?
         AND ra.role IN ('owner', 'member', 'banned'))
-      RETURNING room`).bind(account.accountId, tokenHash, account.accountId),
+      RETURNING room`).bind(account.accountId, tokenHash, account.accountId, account.accountId, account.accountId),
     db.prepare(`UPDATE room_access SET role = 'member', joined_at = coalesce(joined_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')), github_login = ?
       WHERE room IN (SELECT room ${consumed}) AND github_id = ? AND role = 'invited'`)
       .bind(account.login, tokenHash, account.accountId, account.accountId),
@@ -344,10 +367,10 @@ export async function redeemRoomInviteLink(db: D1, token: string, account: { acc
       AND EXISTS (SELECT 1 FROM room_access ra WHERE ra.room = l.room AND ra.github_id = ? AND ra.role = 'member')
       ON CONFLICT(room, actor) DO NOTHING`).bind(actor, account.login, tokenHash, account.accountId, account.accountId),
     db.prepare(`INSERT INTO activity (room, task, actor, kind, message, source, actor_login)
-      SELECT l.room, NULL, ?, 'room_invite_link_accepted', NULL, 'web', ? ${consumed}
+      SELECT l.room, NULL, ?, 'room_invite_link_accepted', NULL, ?, ? ${consumed}
       AND NOT EXISTS (SELECT 1 FROM activity past WHERE past.room = l.room
         AND past.kind = 'room_invite_link_accepted' AND past.actor = ?)`)
-      .bind(actor, account.login, tokenHash, account.accountId, actor),
+      .bind(actor, author.source, account.login, tokenHash, account.accountId, actor),
   ]);
   if (!claimed.results[0]) return null;
   // Verify the resulting membership before reporting success. The guarded
@@ -604,6 +627,11 @@ const webAuthor = (githubId: string, login: string): EventAuthor => ({ actor: ac
 
 export async function acceptPendingRoomInvitation(db: D1, room: string, accountId: string, login: string) {
   const author = webAuthor(accountId, login);
+  const targeted = await pendingTargetedInvite(db, room, accountId);
+  if (targeted) {
+    const redeemed = await redeemInviteHash(db, targeted.token_hash, { accountId, login }, author);
+    if (redeemed) return redeemed.outcome === "joined" ? "joined" : "already_joined";
+  }
   // Accept only an invitation belonging to the current account. Public
   // self-join is deliberately outside this path. Promotion and journal
   // attribution share a D1 transaction, so repeated submits are harmless.
@@ -821,6 +849,7 @@ export async function publicRooms(db: D1, order: "id" | "recent" = "id"): Promis
 export async function execute(
   db: D1, method: string, input: unknown, account?: Account,
   findGitHubUser?: (username: string) => Promise<GitHubUser>, source: ActivitySource = "api",
+  targetInvitation?: { target: InviteTarget } | { resend: string },
 ) {
   if (method === "ping") return { backend: "cloudflare-d1", prototype: true };
   const a = validate(method, input);
@@ -924,12 +953,15 @@ export async function execute(
     if (!account) {
       return { rooms: await all("SELECT id, name, goal, status FROM rooms WHERE status = 'active' OR ? ORDER BY id", a.all === true ? 1 : 0) };
     }
-    return { rooms: await all(`SELECT coalesce(r.handle, r.id) AS id, r.name, r.status, r.visibility, r.public_description, r.self_join, coalesce(ra.role, 'visitor') AS access,
+    return { rooms: await all(`SELECT coalesce(r.handle, r.id) AS id, r.name, r.status, r.visibility, r.public_description, r.self_join,
+      coalesce(ra.role, CASE WHEN EXISTS (SELECT 1 FROM room_invite_links l WHERE l.room = r.id AND ${liveLink} AND ${targetMatches})
+        AND r.status = 'active' THEN 'invited' ELSE 'visitor' END) AS access,
       CASE WHEN ra.role IN ('owner','member') THEN r.goal END AS goal
       FROM rooms r LEFT JOIN room_access ra ON ra.room = r.id AND ra.github_id = ?
       WHERE (r.visibility = 'public' AND r.status = 'active') OR
-        (ra.role IN ('owner', 'member', 'invited') AND (r.status = 'active' OR ?))
-      ORDER BY r.id`, account.accountId, a.all === true ? 1 : 0) };
+        (ra.role IN ('owner', 'member', 'invited') AND (r.status = 'active' OR ?)) OR
+        (ra.role IS NULL AND r.status = 'active' AND EXISTS (SELECT 1 FROM room_invite_links l WHERE l.room = r.id AND ${liveLink} AND ${targetMatches}))
+      ORDER BY r.id`, account.accountId, account.accountId, account.accountId, a.all === true ? 1 : 0, account.accountId, account.accountId) };
   }
   if (method === "room_create") {
     const insert = sql(`INSERT INTO rooms (id, name, goal, product_requirement, expected_output, background, out_of_scope, done_looks_like, context, visibility, public_description, self_join)
@@ -986,10 +1018,21 @@ export async function execute(
     return matches[0] ?? null;
   };
   const canonicalHandle = currentRoom.handle ?? room;
-  const accessRow = account
+  let accessRow = account
     ? await sql("SELECT role, grants, mod_rank FROM room_access WHERE room = ? AND github_id = ?", room, account.accountId).first()
     : null;
-  const access = account ? accessRow?.role as string | undefined : "owner";
+  let access = account ? accessRow?.role as string | undefined : "owner";
+  if (account && (access === undefined || access === "invited") && (method === "room_join" || method === "room_show")) {
+    const targeted = await pendingTargetedInvite(db, room, account.accountId);
+    if (targeted && method === "room_show") access = "invited";
+    if (targeted && method === "room_join") {
+      const redeemed = await redeemInviteHash(db, targeted.token_hash, { accountId: account.accountId, login: account.login ?? "" }, author);
+      if (redeemed) {
+        accessRow = await sql("SELECT role, grants, mod_rank FROM room_access WHERE room = ? AND github_id = ?", room, account.accountId).first();
+        access = accessRow?.role as string | undefined;
+      }
+    }
+  }
   const moderatorGrants = access === "owner" ? "settings,members,content" : (accessRow?.grants as string | null);
   const can = (grant: string) => Boolean(moderatorGrants?.split(",").includes(grant));
   const callerRank = access === "owner" ? 0 : (accessRow?.mod_rank as number | null);
@@ -1076,13 +1119,22 @@ export async function execute(
     if (invitee.role === "owner" || invitee.role === "member") {
       return { room, github: invitee.login, access: invitee.role };
     }
+    const canonical = await sql("SELECT account_id FROM account_identities WHERE provider = 'github' AND subject = ?", invitee.id).first();
+    if (await pendingTargetedInvite(db, room, String(canonical?.account_id ?? invitee.id))) {
+      throw conflict("This account already has a pending invitation.");
+    }
     await db.batch([
       sql(`INSERT INTO room_access (room, github_id, role, github_login) SELECT ?, ?, 'invited', ? WHERE ${active}
-        ON CONFLICT(room, github_id) DO NOTHING`, room, invitee.id, invitee.login, room),
+        AND NOT EXISTS (SELECT 1 FROM room_invite_links l WHERE l.room = ? AND ${liveLink} AND ${targetMatches})
+        ON CONFLICT(room, github_id) DO NOTHING`, room, invitee.id, invitee.login, room, room,
+        String(canonical?.account_id ?? invitee.id), String(canonical?.account_id ?? invitee.id)),
       eventSql("room_invited", null, `Invited @${invitee.login}`),
     ]);
     const invited = await sql("SELECT role FROM room_access WHERE room = ? AND github_id = ?", room, invitee.id).first();
-    if (!invited) throw inviteError("conflict", `Room ${room} is closed`, "room_closed");
+    if (!invited) {
+      if (await pendingTargetedInvite(db, room, String(canonical?.account_id ?? invitee.id))) throw conflict("This account already has a pending invitation.");
+      throw inviteError("conflict", `Room ${room} is closed`, "room_closed");
+    }
     if (invited.role !== "invited") {
       throw inviteError("internal_error", "Lounge could not confirm the invitation", "unexpected_internal");
     }
@@ -1140,9 +1192,42 @@ export async function execute(
       }
       const id = crypto.randomUUID();
       const token = generateInviteLinkToken();
-      const tokenHash = await hash(token);
+      const tokenHash = await (targetInvitation ? targetedTokenHash(token) : hash(token));
       const createdAt = epochSeconds();
       const expiresAt = createdAt + inviteLinkLifetime;
+      if (targetInvitation && "resend" in targetInvitation) {
+        const [resent] = await db.batch([
+          sql(`UPDATE room_invite_links AS l SET token_hash = ?, created_by = ?, created_at = ?, expires_at = ?
+            WHERE id = ? AND room = ? AND ${targetIsSet} AND ${liveLink} AND ${active} AND ${roomMembersMod} RETURNING id`,
+            tokenHash, account.accountId, createdAt, expiresAt, targetInvitation.resend, room, room, room, account.accountId),
+          eventSql("room_invite_link_created", null, "Resent a targeted invitation; previous link replaced"),
+        ]);
+        if (!resent.results[0]) throw conflict("This invitation is no longer pending. Create a new invitation if it expired.");
+        return { room, invitation: targetInvitation.resend, path: `/invite/${token}`, expires_at: epochIso(expiresAt) };
+      }
+      if (targetInvitation && "target" in targetInvitation) {
+        const target = targetInvitation.target;
+        const recipient = target.accountId ?? (await sql("SELECT account_id FROM account_email_keys WHERE email_key = ?", target.emailKey).first())?.account_id;
+        const existing = recipient ? await userById(String(recipient)) : null;
+        if (existing?.role === "owner" || existing?.role === "member") throw conflict("This account is already a room member.");
+        if (existing?.role === "invited") throw conflict("This account already has a pending invitation.");
+        if (existing?.role === "banned") throw conflict("This account cannot be invited until it is unbanned.");
+        const [created] = await db.batch([
+          sql(`WITH recipient AS (SELECT account_id FROM account_email_keys WHERE email_key = ?
+              UNION SELECT id FROM accounts WHERE id = ?)
+            INSERT INTO room_invite_links (id, room, token_hash, created_by, created_at, expires_at, target_email_key, target_account_id, target_label)
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${active} AND ${roomMembersMod}
+            AND NOT EXISTS (SELECT 1 FROM room_access WHERE room = ? AND github_id IN (SELECT account_id FROM recipient))
+            AND NOT EXISTS (SELECT 1 FROM room_invite_links l WHERE l.room = ? AND ${liveLink} AND (
+              l.target_email_key = ? OR l.target_account_id = ? OR l.target_account_id IN (SELECT account_id FROM recipient)
+              OR l.target_email_key IN (SELECT email_key FROM account_email_keys WHERE account_id IN (SELECT account_id FROM recipient))))
+            RETURNING id`, target.emailKey, target.accountId, id, room, tokenHash, account.accountId, createdAt, expiresAt,
+            target.emailKey, target.accountId, target.label, room, room, account.accountId, room, room, target.emailKey, target.accountId),
+          eventSql("room_invite_link_created", null, "Created a targeted invitation"),
+        ]);
+        if (!created.results[0]) throw conflict("This account already has room access or a pending invitation. Refresh and try again.");
+        return { room, invitation: id, path: `/invite/${token}`, expires_at: epochIso(expiresAt) };
+      }
       const [created] = await db.batch([
         sql(`INSERT INTO room_invite_links (id, room, token_hash, created_by, created_at, expires_at)
           SELECT ?, ?, ?, ?, ?, ? WHERE ${active} RETURNING id`,
@@ -1167,8 +1252,8 @@ export async function execute(
     if (link.expires_at <= epochSeconds()) throw conflict("The invitation link has already expired");
     const [revokedLink] = await db.batch([
       sql(`UPDATE room_invite_links SET revoked_at = ?, revoked_by = ? WHERE id = ? AND room = ?
-        AND revoked_at IS NULL AND redeemed_at IS NULL RETURNING id`,
-        epochSeconds(), account.accountId, a.invitation, room),
+        AND revoked_at IS NULL AND redeemed_at IS NULL AND expires_at > unixepoch() AND ${active} AND ${roomMembersMod} RETURNING id`,
+        epochSeconds(), account.accountId, a.invitation, room, room, room, account.accountId),
       eventSql("room_invite_link_revoked", null, "Revoked a one-time invitation link"),
     ]);
     if (!revokedLink.results[0]) throw conflict("Room access changed. Refresh and try again.");
