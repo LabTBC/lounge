@@ -1,4 +1,4 @@
-import { LoungeError, validate } from "../../packages/protocol";
+import { LoungeError, normalizeTaskTags, validate } from "../../packages/protocol";
 import { accountActor, accountActorGlob, accountActorPrefix, hash } from "./auth";
 import { missingBriefAnswers } from "../../packages/protocol/brief";
 import { parseBrief } from "../../packages/protocol/brief";
@@ -132,7 +132,7 @@ export async function memberRoomDetail(db: D1, githubId: string, roomId: string,
   // The overview lists root tickets in development; a root's children are
   // summarised by childCounts so a parent never looks finished while a
   // child underneath is still open, blocked, or in review.
-  const [room, tasks, openTasks, projects, people, participants, events, tree, briefCheck] = await db.batch([
+  const [room, tasks, openTasks, projects, people, participants, events, tree, briefCheck, statEvents] = await db.batch([
     db.prepare(`SELECT ${memberFields} ${joinedRooms} AND r.id = ?`).bind(githubId, roomId),
     db.prepare(`SELECT t.id, t.title, t.status, t.project_id, t.owner, t.parent_id, m.name AS owner_name
       FROM tasks t
@@ -159,6 +159,10 @@ export async function memberRoomDetail(db: D1, githubId: string, roomId: string,
       activity.created_at, activity.source
       FROM activity WHERE activity.room IN (${allowedRoom}) AND activity.kind = 'brief_check'
       AND activity.actor GLOB ? ORDER BY activity.id DESC LIMIT 1`).bind(githubId, roomId, accountActorGlob(githubId)),
+    db.prepare(`SELECT activity.actor, activity.kind, activity.task, members.name AS participant_name
+      FROM activity LEFT JOIN members ON members.room = activity.room AND members.actor = activity.actor
+      WHERE activity.room IN (${allowedRoom}) AND activity.kind IN ('task_claimed', 'task_taken_over', 'task_complete', 'task_changes_requested', 'task_blocked')
+      ORDER BY activity.id`).bind(githubId, roomId),
   ]);
   const details = room.results[0] as MemberRoom | undefined;
   if (!details) return null;
@@ -170,10 +174,40 @@ export async function memberRoomDetail(db: D1, githubId: string, roomId: string,
       if (status !== "total" && n > 0) childCounts.push({ parent_id: id, status, n });
     }
   }
+  type Stat = { actor: string; name: string; picked_up: number; one_shot_acceptances: number; rejections_for_rework: number; completed: number; blocked: number };
+  const stats = new Map<string, Stat>();
+  const owners = new Map<string, string>();
+  const firstReview = new Set<string>();
+  for (const row of statEvents.results) {
+    const actor = String(row.actor);
+    const name = String(row.participant_name ?? actor);
+    const stat = stats.get(actor) ?? { actor, name, picked_up: 0, one_shot_acceptances: 0, rejections_for_rework: 0, completed: 0, blocked: 0 };
+    stat.name = name;
+    if (row.kind === "task_claimed" || row.kind === "task_taken_over") {
+      stat.picked_up++;
+      if (row.task) owners.set(String(row.task), actor);
+    } else if (row.kind === "task_complete" || row.kind === "task_changes_requested") {
+      const task = String(row.task ?? "");
+      const owner = owners.get(task);
+      if (owner && !firstReview.has(task)) {
+        const ownerStat = stats.get(owner) ?? { actor: owner, name: owner, picked_up: 0, one_shot_acceptances: 0, rejections_for_rework: 0, completed: 0, blocked: 0 };
+        if (row.kind === "task_complete") ownerStat.one_shot_acceptances++;
+        else ownerStat.rejections_for_rework++;
+        stats.set(owner, ownerStat);
+        firstReview.add(task);
+      }
+      if (owner && row.kind === "task_complete") stats.get(owner)!.completed++;
+    } else if (row.kind === "task_blocked") {
+      const owner = owners.get(String(row.task ?? ""));
+      if (owner) stats.get(owner)!.blocked++;
+    }
+    stats.set(actor, stat);
+  }
+  const modelStats = [...stats.values()].sort((a, b) => b.picked_up - a.picked_up || a.name.localeCompare(b.name));
   return {
     room: details, tasks: (tasks.results as RoomOverviewTask[]).map(task => ({ ...task, ...taskRollupFields(rollups.get(task.id)!) })), openTasks: openTasks.results as RoomOverviewTask[],
     projects: projects.results as RoomProject[], people: people.results as RoomPerson[],
-    participants: participants.results as RoomParticipant[], history,
+    participants: participants.results as RoomParticipant[], history, modelStats,
     childCounts,
     briefCheck: (briefCheck.results[0] as RoomEvent | undefined) ?? null,
     older: events.results.length > pageSize ? history.at(-1)!.id : null,
@@ -329,7 +363,7 @@ export async function redeemRoomInviteLink(db: D1, token: string, account: { acc
 export type MemberRoomDetail = NonNullable<Awaited<ReturnType<typeof memberRoomDetail>>>;
 
 export type RoomProject = { id: string; name: string; status: string };
-type BoardTask = RoomTask & { id: string; project_id: string | null; owner_name: string | null; parent_id: string | null; is_container: number };
+type BoardTask = RoomTask & { id: string; project_id: string | null; owner_name: string | null; parent_id: string | null; is_container: number; tags: string[] };
 export type RoomOverviewTask = { id: string; title: string; status: string; project_id: string | null; owner: string | null; owner_name: string | null; parent_id: string | null };
 export type RoomTaskChildCount = { parent_id: string; status: string; n: number };
 
@@ -348,14 +382,23 @@ export async function memberRoomTask(db: D1, githubId: string, roomId: string, t
     WHERE t.room IN (${allowedRoom}) AND t.id = ? AND (? = 1 OR t.archived = 0)`)
     .bind(githubId, roomId, taskId, moderator).first() as (RoomTask & { id: string; project: string | null; owner_name: string | null; submission_id: number | null; submission: string | null; parent_id: string | null; is_container: number }) | null;
   if (!task) return null;
-  const [history, projects, tree] = await db.batch([
+  const [history, projects, tree, taskTags, creators] = await db.batch([
     db.prepare(`SELECT id, actor, actor_login, kind, message, created_at, source FROM activity
       WHERE room = ? AND task = ? ORDER BY id`).bind(roomId, taskId),
     db.prepare(`SELECT id, name FROM room_projects WHERE room = ? AND status = 'active' ORDER BY name`).bind(roomId),
     memberRoomTree(db, githubId, roomId),
+    db.prepare("SELECT tag FROM task_tags WHERE room = ? AND task = ? ORDER BY tag").bind(roomId, taskId),
+    db.prepare("SELECT actor FROM activity WHERE room = ? AND task = ? AND kind = 'task_created' ORDER BY id LIMIT 1").bind(roomId, taskId),
   ]);
-  const rollup = taskRollupFields(rollupTasks(tree.results as RollupTask[]).get(task.id)!);
-  return { ...task, ...rollup, canReview: rollup.review_ready && Boolean(access && ["owner", "member"].includes(access.role)), canStatus: !task.is_container && contentModerator(access), viewer_actor: accountActor(githubId, "web"),
+  const roomTree = tree.results as RollupTask[];
+  const roomRollups = rollupTasks(roomTree);
+  const rollup = taskRollupFields(roomRollups.get(task.id)!);
+  const reviewBlockers = roomTree.filter(child => child.parent_id === task.id && (child.archived || roomRollups.get(child.id)?.effectiveStatus !== "complete")).map(child => child.id);
+  const viewerActor = accountActor(githubId, "web");
+  const creator = creators.results[0];
+  const canEdit = contentModerator(access) || (task.status === "in_progress" && task.owner === viewerActor) ||
+    (task.status === "open" && !task.owner && creator?.actor === viewerActor);
+  return { ...task, ...rollup, reviewBlockers, tags: taskTags.results.map(row => (row as { tag: string }).tag), canEdit, canReview: rollup.review_ready && Boolean(access && ["owner", "member"].includes(access.role)), canStatus: !task.is_container && contentModerator(access), viewer_actor: viewerActor,
     projects: projects.results as { id: string; name: string }[], history: history.results as RoomEvent[] };
 }
 
@@ -368,13 +411,61 @@ export async function reviewRoomTask(db: D1, githubId: string, login: string, ro
       AND EXISTS (SELECT 1 FROM activity a WHERE a.id = ? AND a.room = tasks.room AND a.task = tasks.id AND a.kind = 'task_review' AND a.actor <> ?)
       AND NOT EXISTS (SELECT 1 FROM activity newer WHERE newer.room = tasks.room AND newer.task = tasks.id
         AND newer.kind = 'task_review' AND newer.id > ?)
-      AND (? = 'open' AND is_container = 0 OR NOT EXISTS (SELECT 1 FROM tasks child WHERE child.room = tasks.room AND child.parent_id = tasks.id AND (child.status <> 'complete' OR child.archived = 1)))
+      AND (? = 'open' AND is_container = 0 OR NOT EXISTS (SELECT 1 FROM tasks child WHERE child.room = tasks.room AND child.parent_id = tasks.id AND ${incompleteChild}))
       AND EXISTS (SELECT 1 FROM rooms WHERE id = ? AND status = 'active')
       AND ${accountMember} RETURNING *`)
       .bind(decision, roomId, taskId, submission, author.actor, submission, decision, roomId, roomId, githubId),
     eventStatement(db, roomId, author, kind, taskId, message),
   ]);
-  return updated.results[0] ?? null;
+  const reviewed = updated.results[0];
+  if (reviewed && decision === "complete") await autoSubmitParent(db, roomId, reviewed.parent_id as string | null);
+  if (reviewed && decision === "open") await reopenTaskAncestors(db, roomId, taskId, "reopened");
+  return reviewed ?? null;
+}
+
+// Match the roll-up's final approval guard, including nested containers.
+const incompleteChild = `(child.status <> 'complete' OR child.archived = 1 OR (child.is_container = 1 AND coalesce((SELECT status FROM container_status_journal WHERE task = child.id), 'open') <> 'complete'))`;
+
+async function autoSubmitParent(db: D1, room: string, parentId: string | null, noteWorkParent = true) {
+  if (!parentId) return;
+  const eligible = `room = ? AND id = ? AND status IN ('open', 'in_progress') AND archived = 0
+    AND EXISTS (SELECT 1 FROM rooms WHERE id = tasks.room AND status = 'active')
+    AND EXISTS (SELECT 1 FROM tasks child WHERE child.room = tasks.room AND child.parent_id = tasks.id)
+    AND NOT EXISTS (SELECT 1 FROM tasks child WHERE child.room = tasks.room AND child.parent_id = tasks.id AND ${incompleteChild})`;
+  const childCount = `(SELECT count(*) FROM tasks WHERE room = ? AND parent_id = ?)`;
+  await db.batch([
+    db.prepare(`UPDATE tasks SET status = 'review', owner = NULL WHERE ${eligible} AND is_container = 1 RETURNING id`).bind(room, parentId),
+    db.prepare(`INSERT INTO activity (room, task, actor, kind, message, source, actor_login)
+      SELECT ?, ?, 'system', 'task_review', 'Summary: All ' || ${childCount} || ' children complete; validation: child count by status: ' || ${childCount} || ' complete, 0 open', 'api', NULL WHERE changes() > 0`)
+      .bind(room, parentId, room, parentId, room, parentId),
+    db.prepare(`INSERT INTO activity (room, task, actor, kind, message, source, actor_login)
+      SELECT ?, ?, 'system', 'task_auto_review', 'All ' || ${childCount} || ' children complete: ' || (SELECT group_concat(id || ' ' || title, ', ') FROM tasks WHERE room = ? AND parent_id = ?), 'api', NULL WHERE changes() > 0`)
+      .bind(room, parentId, room, parentId, room, parentId),
+    ...(noteWorkParent ? [db.prepare(`INSERT INTO activity (room, task, actor, kind, message, source, actor_login)
+      SELECT ?, ?, 'system', 'task_note', 'All children complete. Submit for review when your own work is done.', 'api', NULL
+      WHERE EXISTS (SELECT 1 FROM tasks WHERE ${eligible} AND is_container = 0)`).bind(room, parentId, room, parentId)] : []),
+  ]);
+}
+
+async function reopenTaskAncestors(db: D1, room: string, childId: string, causeNote: string) {
+  const ancestors = `WITH RECURSIVE ancestors(id, parent_id) AS (
+    SELECT p.id, p.parent_id FROM tasks t JOIN tasks p ON p.id = t.parent_id AND p.room = t.room WHERE t.room = ? AND t.id = ?
+    UNION SELECT p.id, p.parent_id FROM ancestors a JOIN tasks p ON p.id = a.parent_id AND p.room = ?
+  ) SELECT id FROM ancestors`;
+  const condition = `room = ? AND id IN (${ancestors}) AND status IN ('review', 'complete') AND archived = 0`;
+  await db.batch([
+    db.prepare(`INSERT INTO activity (room, task, actor, kind, message, source, actor_login)
+      SELECT room, id, 'system', 'task_reopened_by_child', ?, 'api', NULL FROM tasks WHERE ${condition}`)
+      .bind(`Reopened because child ${childId} ${causeNote}`, room, room, childId, room),
+    db.prepare(`UPDATE tasks SET status = CASE WHEN is_container = 1 OR status = 'review' THEN 'in_progress' ELSE 'open' END, owner = NULL WHERE ${condition}`)
+      .bind(room, room, childId, room),
+  ]);
+}
+
+async function autoSubmitAfterRestore(db: D1, room: string, rows: Row[]) {
+  if (!rows.length) return;
+  for (const restored of [...rows].reverse()) if (restored.is_container) await autoSubmitParent(db, room, restored.id as string, false);
+  await autoSubmitParent(db, room, rows[0].parent_id as string | null, false);
 }
 
 export async function noteRoomTask(db: D1, githubId: string, login: string, room: string, task: string, message: string) {
@@ -387,7 +478,7 @@ export async function noteRoomTask(db: D1, githubId: string, login: string, room
 
 export async function memberRoomBoard(db: D1, githubId: string, roomId: string, project: string | null) {
   const moderator = contentModerator(await memberAccess(db, githubId, roomId)) ? 1 : 0;
-  const [room, projects, tasks, tree] = await db.batch([
+  const [room, projects, tasks, tree, tagRows] = await db.batch([
     db.prepare(`SELECT ${memberFields} ${joinedRooms} AND r.id = ?`).bind(githubId, roomId),
     memberProjects(db, githubId, roomId, moderator),
     db.prepare(`SELECT t.id, t.title, t.description, t.status, t.owner, t.project_id, t.archived, t.parent_id, t.is_container,
@@ -399,11 +490,18 @@ export async function memberRoomBoard(db: D1, githubId: string, roomId: string, 
           EXISTS (SELECT 1 FROM room_projects p WHERE p.id = t.project_id AND p.status = 'active'))
       ORDER BY t.rowid`).bind(githubId, roomId, moderator),
     memberRoomTree(db, githubId, roomId),
+    db.prepare(`SELECT task, tag FROM task_tags WHERE room IN (${allowedRoom}) ORDER BY tag`).bind(githubId, roomId),
   ]);
   const details = room.results[0] as MemberRoom | undefined;
   if (!details) return null;
   const rollups = rollupTasks(tree.results as RollupTask[]);
-  const allTasks = (tasks.results as BoardTask[]).map(task => ({ ...task, ...taskRollupFields(rollups.get(task.id)!) }));
+  const tags = new Map<string, string[]>();
+  for (const row of tagRows.results as { task: string; tag: string }[]) {
+    const values = tags.get(row.task) ?? [];
+    values.push(row.tag);
+    tags.set(row.task, values);
+  }
+  const allTasks = (tasks.results as BoardTask[]).map(task => ({ ...task, ...taskRollupFields(rollups.get(task.id)!), tags: tags.get(task.id) ?? [] }));
   return { room: details, projects: projects.results as RoomProject[], allTasks,
     tasks: allTasks.filter(task => project === null || (task.project_id ?? "") === project) };
 }
@@ -451,6 +549,27 @@ const roomSettingsMod = `EXISTS (SELECT 1 FROM room_access ra WHERE ra.room = ? 
 const actorMember = "EXISTS (SELECT 1 FROM members WHERE room = ? AND actor = ?)";
 const projectInRoom = "(? IS NULL OR EXISTS (SELECT 1 FROM room_projects WHERE id = ? AND room = ?))";
 const webAuthor = (githubId: string, login: string): EventAuthor => ({ actor: accountActor(githubId, "web"), login, source: "web" });
+
+export async function acceptPendingRoomInvitation(db: D1, room: string, accountId: string, login: string) {
+  const author = webAuthor(accountId, login);
+  // Accept only an invitation belonging to the current account. Public
+  // self-join is deliberately outside this path. Promotion and journal
+  // attribution share a D1 transaction, so repeated submits are harmless.
+  const [promoted, , , access] = await db.batch([
+    db.prepare(`UPDATE room_access SET role = 'member', github_login = ?,
+      joined_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+      WHERE room = ? AND github_id = ? AND role = 'invited' AND ${activeRoom} RETURNING room`)
+      .bind(login, room, accountId, room),
+    eventStatement(db, room, author, "room_joined", null, null),
+    db.prepare(`INSERT INTO members (room, actor, name)
+      SELECT ?, ?, ? WHERE changes() > 0 AND ${accountMember}
+      ON CONFLICT(room, actor) DO NOTHING`).bind(room, author.actor, login, room, accountId),
+    db.prepare("SELECT role FROM room_access WHERE room = ? AND github_id = ?").bind(room, accountId),
+  ]);
+  if (promoted.results[0]) return "joined";
+  const role = access.results[0]?.role;
+  return role === "owner" || role === "member" ? "already_joined" : "unavailable";
+}
 
 export async function createRoomProject(db: D1, room: string, githubId: string, login: string, name: string) {
   const id = crypto.randomUUID();
@@ -548,7 +667,12 @@ export async function setBoardTaskStatus(db: D1, room: string, githubId: string,
     statements.push(eventStatement(db, room, author, kind, task, note));
   }
   const results = await db.batch(statements);
-  return results[1].results[0] ?? null;
+  const updated = results[1].results[0];
+  if (updated && status === "complete" && current.status !== "complete") await autoSubmitParent(db, room, updated.parent_id as string | null);
+  if (updated && ["review", "complete"].includes(current.status) && status !== current.status && status !== "complete") {
+    await reopenTaskAncestors(db, room, task, "reopened");
+  }
+  return updated ?? null;
 }
 
 export async function unblockBoardTask(db: D1, room: string, githubId: string, login: string, task: string, message: string) {
@@ -629,6 +753,7 @@ export async function restoreBoardTask(db: D1, room: string, githubId: string, l
   const results = await db.batch([...updates,
     eventStatement(db, room, webAuthor(githubId, login), "task_restored", task, descendants.length ? `Restored ${descendants.length} descendant(s)` : null),
   ]);
+  if (results[0].results[0]) await autoSubmitAfterRestore(db, room, results.slice(0, updates.length).flatMap(result => result.results));
   return results[0].results[0] ?? null;
 }
 
@@ -676,7 +801,6 @@ export async function execute(
 
   // Nested tickets (design docs/nested-tickets.md). All tree walking here is
   // iterative, with an explicit stack and a visited set, never recursion.
-  const OPEN_STATUSES = ["open", "in_progress", "review", "blocked"];
   type TaskRow = Record<string, any>;
   const taskById = (id: string) => sql("SELECT * FROM tasks WHERE room = ? AND id = ?", room, id).first() as Promise<TaskRow | null>;
   const childrenOf = (parentId: string) => all("SELECT * FROM tasks WHERE room = ? AND parent_id = ? ORDER BY rowid", room, parentId) as Promise<TaskRow[]>;
@@ -715,49 +839,7 @@ export async function execute(
     return [...ancestors.reverse().map(t => t.title as string), row.title as string];
   }
   const roomTree = async () => await all("SELECT id, parent_id, status, archived, is_container FROM tasks WHERE room = ?", room) as RollupTask[];
-  async function systemEvent(kind: string, taskId: string | null, note: string | null) {
-    return sql(`INSERT INTO activity (room, task, actor, kind, message, source, actor_login)
-      VALUES (?, ?, 'system', ?, ?, 'api', NULL) RETURNING *`, room, taskId, kind, note).first();
-  }
-  async function reopenTicket(row: TaskRow, causeId: string, causeNote: string) {
-    if (row.status === "complete") {
-      await sql("UPDATE tasks SET status = 'open', owner = NULL WHERE room = ? AND id = ? AND status = 'complete' RETURNING *", room, row.id).first();
-      await systemEvent("task_reopened_by_child", row.id, `Reopened because child ${causeId} ${causeNote}`);
-      return true;
-    }
-    if (row.status === "review") {
-      await sql("UPDATE tasks SET status = 'in_progress' WHERE room = ? AND id = ? AND status = 'review' RETURNING *", room, row.id).first();
-      await systemEvent("task_reopened_by_child", row.id, `Reopened because child ${causeId} ${causeNote}`);
-      return true;
-    }
-    return false;
-  }
-  async function reopenAncestors(childRow: TaskRow, causeId: string, causeNote = "reopened") {
-    const reopened: string[] = [];
-    for (const ancestor of await ancestorsOf(childRow)) {
-      if (await reopenTicket(ancestor, causeId, causeNote)) reopened.push(ancestor.id);
-    }
-    return reopened;
-  }
-  async function checkAutoSubmit(parentId: string | null) {
-    if (!parentId) return null;
-    const parent = await taskById(parentId);
-    if (!parent || !["open", "in_progress"].includes(parent.status as string)) return null;
-    const kids = await childrenOf(parentId);
-    if (!kids.length) return null;
-    if (kids.some(k => OPEN_STATUSES.includes(k.status as string) || k.archived)) return null;
-    if (parent.is_container) {
-      const summary = `All ${kids.length} children complete`;
-      const evidence = `child count by status: ${kids.length} complete, 0 open`;
-      await sql("UPDATE tasks SET status = 'review', owner = NULL WHERE room = ? AND id = ? AND status IN ('open', 'in_progress') RETURNING *", room, parentId).first();
-      await sql(`INSERT INTO activity (room, task, actor, kind, message, source, actor_login)
-        VALUES (?, ?, 'system', 'task_review', ?, 'api', NULL) RETURNING *`, room, parentId, `Summary: ${summary}; validation: ${evidence}`).first();
-      await systemEvent("task_auto_review", parentId, `${summary}: ${kids.map(k => `${k.id} ${k.title}`).join(", ")}`);
-      return { autoSubmitted: true, parent: parentId };
-    }
-    await systemEvent("task_note", parentId, "All children complete. Submit for review when your own work is done.");
-    return { noted: true, parent: parentId };
-  }
+  const checkAutoSubmit = (parentId: string | null) => autoSubmitParent(db, room, parentId);
   async function validateParent(parentId: string | null | undefined, selfId?: string | null) {
     if (parentId === null || parentId === undefined) return null;
     const parent = await taskById(parentId);
@@ -772,11 +854,14 @@ export async function execute(
     }
     return parent;
   }
+  async function tagsFor(taskId: string) {
+    return (await all("SELECT tag FROM task_tags WHERE room = ? AND task = ? ORDER BY tag", room, taskId) as { tag: string }[]).map(row => row.tag);
+  }
   async function enrichTask(row: TaskRow, knownRollups?: ReturnType<typeof rollupTasks>) {
-    const [depth, path, children, rollups] = await Promise.all([
-      depthOf(row), pathOf(row), childrenOf(row.id), knownRollups ?? roomTree().then(rollupTasks),
+    const [depth, path, children, rollups, tags] = await Promise.all([
+      depthOf(row), pathOf(row), childrenOf(row.id), knownRollups ?? roomTree().then(rollupTasks), tagsFor(row.id),
     ]);
-    return { ...row, ...taskRollupFields(rollups.get(row.id)!), parent_id: row.parent_id ?? null, depth, is_container: Boolean(row.is_container), children: children.slice(0, 100).map(c => c.id), path };
+    return { ...row, ...taskRollupFields(rollups.get(row.id)!), tags, parent_id: row.parent_id ?? null, depth, is_container: Boolean(row.is_container), children: children.slice(0, 100).map(c => c.id), path };
   }
 
   if (method === "room_invitations") {
@@ -1148,11 +1233,12 @@ export async function execute(
       const rows = await all(`SELECT * FROM tasks WHERE room = ? AND (? = 1 OR archived = 0)
         AND (? IS NULL OR id IN (SELECT value FROM json_each(?))) AND (? IS NULL OR owner = ?) AND (? IS NULL OR project_id = ?)
         AND (? IS NULL OR instr(lower(title || ' ' || description), lower(?)) > 0)
+        AND (? IS NULL OR EXISTS (SELECT 1 FROM task_tags tt WHERE tt.room = tasks.room AND tt.task = tasks.id AND tt.tag = ?))
         ORDER BY rowid LIMIT ? OFFSET ?`, room, includeArchived ? 1 : 0, matching, matching,
-        a.owner ?? null, a.owner ?? null, projectFilter, projectFilter, a.query ?? null, a.query ?? null,
-        // When a parent filter is given, fetch a wider page first and paginate
-        // after the subtree filter below, or descendants could be cut off.
-        a.parent !== undefined ? 1000 : Number(a.limit ?? 100), a.parent !== undefined ? 0 : Number(a.offset ?? 0)) as TaskRow[];
+        a.owner ?? null, a.owner ?? null, projectFilter, projectFilter, a.query ?? null, a.query ?? null, a.tag ?? null, a.tag ?? null,
+        // Hierarchy filtering happens after the complete filtered candidate set;
+        // never truncate candidates before applying offset/limit.
+        a.parent !== undefined ? -1 : Number(a.limit ?? 100), a.parent !== undefined ? 0 : Number(a.offset ?? 0)) as TaskRow[];
       // Depth for every row, computed iteratively from a single parent map.
       const parentMap = new Map(tree.map(r => [r.id, r.parent_id ?? null]));
       const depthFor = (id: string) => {
@@ -1166,11 +1252,13 @@ export async function execute(
         }
         return depth;
       };
-      const enriched = rows.map(row => ({ ...row, ...taskRollupFields(rollups.get(row.id)!), parent_id: row.parent_id ?? null, is_container: Boolean(row.is_container), depth: depthFor(row.id) }));
+      const enriched = await Promise.all(rows.map(async row => ({ ...row, ...taskRollupFields(rollups.get(row.id)!), tags: await tagsFor(row.id), parent_id: row.parent_id ?? null, is_container: Boolean(row.is_container), depth: depthFor(row.id) })));
       if (a.parent !== undefined) {
         const maxDepth = Number(a.depth ?? 3);
         if (a.parent === "root") {
-          return { tasks: enriched.filter(row => row.parent_id === null) };
+          const offset = Number(a.offset ?? 0);
+          const limit = Number(a.limit ?? 100);
+          return { tasks: enriched.filter(row => row.parent_id === null).slice(offset, offset + limit) };
         }
         const parentRow = await taskById(a.parent);
         if (!parentRow) throw missing(`Parent task ${a.parent} was not found in ${room}`);
@@ -1441,7 +1529,8 @@ export async function execute(
         const ids = [task, ...descendants.map(d => d.id)];
         const updates = ids.map(id => sql(`UPDATE tasks SET archived = 1 WHERE room = ? AND id = ? AND archived = 0 AND ${active} RETURNING *`, room, id, room));
         const results = await db.batch([...updates, eventSql("task_archived", task, descendants.length ? `Archived ${descendants.length} descendant(s)` : null)]);
-        return results[0].results[0] ?? conflict("The task is already archived");
+        const archived = results[0].results[0] as TaskRow | undefined;
+        return archived ? await enrichTask(archived) : conflict("The task is already archived");
       }
       case "task_restore": {
         if (!content) throw forbidden("The content permission is required");
@@ -1450,7 +1539,9 @@ export async function execute(
         const ids = [task, ...descendants.map(d => d.id)];
         const updates = ids.map(id => sql(`UPDATE tasks SET archived = 0 WHERE room = ? AND id = ? AND archived = 1 AND ${active} RETURNING *`, room, id, room));
         const results = await db.batch([...updates, eventSql("task_restored", task, descendants.length ? `Restored ${descendants.length} descendant(s)` : null)]);
-        return results[0].results[0] ?? conflict("The task is not archived");
+        const restored = results[0].results[0] as TaskRow | undefined;
+        if (restored) await autoSubmitAfterRestore(db, room, results.slice(0, updates.length).flatMap(result => result.results));
+        return restored ? await enrichTask(restored) : conflict("The task is not archived");
       }
       case "task_delete": {
         if (!content) throw forbidden("The content permission is required");
@@ -1503,7 +1594,8 @@ export async function execute(
         if (hasParent && newParentId !== oldParentId) {
           // Moving a child under a complete or in-review parent reopens that
           // parent and every ancestor, as adding a child does.
-          await reopenAncestors(moved, task, "gained a child");
+          await reopenTaskAncestors(db, room, task, "gained a child");
+          if (newParentId) await autoSubmitParent(db, room, newParentId, false);
         }
         return { ...(await enrichTask(moved)), room, task, project: moved.project_id ?? null };
       }
@@ -1515,6 +1607,8 @@ export async function execute(
   switch (method) {
     case "task_update": {
       const isContainer = (a as Record<string, unknown>)["is-container"];
+      const requestedTags = a.tags === undefined ? undefined : normalizeTaskTags(a.tags, true);
+      const existingTags = await tagsFor(task);
       if (isContainer !== undefined) {
         // Changing container/work is only allowed while open and unowned.
         if (currentTask?.status !== "open" || currentTask?.owner) {
@@ -1527,17 +1621,47 @@ export async function execute(
           eventSql("task_updated", task, `Container flag changed to ${isContainer === true ? "container" : "work ticket"}`),
         ]);
         const row = updated.results[0] as TaskRow | undefined;
-        return row ? await enrichTask(row) : rejected("Task cannot be edited in its current state or by this participant");
+        if (!row) return rejected("Task cannot be edited in its current state or by this participant");
+        if (requestedTags !== undefined && JSON.stringify(existingTags) !== JSON.stringify(requestedTags)) {
+          await db.batch([
+            sql("DELETE FROM task_tags WHERE room = ? AND task = ?", room, task),
+            ...requestedTags.map(tag => sql("INSERT INTO task_tags (room, task, tag) VALUES (?, ?, ?)", room, task, tag)),
+            eventSql("task_tags_changed", task, requestedTags.join(", ")),
+          ]);
+        }
+        if (isContainer === true) await autoSubmitParent(db, room, task, false);
+        return await enrichTask(await taskById(task) ?? row);
       }
-      const [updated] = await db.batch([
-        sql(`UPDATE tasks SET title = coalesce(?, title), description = coalesce(?, description)
-          WHERE room = ? AND id = ? AND archived = 0 AND status IN ('open', 'in_progress') AND
-          (? = 1 OR (status = 'in_progress' AND owner = ?) OR (status = 'open' AND owner IS NULL AND
-            EXISTS (SELECT 1 FROM activity a WHERE a.room = tasks.room AND a.task = tasks.id AND a.kind = 'task_created' AND a.actor = ?)))
-          AND ${active} AND ${member} RETURNING *`, title ?? null, description ?? null, room, task, can("content") ? 1 : 0, actor, actor, room, room, actor),
-        eventSql("task_updated", task, "Task content updated"),
-      ]);
-      return updated.results[0] ?? rejected("Task cannot be edited in its current state or by this participant");
+      const editable = await sql(`SELECT 1 FROM tasks
+        WHERE room = ? AND id = ? AND archived = 0 AND status IN ('open', 'in_progress') AND
+        (? = 1 OR (status = 'in_progress' AND owner = ?) OR (status = 'open' AND owner IS NULL AND
+          EXISTS (SELECT 1 FROM activity a WHERE a.room = tasks.room AND a.task = tasks.id AND a.kind = 'task_created' AND a.actor = ?)))
+        AND ${active} AND ${member}`, room, task, can("content") ? 1 : 0, actor, actor, room, room, actor).first();
+      if (!editable) return rejected("Task cannot be edited in its current state or by this participant");
+      if (requestedTags !== undefined && isContainer === undefined && title === undefined && description === undefined && JSON.stringify(existingTags) === JSON.stringify(requestedTags)) {
+        return await enrichTask(currentTask as TaskRow);
+      }
+      let row = currentTask as TaskRow;
+      if (title !== undefined || description !== undefined) {
+        const [updated] = await db.batch([
+          sql(`UPDATE tasks SET title = coalesce(?, title), description = coalesce(?, description)
+            WHERE room = ? AND id = ? AND archived = 0 AND status IN ('open', 'in_progress') AND
+            (? = 1 OR (status = 'in_progress' AND owner = ?) OR (status = 'open' AND owner IS NULL AND
+              EXISTS (SELECT 1 FROM activity a WHERE a.room = tasks.room AND a.task = tasks.id AND a.kind = 'task_created' AND a.actor = ?)))
+            AND ${active} AND ${member} RETURNING *`, title ?? null, description ?? null, room, task, can("content") ? 1 : 0, actor, actor, room, room, actor),
+          eventSql("task_updated", task, "Task content updated"),
+        ]);
+        row = updated.results[0] as TaskRow;
+        if (!row) return rejected("Task cannot be edited in its current state or by this participant");
+      }
+      if (requestedTags !== undefined && JSON.stringify(existingTags) !== JSON.stringify(requestedTags)) {
+        await db.batch([
+          sql("DELETE FROM task_tags WHERE room = ? AND task = ?", room, task),
+          ...requestedTags.map(tag => sql("INSERT INTO task_tags (room, task, tag) VALUES (?, ?, ?)", room, task, tag)),
+          eventSql("task_tags_changed", task, requestedTags.join(", ")),
+        ]);
+      }
+      return await enrichTask(row);
     }
     case "task_review": {
       const submission = Number(a.submission);
@@ -1548,7 +1672,8 @@ export async function execute(
         // what marks the parent complete, so re-check here, not only at
         // submission: a parent with a non-complete child cannot be approved.
         const blockers = await childrenOf(task);
-        const blocking = blockers.filter(k => OPEN_STATUSES.includes(k.status as string) || k.archived);
+        const rollups = rollupTasks(await roomTree());
+        const blocking = blockers.filter(k => rollups.get(k.id)?.effectiveStatus !== "complete" || k.archived);
         if (blocking.length) {
           throw new LoungeError("invalid_request", `Parent ${task} has ${blocking.length} open or archived child(ren): ${blocking.map(k => `${k.id} ${k.title}`).join(", ")}`);
         }
@@ -1557,7 +1682,7 @@ export async function execute(
         sql(`UPDATE tasks SET status = ?, owner = NULL WHERE room = ? AND id = ? AND status = 'review' AND archived = 0
           AND EXISTS (SELECT 1 FROM activity s WHERE s.id = ? AND s.room = tasks.room AND s.task = tasks.id AND s.kind = 'task_review' AND s.actor <> ?)
           AND NOT EXISTS (SELECT 1 FROM activity newer WHERE newer.room = tasks.room AND newer.task = tasks.id AND newer.kind = 'task_review' AND newer.id > ?)
-          AND (? = 'changes' AND is_container = 0 OR NOT EXISTS (SELECT 1 FROM tasks child WHERE child.room = tasks.room AND child.parent_id = tasks.id AND (child.status <> 'complete' OR child.archived = 1)))
+          AND (? = 'changes' AND is_container = 0 OR NOT EXISTS (SELECT 1 FROM tasks child WHERE child.room = tasks.room AND child.parent_id = tasks.id AND ${incompleteChild}))
           AND ${active} AND ${member} RETURNING *`, a.decision === "approve" ? "complete" : "open", room, task, submission, actor, submission, a.decision, room, room, actor),
         eventSql(a.decision === "approve" ? "task_complete" : "task_changes_requested", task, message),
       ]);
@@ -1569,9 +1694,9 @@ export async function execute(
       } else {
         // Changes requested: the child leaves review for open; reopen any
         // parent that was submitted on the strength of this child.
-        await reopenAncestors(reviewed, task);
+        await reopenTaskAncestors(db, room, task, "reopened");
       }
-      return reviewed;
+      return await enrichTask(reviewed);
     }
     case "room_leave": {
       const [, logged] = await db.batch([
@@ -1618,15 +1743,14 @@ export async function execute(
       if (parentId) {
         parent = await validateParent(parentId, null);
         project = parent?.project_id ?? null;
-        if (parent) {
-          // Adding a child reopens the parent and every ancestor: a complete
-          // grandparent must not keep hiding open work underneath it.
-          await reopenTicket(parent, id, "was added");
-          await reopenAncestors(parent, id, "was added");
-        }
       }
       const created = await insertTask(db, room, title, description ?? "", author, project, undefined, parentId, isContainer, id)
         ?? rejected("Room changed before the task could be created");
+      const createdTags = a.tags === undefined ? [] : normalizeTaskTags(a.tags, false);
+      if (createdTags.length) await db.batch(createdTags.map(tag => sql("INSERT INTO task_tags (room, task, tag) VALUES (?, ?, ?)", room, id, tag)));
+      if (parent) {
+        await reopenTaskAncestors(db, room, id, "was added");
+      }
       return await enrichTask(created as TaskRow);
     }
     case "task_claim": {
@@ -1641,7 +1765,7 @@ export async function execute(
         )`, source, eventLogin, room, task),
       ]);
       if (!updated.results[0]) return rejected("Task is already claimed or complete");
-      return { ...updated.results[0], room_context: { goal: currentRoom.goal, context: currentRoom.context } };
+      return { ...(await enrichTask(updated.results[0] as TaskRow)), room_context: { goal: currentRoom.goal, context: currentRoom.context } };
     }
     case "task_takeover": {
       if (currentTask?.is_container) throw new LoungeError("invalid_request", "Container status comes from its children. Claim an individual child instead.");
@@ -1658,7 +1782,7 @@ export async function execute(
           actor, claimedAt, claimedAt, room, task, owner, room, room, actor),
         eventSql("task_taken_over", task, message),
       ]);
-      return updated.results[0] ?? rejected("Task claim changed; retry after reloading");
+      return updated.results[0] ? await enrichTask(updated.results[0] as TaskRow) : rejected("Task claim changed; retry after reloading");
     }
     case "task_unblock": {
       if (currentTask?.is_container) throw new LoungeError("invalid_request", "Container status comes from its children. Change an individual child instead.");
@@ -1667,7 +1791,7 @@ export async function execute(
           AND owner IS NULL AND archived = 0 AND ${active} AND ${member} RETURNING *`, room, task, room, room, actor),
         eventSql("task_unblocked", task, message),
       ]);
-      return updated.results[0] ?? rejected("Only an unarchived blocked task can be unblocked");
+      return updated.results[0] ? await enrichTask(updated.results[0] as TaskRow) : rejected("Only an unarchived blocked task can be unblocked");
     }
     case "task_release":
     case "task_status": {
@@ -1685,8 +1809,8 @@ export async function execute(
         ]);
         const reopened = updated.results[0] as TaskRow | undefined;
         if (!reopened) return rejected("Only a complete task can be reopened");
-        await reopenAncestors(reopened, task);
-        return reopened;
+        await reopenTaskAncestors(db, room, task, "reopened");
+        return await enrichTask(reopened);
       }
       if (!release && !await db.prepare(`SELECT id FROM tasks WHERE room = ? AND id = ? AND owner = ? AND ${active}`).bind(room, task, actor, room).first()) {
         return rejected("You must own the task");
@@ -1698,7 +1822,8 @@ export async function execute(
       if (!release && status === "open") throw new LoungeError("invalid_request", "Only a complete task can be reopened, with the content permission");
       if (!release && status === "review" && currentTask) {
         const blockers = await childrenOf(task);
-        const blocking = blockers.filter(k => OPEN_STATUSES.includes(k.status as string) || k.archived);
+      const rollups = rollupTasks(await roomTree());
+      const blocking = blockers.filter(k => rollups.get(k.id)?.effectiveStatus !== "complete" || k.archived);
         if (blocking.length) {
           throw new LoungeError("invalid_request", `Parent ${task} has ${blocking.length} open or archived child(ren): ${blocking.map(k => `${k.id} ${k.title}`).join(", ")}`);
         }
@@ -1711,7 +1836,7 @@ export async function execute(
           Number(release), status ?? null, Number(release), status ?? null, Number(release), status ?? null, activityAt, room, task, actor, room),
         eventSql(release ? "task_released" : `task_${status}`, task, message ?? null),
       ]);
-      return updated.results[0] ?? rejected("You must own the task");
+      return updated.results[0] ? await enrichTask(updated.results[0] as TaskRow) : rejected("You must own the task");
     }
     default:
       throw new LoungeError("invalid_request", "Unknown operation");

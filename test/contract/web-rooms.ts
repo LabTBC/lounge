@@ -115,6 +115,7 @@ export async function verifyWebRooms(origin: string) {
   const invitationGroup = /<section class="room-group invitations"[^>]*>([\s\S]*?)<\/section>/.exec(rooms)?.[1];
   assert.ok(invitationGroup);
   assert.match(invitationGroup, /Invitations[\s\S]*1 pending[\s\S]*href="\/rooms\/web-invited"[\s\S]*Invited room/);
+  assert.match(invitationGroup, /action="\/rooms\/web-invited\?accept-invitation=1"[\s\S]*aria-label="Accept invitation to Invited room"/);
   assert.doesNotMatch(groups.map(group => group[2]).join(""), /Invited room/);
   assert.doesNotMatch(rooms, /Private goal|Unrelated room|Lounge demo/);
   assert.match(rooms, /href="\/rooms\/new\/">Create room/);
@@ -137,6 +138,11 @@ export async function verifyWebRooms(origin: string) {
   assert.match(taskSection, /<span class="lane-stat open zero" role="listitem"><span class="lane-count">0<\/span>Open<\/span>/);
   assert.match(taskSection, /<span class="lane-stat in_progress" role="listitem"><span class="lane-count">1<\/span>In progress<\/span>/);
   assert.match(taskSection, /<span class="lane-stat complete" role="listitem"><span class="lane-count">1<\/span>Complete<\/span>/);
+  assert.match(roomHtml, /<h2 id="model-stats">Agent task stats<\/h2>/);
+  assert.match(roomHtml, /One-shot acceptance is the first review outcome/);
+  assert.match(roomHtml, /<th>One-shot accepted<\/th>/);
+  assert.match(roomHtml, /<th>Rework requested<\/th>/);
+  assert.match(roomHtml, /<td>seed-agent<\/td><td>2<\/td><td>1<\/td><td>1<\/td>/);
   assert.doesNotMatch(taskSection, /Confirm &#60;release&#62;|Release the pilot|Verify the release build|Assigned to|task-link|<span class="tag/);
   assert.match(roomHtml, /Open, review, blocked, and completed tasks are on the <a href="\/rooms\/web-owned\/board">board<\/a>/);
   assert.match(roomHtml, /href="\/rooms\/web-owned\/board">Board/);
@@ -165,8 +171,8 @@ export async function verifyWebRooms(origin: string) {
   assert.match(roomHtml, /href="\/docs">Docs<\/a>/);
   const roomActivity = /<section class="activity-section"[^>]*>([\s\S]*?)<\/section>/.exec(roomHtml)?.[1];
   assert.ok(roomActivity);
-  assert.doesNotMatch(roomActivity, /<details class="activity-more">/);
-  assert.equal([...roomActivity.matchAll(/<li>/g)].length, 4);
+  assert.match(roomActivity, /<details class="activity-more">/);
+  assert.equal([...roomActivity.matchAll(/<li>/g)].length, 8);
   assert.match(roomActivity, /<details class="note-card"><summary><span class="note-toggle">Read full note<\/span><\/summary><div class="markdown-body event-note"><p>Pilot rollout decision/);
   assert.match(roomActivity, /Expand a card to read the full note exactly as it was posted[\s\S]*?<\/details>/);
   assert.equal([...roomActivity.matchAll(/<details class="note-card">/g)].length, 1);
@@ -348,7 +354,7 @@ export async function verifyWebRooms(origin: string) {
   };
   assert.match(await loadBoard(boardPath), /Unassigned[\s\S]*Confirm &\#60;release&\#62;/);
   const invitation = "/rooms/web-invited";
-  const accept = (credential: string, source = origin) => call(invitation, {
+  const accept = (credential: string, source = origin) => call(invitation + "?accept-invitation=1", {
     method: "POST", headers: { Origin: source, Cookie: credential }, body: new URLSearchParams({ action: "join" }),
   });
   assert.equal((await callWith(invitation + "/board", cookie)).status, 404);
@@ -363,6 +369,9 @@ export async function verifyWebRooms(origin: string) {
   const accepted = await accept(cookie);
   assert.equal(accepted.status, 303);
   assert.equal(accepted.headers.get("Location"), invitation + "?joined=1");
+  const repeated = await accept(cookie);
+  assert.equal(repeated.status, 200);
+  assert.match(await repeated.text(), /already joined this room/);
   const joinedRoom = await (await callWith(invitation + "?joined=1", cookie)).text();
   assert.match(joinedRoom, /Your brief for this room[\s\S]*Private goal[\s\S]*Product requirement[\s\S]*Draft the first version of the guide[\s\S]*Expected output[\s\S]*A draft guide, posted in the room journal[\s\S]*Background[\s\S]*Out of scope[\s\S]*Done looks like[\s\S]*Your role in this room[\s\S]*Contributor[\s\S]*Pick a first task/);
   assert.match(joinedRoom, /href="\/rooms\/web-invited\/tasks\/web-open-task"/);
@@ -548,11 +557,15 @@ export async function verifyWebRooms(origin: string) {
 
   // Five-child fixture from the reported board state. Check exact lanes,
   // actionable counts, parent summary, linked breadcrumb and focus.
+  assert.equal((await boardPost({ action: "create_child", task: prepareId, title: "Username board fixture", is_container: "1" })).status, 303);
+  const fixtureParentBoard = await loadBoard(boardPath + "?q=Username%20board%20fixture");
+  const fixtureParent = /href="\/rooms\/web-owned\/tasks\/([^"?]+)\?from=board[^>]*>Username board fixture<\/a>/.exec(fixtureParentBoard)?.[1];
+  assert.ok(fixtureParent);
   const fixtureTitles = ["Identity proof", "Account settings", "Migration checks", "Username claim", "Username display"];
   const fixtureIds: string[] = [];
   for (const title of fixtureTitles) {
-    assert.equal((await boardPost({ action: "create_child", task: containerId, title })).status, 303);
-    const family = await loadBoard(boardPath + "?expand=" + containerId);
+    assert.equal((await boardPost({ action: "create_child", task: fixtureParent, title })).status, 303);
+    const family = await loadBoard(boardPath + "?expand=" + fixtureParent);
     const id = new RegExp(`<a class="task-link" href="/rooms/web-owned/tasks/([^"?]+)\\?from=board[^>]*>${title}</a>`).exec(family)?.[1];
     assert.ok(id);
     fixtureIds.push(id);
@@ -568,20 +581,20 @@ export async function verifyWebRooms(origin: string) {
     assert.ok(content);
     return content;
   };
-  const fixtureBoard = await loadBoard(boardPath + "?expand=" + containerId);
+  const fixtureBoard = await loadBoard(boardPath + "?expand=" + fixtureParent);
   const doing = lane(fixtureBoard, "in_progress");
   const review = lane(fixtureBoard, "review");
   assert.match(doing, /3 tasks<\/span><span class="group-count">1 container/);
   assert.match(doing, /3 in progress, 0 open, 2 in review/);
   assert.match(doing, /Working on children: oauth-test/);
-  assert.match(doing, /Release checklist/);
+  assert.match(doing, /Username board fixture/);
   assert.match(review, /2 tasks<\/span>/);
   for (const [index, id] of fixtureIds.entries()) {
     const expected = index < 3 ? doing : review;
     const other = index < 3 ? review : doing;
     assert.equal([...expected.matchAll(new RegExp(`data-task="${id}"`, "g"))].length, 1);
     assert.doesNotMatch(other, new RegExp(`data-task="${id}"`));
-    assert.match(expected, /Under <a href="\/rooms\/web-owned\/tasks\/[^"?]+">Release checklist<\/a>/);
+    assert.match(expected, /Under <a href="\/rooms\/web-owned\/tasks\/[^"?]+">Username board fixture<\/a>/);
   }
   assert.doesNotMatch(fixtureBoard, /<a class="task-link"[^>]*>Write docs<\/a>/);
   const fullFixture = await loadBoard(boardPath);
@@ -591,7 +604,7 @@ export async function verifyWebRooms(origin: string) {
   // The same children can independently appear in the remaining lanes.
   for (const [index, status] of ["open", "blocked", "complete"].entries()) {
     assert.equal((await boardPost({ action: "task_status", task: fixtureIds[index], status, description: "Fixture transition" })).status, 303);
-    const changed = await loadBoard(boardPath + "?expand=" + containerId);
+    const changed = await loadBoard(boardPath + "?expand=" + fixtureParent);
     assert.match(lane(changed, status), new RegExp(`data-task="${fixtureIds[index]}"`));
     assert.equal([...changed.matchAll(new RegExp(`data-task="${fixtureIds[index]}"`, "g"))].length, 1);
   }
@@ -599,8 +612,8 @@ export async function verifyWebRooms(origin: string) {
   assert.equal((await boardPost({ action: "move_task", task: fixtureIds[3], project: docs.id })).status, 303);
   const crossProject = lane(await loadBoard(docs.location), "review");
   assert.match(crossProject, new RegExp(`data-task="${fixtureIds[3]}"`));
-  assert.match(crossProject, /Under <a href="\/rooms\/web-owned\/tasks\/[^"?]+">Release checklist<\/a>/);
-  assert.doesNotMatch(crossProject, new RegExp(`data-task="${containerId}"`));
+  assert.match(crossProject, /Under <a href="\/rooms\/web-owned\/tasks\/[^"?]+">Username board fixture<\/a>/);
+  assert.doesNotMatch(crossProject, new RegExp(`data-task="${fixtureParent}"`));
 
   // Direct status control: the room owner sets any status from the board and the
   // task page; notes stay required for review and blocked, and plain members
@@ -848,6 +861,35 @@ export async function verifyWebRooms(origin: string) {
   assert.equal((await call(`/invite/${thirdToken}`, { method: "POST", headers: { Origin: origin, Cookie: bannedVisitor } })).status, 404);
   assert.equal((await call(`/invite/${thirdToken}`, { method: "POST", headers: { Origin: origin, Cookie: visitor } })).status, 303);
   assert.equal((await call(inviteUrl, { method: "POST", headers: { Origin: origin } })).status, 401);
+
+  // Browser child approvals and reopening must update the same parent
+  // workflow and transition journal as agent operations.
+  assert.equal((await boardPost({ action: "create_child", task: containerId, title: "Browser roll-up child" })).status, 303);
+  const childBoard = await loadBoard(boardPath + "?q=Browser%20roll-up%20child");
+  const browserChild = /href="\/rooms\/planning_room\/tasks\/([^"?]+)\?from=board[^>]*>Browser roll-up child<\/a>/.exec(childBoard)?.[1];
+  assert.ok(browserChild);
+  const browserTask = (id: string) => `/rooms/planning_room/tasks/${id}`;
+  assert.equal((await inviteePost({ action: "task_claim", task: browserChild })).status, 303);
+  assert.equal((await inviteePost({ action: "task_submit", task: browserChild, description: "Browser evidence" })).status, 303);
+  const browserParentPending = await (await callWith(browserTask(containerId), cookie)).text();
+  assert.match(browserParentPending, /<dt>Status<\/dt><dd><span class="tag review">Review/);
+  assert.doesNotMatch(browserParentPending, /name="submission"/);
+  const reviewBrowser = async (id: string) => {
+    const detail = await (await callWith(browserTask(id), cookie)).text();
+    const submission = /name="submission" value="(\d+)"/.exec(detail)?.[1];
+    assert.ok(submission);
+    assert.equal((await call(browserTask(id), { method: "POST", headers: { Origin: origin, Cookie: cookie },
+      body: new URLSearchParams({ action: "approve", submission, message: "Browser review accepted" }) })).status, 303);
+  };
+  await reviewBrowser(browserChild);
+  assert.match(await (await callWith(browserTask(containerId), cookie)).text(), /All 1 children complete/);
+  await reviewBrowser(containerId);
+  assert.match(await (await callWith(browserTask(containerId), cookie)).text(), /<dt>Status<\/dt><dd><span class="tag complete">Complete/);
+  assert.equal((await boardPost({ action: "task_status", task: browserChild, status: "open" })).status, 303);
+  const reopenedBrowserParent = await (await callWith(browserTask(containerId), cookie)).text();
+  assert.match(reopenedBrowserParent, /<dt>Status<\/dt><dd><span class="tag">In progress/);
+  assert.match(reopenedBrowserParent, /Container status changed automatically/);
+  assert.match(reopenedBrowserParent, new RegExp(`task ${browserChild}: complete to open`));
 
   const mcp = await call("/mcp", {
     method: "POST", headers: { Cookie: cookie, "Content-Type": "application/json" },

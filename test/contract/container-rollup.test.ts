@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import journalSql from "../../apps/cloudflare/migrations/0021_container_status_journal.sql" with { type: "text" };
 import { rollupTasks, type RollupTask, type TaskStatus } from "../../packages/protocol/container-rollup";
 
 function container(children: TaskStatus[], parentStatus: TaskStatus = "open") {
@@ -33,6 +35,52 @@ test("review lane visibility is distinct from eligibility for the final approval
   expect(container(["complete", "complete"], "review")).toMatchObject({ effectiveStatus: "review", childrenComplete: true });
   expect(container(["complete", "complete"], "complete").effectiveStatus).toBe("complete");
   expect(container(["complete", "open"], "complete").effectiveStatus).toBe("in_progress");
+  expect(container(["open"], "in_progress").effectiveStatus).toBe("in_progress");
+});
+
+test("journal migration handles legacy containers and database transitions match the read model", () => {
+  const db = new Database(":memory:");
+  try {
+    db.exec(`CREATE TABLE rooms(id TEXT PRIMARY KEY, status TEXT);
+      CREATE TABLE tasks(id TEXT PRIMARY KEY, room TEXT, title TEXT, parent_id TEXT, status TEXT, is_container INTEGER,
+        archived INTEGER DEFAULT 0, owner TEXT, claimed_at TEXT, last_activity_at TEXT);
+      CREATE TABLE activity(id INTEGER PRIMARY KEY, room TEXT, task TEXT, actor TEXT, kind TEXT, message TEXT, created_at TEXT);
+      INSERT INTO rooms VALUES ('test', 'active');
+      INSERT INTO tasks(id, room, title, parent_id, status, is_container, owner) VALUES
+        ('root', 'test', 'Root', NULL, 'open', 1, NULL),
+        ('middle', 'test', 'Middle', 'root', 'in_progress', 1, 'legacy-owner'),
+        ('one', 'test', 'One', 'middle', 'complete', 0, NULL),
+        ('two', 'test', 'Two', 'middle', 'complete', 0, NULL);`);
+    db.exec(journalSql);
+    expect(db.query("SELECT status,owner FROM tasks WHERE id='middle'").get()).toEqual({status:"review",owner:null});
+    expect(db.query("SELECT count(*) AS n FROM activity WHERE task='middle' AND kind='task_review'").get()).toEqual({n:1});
+    const parity = () => {
+      const rows = db.query("SELECT id,parent_id,status,is_container,archived FROM tasks").all() as RollupTask[];
+      const rollups = rollupTasks(rows);
+      for (const row of rows.filter(row => row.is_container)) {
+        expect(db.query("SELECT status FROM container_status_journal WHERE task=?").get(row.id)).toEqual({ status: rollups.get(row.id)!.effectiveStatus });
+      }
+    };
+    parity();
+    const states: TaskStatus[] = ["open", "in_progress", "review", "blocked", "complete"];
+    for (const left of states) for (const right of states) {
+      db.query("UPDATE tasks SET status=? WHERE id='one'").run(left);
+      db.query("UPDATE tasks SET status=? WHERE id='two'").run(right);
+      parity();
+    }
+    for (const status of ["open", "in_progress", "review", "complete"]) {
+      db.query("UPDATE tasks SET status=? WHERE id='middle'").run(status);
+      parity();
+    }
+    for (const statement of ["UPDATE tasks SET archived=1 WHERE id='one'", "UPDATE tasks SET archived=0 WHERE id='one'", "UPDATE tasks SET parent_id='root' WHERE id='two'", "DELETE FROM tasks WHERE id='two'"]) {
+      db.exec(statement);
+      parity();
+    }
+    const before = db.query("SELECT count(*) AS n FROM activity WHERE kind='task_container_status_changed'").get();
+    db.exec("UPDATE tasks SET status=status WHERE id='one'");
+    expect(db.query("SELECT count(*) AS n FROM activity WHERE kind='task_container_status_changed'").get()).toEqual(before);
+    expect(db.query("SELECT count(*) AS n FROM container_status_change").get()).toEqual({ n: 0 });
+  } finally { db.close(); }
 });
 
 test("nested containers roll up recursively without claiming non-container parents", () => {

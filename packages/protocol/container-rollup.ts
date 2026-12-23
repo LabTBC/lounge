@@ -39,7 +39,10 @@ function emptyCounts(): ChildCounts {
 }
 
 function containerStatus(counts: ChildCounts, workflowStatus: TaskStatus): TaskStatus {
-  if (!counts.total || counts.open === counts.total) return "open";
+  if (!counts.total) return "open";
+  // A container reopened after a whole-container submission has already
+  // started work, even if all its children have been reopened to Open.
+  if (counts.open === counts.total) return ["in_progress", "review", "complete"].includes(workflowStatus) ? "in_progress" : "open";
   if (counts.in_progress > 0 || counts.open > 0) return "in_progress";
   // The existing nested-ticket contract requires archived children to be
   // restored or removed before the parent can be submitted or approved.

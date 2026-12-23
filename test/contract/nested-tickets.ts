@@ -60,6 +60,50 @@ export async function verifyNestedTickets(cli: Client) {
   expect(parentShown).toMatchObject({ derived: true, workflow_status: "open", review_ready: false });
   expect((await fails("task", "claim", ...taskArgs(parent.id), "--actor", A)).code).toBe("invalid_request");
 
+  // Derived roll-up and journal use the same status in list/show and record
+  // only an actual transition, recursively, with the triggering child's ID.
+  const rollRoot = await ok("task", "create", ...R, "--actor", A, "--title", "Roll-up grandparent", "--is-container");
+  const rollParent = await ok("task", "create", ...R, "--actor", A, "--title", "Username fixture", "--parent", rollRoot.id, "--is-container");
+  const rollChildren: any[] = [];
+  for (let i = 0; i < 5; i++) rollChildren.push(await ok("task", "create", ...R, "--actor", A, "--title", `Username child ${i}`, "--parent", rollParent.id));
+  const transitions = async (id: string) => (await show(id)).activity.filter((entry: any) => entry.kind === "task_container_status_changed");
+  expect(await transitions(rollRoot.id)).toHaveLength(0);
+  await ok("task", "claim", ...taskArgs(rollChildren[0].id), "--actor", A);
+  expect(await show(rollRoot.id)).toMatchObject({ status: "in_progress", owner: null });
+  expect((await transitions(rollRoot.id))[0].message).toContain(rollChildren[0].id);
+  await Promise.all([ok("task", "claim", ...taskArgs(rollChildren[1].id), "--actor", A), ok("task", "claim", ...taskArgs(rollChildren[2].id), "--actor", B)]);
+  await Promise.all([ok("task", "claim", ...taskArgs(rollChildren[3].id), "--actor", A), ok("task", "claim", ...taskArgs(rollChildren[4].id), "--actor", B)]);
+  await ok("task", "status", ...taskArgs(rollChildren[3].id), "--actor", A, "--status", "review", "--message", reviewMessage);
+  await ok("task", "status", ...taskArgs(rollChildren[4].id), "--actor", B, "--status", "review", "--message", reviewMessage);
+  expect(await show(rollParent.id)).toMatchObject({ status: "in_progress", owner: null, child_counts: { in_progress: 3, review: 2 }, review_ready: false });
+  expect(await transitions(rollParent.id)).toHaveLength(1);
+  expect(await transitions(rollRoot.id)).toHaveLength(1);
+  const blockedApproval = await fails("task", "review", ...taskArgs(rollParent.id), "--actor", B, "--submission", "1", "--decision", "approve", "--message", "Cannot approve incomplete container");
+  expect(blockedApproval.message).toContain(rollChildren[0].id);
+  await ok("task", "release", ...taskArgs(rollChildren[0].id), "--actor", A);
+  expect(await transitions(rollParent.id)).toHaveLength(1);
+  await ok("task", "claim", ...taskArgs(rollChildren[0].id), "--actor", A);
+  await ok("task", "status", ...taskArgs(rollChildren[0].id), "--actor", A, "--status", "blocked", "--message", "Waiting for a decision");
+  await ok("task", "unblock", ...taskArgs(rollChildren[0].id), "--actor", B, "--message", "Decision made");
+  expect(await transitions(rollParent.id)).toHaveLength(1);
+  const mover = await ok("task", "create", ...R, "--actor", A, "--title", "Moving container", "--is-container");
+  const target = await ok("task", "create", ...R, "--actor", A, "--title", "Destination container", "--is-container");
+  const movingChild = await ok("task", "create", ...R, "--actor", A, "--title", "Moving child", "--parent", mover.id);
+  await ok("task", "archive", ...taskArgs(movingChild.id), "--actor", A);
+  expect(await show(mover.id)).toMatchObject({ status: "blocked" });
+  await ok("task", "restore", ...taskArgs(movingChild.id), "--actor", A);
+  expect(await show(mover.id)).toMatchObject({ status: "open" });
+  await ok("task", "claim", ...taskArgs(movingChild.id), "--actor", A);
+  await ok("task", "move", ...taskArgs(movingChild.id), "--actor", A, "--parent", target.id);
+  expect(await show(mover.id)).toMatchObject({ status: "open" });
+  expect(await show(target.id)).toMatchObject({ status: "in_progress" });
+  expect((await transitions(target.id)).at(-1).message).toContain("moved between parents");
+  await ok("task", "status", ...taskArgs(movingChild.id), "--actor", A, "--status", "blocked", "--message", "Waiting for part");
+  expect(await show(target.id)).toMatchObject({ status: "blocked" });
+  await ok("task", "delete", ...taskArgs(movingChild.id), "--actor", A);
+  expect(await show(target.id)).toMatchObject({ status: "open" });
+  expect((await transitions(target.id)).at(-1).message).toContain("deleted");
+
   // 2. A tree 20 levels deep reads back with bounded depth, no recursion failure.
   let previous = await ok("task", "create", ...R, "--actor", A, "--title", "Deep root");
   const deepIds = [previous.id];
@@ -137,7 +181,7 @@ export async function verifyNestedTickets(cli: Client) {
   expect(await show(leaf3.id)).toMatchObject({ status: "open" });
   expect(await show(mid3.id)).toMatchObject({ status: "open", owner: null });
   const root3Reopened = await show(root3.id);
-  expect(root3Reopened).toMatchObject({ status: "open", owner: null });
+  expect(root3Reopened).toMatchObject({ status: "in_progress", owner: null });
   expect(root3Reopened.activity.some((entry: any) => entry.kind === "task_reopened_by_child" && entry.message.includes(leaf3.id))).toBe(true);
   // 8. Reopen a child of a parent in review: the parent returns to in progress.
   await completeTask(leaf3.id);
@@ -165,7 +209,7 @@ export async function verifyNestedTickets(cli: Client) {
   const ancLate = await ok("task", "create", ...R, "--actor", A, "--title", "Ancestor late child", "--parent", ancMid.id);
   expect(await show(ancMid.id)).toMatchObject({ status: "open" });
   const ancRootReopened = await show(ancRoot.id);
-  expect(ancRootReopened).toMatchObject({ status: "open", owner: null });
+  expect(ancRootReopened).toMatchObject({ status: "in_progress", owner: null });
   expect(ancRootReopened.activity.some((entry: any) => entry.kind === "task_reopened_by_child" && entry.message.includes(ancLate.id))).toBe(true);
 
   // 9c. Moving a child under a complete parent reopens its ancestors too.
@@ -182,7 +226,7 @@ export async function verifyNestedTickets(cli: Client) {
   const mvMoved = await ok("task", "move", ...taskArgs(mvOrphan.id), "--actor", A, "--parent", mvMid.id);
   expect(mvMoved).toMatchObject({ parent_id: mvMid.id, status: "in_progress", owner: A });
   expect(await show(mvMid.id)).toMatchObject({ status: "open" });
-  expect(await show(mvRoot.id)).toMatchObject({ status: "open", owner: null });
+  expect(await show(mvRoot.id)).toMatchObject({ status: "in_progress", owner: null });
 
   // 9d. Approval re-checks the children: a child archived after submission
   // blocks approval, so a parent with a non-complete child cannot be marked
