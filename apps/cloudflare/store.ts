@@ -530,9 +530,12 @@ export async function memberRoomBoard(db: D1, githubId: string, roomId: string, 
     db.prepare(`SELECT ${memberFields} ${joinedRooms} AND r.id = ?`).bind(githubId, roomId),
     memberProjects(db, githubId, roomId, moderator),
     db.prepare(`SELECT t.id, t.title, t.description, t.status, t.owner, t.project_id, t.archived, t.parent_id, t.is_container,
-      m.name AS owner_name
+      CASE WHEN claim.actor_login IS NOT NULL AND m.name IS NOT NULL AND claim.actor_login <> m.name
+        THEN claim.actor_login || ' · ' || m.name ELSE coalesce(claim.actor_login, m.name, t.owner) END AS owner_name
       FROM tasks t
       LEFT JOIN members m ON m.room = t.room AND m.actor = t.owner
+      LEFT JOIN activity claim ON claim.id = (SELECT id FROM activity WHERE room = t.room AND task = t.id
+        AND actor = t.owner AND kind IN ('task_claimed', 'task_taken_over') ORDER BY id DESC LIMIT 1)
       WHERE t.room IN (${allowedRoom}) AND t.archived = 0
         AND (? = 1 OR t.project_id IS NULL OR
           EXISTS (SELECT 1 FROM room_projects p WHERE p.id = t.project_id AND p.status = 'active'))
