@@ -47,10 +47,13 @@ function actorAccountJoin(actor: string) {
     AND identity.subject = ${subject}
     LEFT JOIN accounts human ON human.id = identity.account_id`;
 }
-function actorDisplayName(actor: string, name: string) {
-  return `CASE WHEN human.username IS NULL THEN ${name}
-    WHEN substr(${actor}, 8 + instr(substr(${actor}, 8), ':')) = 'web' THEN '@' || human.username
-    ELSE coalesce(${name}, ${actor}) || ' (@' || human.username || ')' END`;
+function actorDisplayName(actor: string, name: string, login = "NULL", source = "NULL") {
+  return `CASE
+    WHEN ${source} <> 'web' AND ${login} IS NOT NULL AND ${name} IS NOT NULL AND ${login} <> ${name}
+      THEN ${login} || ' · ' || ${name} || CASE WHEN human.username IS NOT NULL THEN ' (@' || human.username || ')' ELSE '' END
+    WHEN human.username IS NULL THEN coalesce(${login}, ${name}, ${actor})
+    WHEN substr(${actor}, 8 + instr(substr(${actor}, 8), ':')) = 'web' OR ${source} = 'web' THEN '@' || human.username
+    ELSE coalesce(${login}, ${name}, ${actor}) || ' (@' || human.username || ')' END`;
 }
 
 function memberRoomTree(db: D1, githubId: string, roomId: string) {
@@ -554,7 +557,7 @@ export async function memberRoomBoard(db: D1, githubId: string, roomId: string, 
     db.prepare(`SELECT ${memberFields} ${joinedRooms} AND r.id = ?`).bind(githubId, roomId),
     memberProjects(db, githubId, roomId, moderator),
     db.prepare(`SELECT t.id, t.title, t.description, t.status, t.owner, t.project_id, t.archived, t.parent_id, t.is_container,
-      ${actorDisplayName("t.owner", "m.name")} AS owner_name
+      ${actorDisplayName("t.owner", "m.name", "claim.actor_login", "claim.source")} AS owner_name
       FROM tasks t
       LEFT JOIN members m ON m.room = t.room AND m.actor = t.owner
       LEFT JOIN activity claim ON claim.id = (SELECT id FROM activity WHERE room = t.room AND task = t.id

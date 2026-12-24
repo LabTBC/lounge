@@ -925,7 +925,7 @@ export async function handleWeb(
     if (view === "archive") return await handleArchive(request, url, db, room.id, githubId, login);
     if (view === "knowledge") return await handleRoomKnowledge(request, url, db, room.id, githubId, login);
     if (view === "settings") return await handleRoomSettings(request, db, room.id, githubId, login);
-    if (view === "members") return await handleRoomMembers(request, url, db, room.id, githubId, login, env, fetcher);
+    if (view === "members") return await handleRoomMembers(request, url, db, room.id, githubId, login, providerLogin, env, fetcher);
     const cursor = Number(url.searchParams.get("before"));
     const before = Number.isSafeInteger(cursor) && cursor > 0 ? cursor : null;
     const detail = await memberRoomDetail(db, githubId, room.id, before);
