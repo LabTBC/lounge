@@ -28,7 +28,7 @@ const staleClaimTimeoutMs = 24 * 60 * 60 * 1000;
 export type PublicRoom = { id: string; name: string; description: string };
 export type MemberRoom = { id: string; handle: string; name: string; goal: string; context: string; status: string; visibility: string; role: string; grants: string | null; "product-requirement": string; "expected-output": string; background: string; "out-of-scope": string; "done-looks-like": string };
 export type RoomTask = { title: string; description: string; status: string; owner: string | null; archived: number };
-type RoomPerson = { github_id: string; github_login: string | null; role: string; grants: string | null };
+type RoomPerson = { github_id: string; github_login: string | null; username: string | null; role: string; grants: string | null };
 type RoomParticipant = { actor: string; name: string };
 type RoomEvent = {
   id: number; actor: string; actor_login: string | null; participant_name: string | null; kind: string; message: string | null;
@@ -39,6 +39,19 @@ const joinedRooms = `FROM rooms r JOIN room_access a ON a.room = r.id
   WHERE a.github_id = ? AND a.role IN ('owner', 'member')`;
 const memberFields = "r.id, coalesce(r.handle, r.id) AS handle, r.name, r.goal, r.context, r.status, r.visibility, a.role, a.grants, coalesce(r.product_requirement, '') AS \"product-requirement\", coalesce(r.expected_output, '') AS \"expected-output\", coalesce(r.background, '') AS background, coalesce(r.out_of_scope, '') AS \"out-of-scope\", coalesce(r.done_looks_like, '') AS \"done-looks-like\"";
 const allowedRoom = `SELECT r.id ${joinedRooms} AND r.id = ?`;
+
+// Resolve hosted actors to the current canonical username without rewriting stored identities.
+function actorAccountJoin(actor: string) {
+  const subject = `substr(${actor}, 8, instr(substr(${actor}, 8), ':') - 1)`;
+  return `LEFT JOIN account_identities identity ON identity.provider = substr(${actor}, 1, 6)
+    AND identity.subject = ${subject}
+    LEFT JOIN accounts human ON human.id = identity.account_id`;
+}
+function actorDisplayName(actor: string, name: string) {
+  return `CASE WHEN human.username IS NULL THEN ${name}
+    WHEN substr(${actor}, 8 + instr(substr(${actor}, 8), ':')) = 'web' THEN '@' || human.username
+    ELSE coalesce(${name}, ${actor}) || ' (@' || human.username || ')' END`;
+}
 
 function memberRoomTree(db: D1, githubId: string, roomId: string) {
   return db.prepare(`SELECT id, parent_id, status, archived, is_container FROM tasks WHERE room IN (${allowedRoom})`).bind(githubId, roomId);
@@ -134,23 +147,29 @@ export async function memberRoomDetail(db: D1, githubId: string, roomId: string,
   // child underneath is still open, blocked, or in review.
   const [room, tasks, openTasks, projects, people, participants, events, tree, briefCheck, statEvents] = await db.batch([
     db.prepare(`SELECT ${memberFields} ${joinedRooms} AND r.id = ?`).bind(githubId, roomId),
-    db.prepare(`SELECT t.id, t.title, t.status, t.project_id, t.owner, t.parent_id, m.name AS owner_name
+    db.prepare(`SELECT t.id, t.title, t.status, t.project_id, t.owner, t.parent_id, ${actorDisplayName("t.owner", "m.name")} AS owner_name
       FROM tasks t
       LEFT JOIN members m ON m.room = t.room AND m.actor = t.owner
+      ${actorAccountJoin("t.owner")}
       WHERE t.room IN (${allowedRoom}) AND t.archived = 0 ORDER BY t.rowid`).bind(githubId, roomId),
     // First-join brief: the claimable tasks shown right after joining, capped at 20.
     db.prepare(`SELECT id, title FROM tasks WHERE room IN (${allowedRoom})
       AND status = 'open' AND archived = 0 AND is_container = 0 ORDER BY rowid LIMIT 20`).bind(githubId, roomId),
     memberProjects(db, githubId, roomId, 0),
-    db.prepare(`SELECT github_id, github_login, CASE WHEN grants IS NOT NULL THEN 'moderator' ELSE role END AS role, grants
-      FROM room_access WHERE room IN (${allowedRoom}) AND role IN ('owner', 'member')
+    db.prepare(`SELECT ra.github_id, ra.github_login, a.username, CASE WHEN grants IS NOT NULL THEN 'moderator' ELSE role END AS role, grants
+      FROM room_access ra LEFT JOIN accounts a ON a.id = coalesce(
+        (SELECT account_id FROM account_identities WHERE provider = 'github' AND subject = ra.github_id), ra.github_id)
+      WHERE ra.room IN (${allowedRoom}) AND role IN ('owner', 'member')
       ORDER BY CASE WHEN role = 'owner' THEN 0 WHEN grants IS NOT NULL THEN 1 ELSE 2 END,
         github_login COLLATE NOCASE, github_id`).bind(githubId, roomId),
-    db.prepare(`SELECT actor, name FROM members WHERE room IN (${allowedRoom}) ORDER BY name COLLATE NOCASE, actor`).bind(githubId, roomId),
-    db.prepare(`SELECT activity.id, activity.actor, activity.actor_login, members.name AS participant_name, activity.kind, activity.message,
+    db.prepare(`SELECT members.actor, ${actorDisplayName("members.actor", "members.name")} AS name FROM members
+      ${actorAccountJoin("members.actor")} WHERE members.room IN (${allowedRoom}) ORDER BY name COLLATE NOCASE, members.actor`).bind(githubId, roomId),
+    db.prepare(`SELECT activity.id, activity.actor, coalesce(human.username, activity.actor_login) AS actor_login,
+      CASE WHEN human.username IS NOT NULL AND activity.source = 'web' THEN NULL ELSE members.name END AS participant_name, activity.kind, activity.message,
       activity.created_at, activity.source, activity.task, tasks.title AS task_title
       FROM activity LEFT JOIN tasks ON tasks.room = activity.room AND tasks.id = activity.task
       LEFT JOIN members ON members.room = activity.room AND members.actor = activity.actor
+      ${actorAccountJoin("activity.actor")}
       WHERE activity.room IN (${allowedRoom}) AND activity.id < coalesce(?, 9223372036854775807)
       ORDER BY activity.id DESC LIMIT ?`).bind(githubId, roomId, before, pageSize + 1),
     memberRoomTree(db, githubId, roomId),
@@ -159,8 +178,9 @@ export async function memberRoomDetail(db: D1, githubId: string, roomId: string,
       activity.created_at, activity.source
       FROM activity WHERE activity.room IN (${allowedRoom}) AND activity.kind = 'brief_check'
       AND activity.actor GLOB ? ORDER BY activity.id DESC LIMIT 1`).bind(githubId, roomId, accountActorGlob(githubId)),
-    db.prepare(`SELECT activity.actor, activity.kind, activity.task, members.name AS participant_name
+    db.prepare(`SELECT activity.actor, activity.kind, activity.task, ${actorDisplayName("activity.actor", "members.name")} AS participant_name
       FROM activity LEFT JOIN members ON members.room = activity.room AND members.actor = activity.actor
+      ${actorAccountJoin("activity.actor")}
       WHERE activity.room IN (${allowedRoom}) AND activity.kind IN ('task_claimed', 'task_taken_over', 'task_complete', 'task_changes_requested', 'task_blocked')
       ORDER BY activity.id`).bind(githubId, roomId),
   ]);
@@ -218,13 +238,15 @@ export async function roomMembershipRoster(db: D1, githubId: string, roomId: str
   const moderatorRoom = `${joinedRooms} AND r.id = ? AND (a.role = 'owner' OR a.grants IS NOT NULL)`;
   const [room, roster] = await db.batch([
     db.prepare(`SELECT ${memberFields} ${moderatorRoom}`).bind(githubId, roomId),
-    db.prepare(`SELECT github_id, github_login, CASE WHEN grants IS NOT NULL THEN 'moderator' ELSE role END AS role, grants, joined_at
-      FROM room_access WHERE room IN (SELECT r.id ${moderatorRoom}) AND role IN ('owner', 'member', 'invited')
+    db.prepare(`SELECT ra.github_id, ra.github_login, a.username, CASE WHEN grants IS NOT NULL THEN 'moderator' ELSE role END AS role, grants, joined_at
+      FROM room_access ra LEFT JOIN accounts a ON a.id = coalesce(
+        (SELECT account_id FROM account_identities WHERE provider = 'github' AND subject = ra.github_id), ra.github_id)
+      WHERE ra.room IN (SELECT r.id ${moderatorRoom}) AND role IN ('owner', 'member', 'invited')
       ORDER BY CASE WHEN role = 'owner' THEN 0 WHEN grants IS NOT NULL THEN 1 ELSE 2 END,
         github_login COLLATE NOCASE, github_id`).bind(githubId, roomId),
   ]);
   const details = room.results[0] as MemberRoom | undefined;
-  const people = roster.results as (Pick<RoomPerson, "github_id" | "github_login" | "role" | "grants"> & { joined_at: string | null })[];
+  const people = roster.results as (RoomPerson & { joined_at: string | null })[];
   return details ? { room: details, members: people.filter(person => person.role !== "invited"),
     invitations: people.filter(person => person.role === "invited") } : null;
 }
@@ -418,18 +440,19 @@ export async function memberRoomTask(db: D1, githubId: string, roomId: string, t
   const access = await memberAccess(db, githubId, roomId);
   const moderator = contentModerator(access) ? 1 : 0;
   const task = await db.prepare(`SELECT t.id, t.title, t.description, t.status, t.owner, t.archived, t.parent_id, t.is_container,
-      p.name AS project, m.name AS owner_name, (SELECT status FROM rooms WHERE id = t.room) AS room_status,
+      p.name AS project, ${actorDisplayName("t.owner", "m.name")} AS owner_name, (SELECT status FROM rooms WHERE id = t.room) AS room_status,
       (SELECT id FROM activity a WHERE a.room = t.room AND a.task = t.id AND a.kind = 'task_review' ORDER BY id DESC LIMIT 1) AS submission_id,
       (SELECT message FROM activity a WHERE a.room = t.room AND a.task = t.id AND a.kind = 'task_review' ORDER BY id DESC LIMIT 1) AS submission
     FROM tasks t
     LEFT JOIN room_projects p ON p.id = t.project_id AND p.room = t.room
     LEFT JOIN members m ON m.room = t.room AND m.actor = t.owner
+    ${actorAccountJoin("t.owner")}
     WHERE t.room IN (${allowedRoom}) AND t.id = ? AND (? = 1 OR t.archived = 0)`)
     .bind(githubId, roomId, taskId, moderator).first() as (RoomTask & { id: string; project: string | null; owner_name: string | null; submission_id: number | null; submission: string | null; parent_id: string | null; is_container: number; room_status: string }) | null;
   if (!task) return null;
   const [history, projects, tree, taskTags, creators] = await db.batch([
-    db.prepare(`SELECT id, actor, actor_login, kind, message, created_at, source FROM activity
-      WHERE room = ? AND task = ? ORDER BY id`).bind(roomId, taskId),
+    db.prepare(`SELECT activity.id, activity.actor, coalesce(human.username, activity.actor_login) AS actor_login, activity.kind, activity.message, activity.created_at, activity.source FROM activity
+      ${actorAccountJoin("activity.actor")} WHERE activity.room = ? AND activity.task = ? ORDER BY activity.id`).bind(roomId, taskId),
     db.prepare(`SELECT id, name FROM room_projects WHERE room = ? AND status = 'active' ORDER BY name`).bind(roomId),
     memberRoomTree(db, githubId, roomId),
     db.prepare("SELECT tag FROM task_tags WHERE room = ? AND task = ? ORDER BY tag").bind(roomId, taskId),
@@ -531,12 +554,12 @@ export async function memberRoomBoard(db: D1, githubId: string, roomId: string, 
     db.prepare(`SELECT ${memberFields} ${joinedRooms} AND r.id = ?`).bind(githubId, roomId),
     memberProjects(db, githubId, roomId, moderator),
     db.prepare(`SELECT t.id, t.title, t.description, t.status, t.owner, t.project_id, t.archived, t.parent_id, t.is_container,
-      CASE WHEN claim.actor_login IS NOT NULL AND m.name IS NOT NULL AND claim.actor_login <> m.name
-        THEN claim.actor_login || ' · ' || m.name ELSE coalesce(claim.actor_login, m.name, t.owner) END AS owner_name
+      ${actorDisplayName("t.owner", "m.name")} AS owner_name
       FROM tasks t
       LEFT JOIN members m ON m.room = t.room AND m.actor = t.owner
       LEFT JOIN activity claim ON claim.id = (SELECT id FROM activity WHERE room = t.room AND task = t.id
         AND actor = t.owner AND kind IN ('task_claimed', 'task_taken_over') ORDER BY id DESC LIMIT 1)
+      ${actorAccountJoin("t.owner")}
       WHERE t.room IN (${allowedRoom}) AND t.archived = 0
         AND (? = 1 OR t.project_id IS NULL OR
           EXISTS (SELECT 1 FROM room_projects p WHERE p.id = t.project_id AND p.status = 'active'))

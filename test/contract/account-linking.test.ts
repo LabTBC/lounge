@@ -31,6 +31,7 @@ function applyMigrations(db: Database, seedBeforeLinking?: () => void) {
   // the legacy rows before the backfill migration runs.
   seedBeforeLinking?.();
   db.exec(readFileSync(join("apps/cloudflare/migrations", "0018_account_linking.sql"), "utf8"));
+  db.exec(readFileSync(join("apps/cloudflare/migrations", "0019_task_tags.sql"), "utf8"));
   db.exec(readFileSync(join("apps/cloudflare/migrations", "0020_account_usernames.sql"), "utf8"));
 }
 
@@ -358,6 +359,35 @@ test("same verified email links Google to the existing GitHub account after sing
     expect(googleRoomsText).toContain("/rooms/link-room");
     expect(googleRoomsText).toContain("Moderator");
     expect(googleRoomsText).not.toContain(sharedEmail);
+    const boardPath = "/rooms/link-room/board";
+    const boardPost = (fields: Record<string, string>) => f.web(boardPath, {
+      method: "POST", headers: { Cookie: googleCookie, Origin: origin }, body: new URLSearchParams(fields),
+    });
+    expect((await boardPost({ action: "create_task", title: "Username display test" })).status).toBe(303);
+    const displayTask = f.db.query("SELECT id FROM tasks WHERE title = 'Username display test'").get() as { id: string };
+    expect((await boardPost({ action: "task_claim", task: displayTask.id })).status).toBe(303);
+    f.db.exec("INSERT INTO members (room, actor, name) VALUES ('link-room', 'github:700:dot', 'Research Dot')");
+    f.db.exec("INSERT INTO tasks (id, room, title, description, status, owner) VALUES ('dot-display', 'link-room', 'Dot display', '', 'in_progress', 'github:700:dot')");
+    const rename = await f.web("/account", { method: "POST",
+      headers: { Cookie: googleCookie, Origin: origin }, body: new URLSearchParams({ username: "newpioneer" }) });
+    expect(rename.status).toBe(303);
+    for (const cookie of [githubCookie, googleCookie]) {
+      for (const path of ["/", "/rooms", "/rooms/link-room", "/rooms/link-room/members", boardPath,
+        `/rooms/link-room/tasks/${displayTask.id}`, "/account"]) {
+        const page = await f.web(path, { headers: { Cookie: cookie } });
+        expect(page.status).toBe(200);
+        const html = await page.text();
+        expect(html).toContain("@newpioneer");
+        expect(html).not.toContain("@pioneer123");
+      }
+    }
+    const boardHtml = await (await f.web(boardPath, { headers: { Cookie: githubCookie } })).text();
+    expect(boardHtml).toContain("Research Dot (@newpioneer)");
+    const roomHtml = await (await f.web("/rooms/link-room", { headers: { Cookie: githubCookie } })).text();
+    expect(roomHtml).toContain("@newpioneer");
+    expect(roomHtml).not.toContain("@github-user-700");
+    expect(roomHtml).not.toContain("@google-linker");
+    expect(f.db.query("SELECT owner FROM tasks WHERE id = ?").get(displayTask.id)).toEqual({ owner: "github:700:web" });
     // Moderator grants ride on the canonical account: the linked identity
     // can open the members roster of the room where 700 holds `members`.
     const roster = await f.web("/rooms/mod-room/members", { headers: { Cookie: googleCookie } });
