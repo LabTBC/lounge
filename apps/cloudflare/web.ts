@@ -1,15 +1,18 @@
 import { LoungeError, validate } from "../../packages/protocol";
 import { accountActor, accountProvider, hash } from "./auth";
-import { attachPendingIdentity, findPendingLinkRequest, linkedIdentities, providerIdentity, providerLabel,
+import { attachPendingIdentity, emailFingerprint, findPendingLinkRequest, linkedIdentities, providerIdentity, providerLabel,
   resolveHostedIdentity } from "./accounts";
+import { bindMergeProof, confirmSameEmailMerge, canonicalMergedAccount, readMergePreview } from "./account-merge";
 import { accountUsername, claimUsername } from "./usernames";
+import { resolveInviteTarget, targetedInviteLabels } from "./targeted-invites";
+import { readAccountEmail, sealAccountEmail } from "./account-email-cookie";
 import { browserAuthorizeUrl, browserCallbackPath, browserIdentity, browserProviderForCallbackPath, browserProviders,
   type BrowserProvider } from "./browser-identity";
 import { homepage } from "./homepage";
 import type { OAuthEnv } from "./mcp-oauth";
 import { createInvitationDiagnostics, writeInvitationLog, type InvitationLogWriter } from "./observability";
-import { acceptPendingRoomInvitation, archiveBoardTask, createBoardTask, createRoomProject, claimBoardTask, execute, findRoomHandle, joinableRoom, memberRooms, memberRoomArchive, memberRoomBoard, memberRoomDetail, memberRoomKnowledge, memberRoomReviews, memberRoomTask, moveBoardTask, noteRoomTask, ownerRoomSettings, pendingRoomInvitations, previewRoomInviteLink, publicRooms, redeemRoomInviteLink, restoreBoardTask, reviewRoomTask, roomInviteLinks, roomMembershipRoster, setBoardTaskStatus, statusBoardTask, unblockBoardTask, type BoardStatus, type D1 } from "./store";
-import { accountPage, createRoomPage, createRoomPath, docsPage, inviteAcceptPage, inviteLinkCreatedPage, inviteSignInPage, linkConfirmPage,
+import { acceptPendingRoomInvitation, archiveBoardTask, createBoardTask, createRoomProject, claimBoardTask, execute, findRoomHandle, joinableRoom, memberRooms, memberRoomArchive, memberRoomBoard, memberRoomDetail, memberRoomKnowledge, memberRoomReviews, memberRoomTask, moveBoardTask, noteRoomTask, ownerRoomSettings, pendingRoomInvitations, previewRoomInviteLink, publicRooms, redeemRoomInviteLink, restoreBoardTask, reviewRoomTask, roomInviteLinks, roomMembershipRoster, sentDirectInvites, setBoardTaskStatus, statusBoardTask, unblockBoardTask, type BoardStatus, type D1 } from "./store";
+import { accountPage, createRoomPage, createRoomPath, docsPage, inviteAcceptPage, inviteLinkCreatedPage, inviteSignInPage, linkConfirmPage, mergeConfirmPage,
   linkStartPage, policyPage, roomArchivePage, roomArchiveUrl, roomJoinPage, roomMembersPage, roomBoardPage, roomBoardUrl, roomKnowledgePage,
   roomKnowledgeUrl, roomPage, roomReviewsPage, roomReviewsUrl, roomSettingsPage, roomTaskPage, roomsPage, signInChoicePage, webMessage,
   type RoomDraft, type TaskBoardContext } from "./web-pages";
@@ -19,6 +22,7 @@ import { accountPage, createRoomPage, createRoomPath, docsPage, inviteAcceptPage
 const docsGuide = () => import("./docs-source").then(module => module.docsGuide);
 
 const sessionCookie = "__Host-lounge-session";
+const accountEmailCookie = "__Host-lounge-account-email";
 const loginCookie = "__Host-lounge-web-login";
 const statePrefix = "lounge-web-";
 const loginLifetime = 600;
@@ -33,8 +37,8 @@ const inviteLinkPath = /^\/invite\/([A-Za-z0-9_-]{43})$/;
 // the target account (and only same-origin POSTs pass the global gate).
 const linkPath = /^\/auth\/link\/([A-Za-z0-9_-]{43})$/;
 // MCP linking carries the original /authorize restart inside the link URL:
-// /auth/link/<token>?return=/authorize?... That restart is the only value
-// Lounge ever honors across pages. It is validated here, again when the
+// /auth/link/<token>?return=/authorize?... A direct invitation path may
+// also survive linking. The return is validated here, again when the
 // link page is served, and again before the confirmation POST redirects, so
 // external or malformed values never become redirect targets.
 const linkRestartPath = /^\/auth\/link\/[A-Za-z0-9_-]{43}\?return=/;
@@ -48,16 +52,25 @@ const authorizeRestart = (value: string | null | undefined) => {
       : "";
   return /^\/authorize\?/.test(restart) ? restart : null;
 };
+const linkReturn = (value: string | null | undefined) => {
+  if (!value) return null;
+  const candidate = linkRestartPath.test(value) ? new URLSearchParams(value.slice(value.indexOf("?") + 1)).get("return") : value;
+  return candidate && inviteLinkPath.test(candidate) ? candidate : authorizeRestart(value);
+};
 const returnPathAllowed = (next: string) => roomPath.test(next) || next === createRoomPath || inviteLinkPath.test(next) ||
-  authorizeRestart(next) !== null || next === "/account" || linkPath.test(next);
+  linkReturn(next) !== null || next === "/account" || linkPath.test(next);
 const boardStatuses: readonly BoardStatus[] = ["open", "in_progress", "review", "blocked", "complete"];
 const boardStatus = (value: string) => boardStatuses.find(lane => lane === value) ?? null;
 const random = () => (crypto.randomUUID() + crypto.randomUUID()).replaceAll("-", "");
 const now = () => Math.floor(Date.now() / 1000);
 
-function cookie(request: Request, name: string) {
+function cookieValue(request: Request, name: string) {
   const prefix = name + "=";
-  const value = request.headers.get("Cookie")?.split(";").map(part => part.trim()).find(part => part.startsWith(prefix))?.slice(prefix.length);
+  return request.headers.get("Cookie")?.split(";").map(part => part.trim()).find(part => part.startsWith(prefix))?.slice(prefix.length) ?? null;
+}
+
+function cookie(request: Request, name: string) {
+  const value = cookieValue(request, name);
   return value && /^[a-f0-9]{64}$/.test(value) ? value : null;
 }
 
@@ -99,7 +112,7 @@ function formText(form: FormData, name: string) {
   return typeof value === "string" ? value.trim() : "";
 }
 
-async function createRoom(request: Request, db: D1, githubId: string, login: string) {
+async function createRoom(request: Request, db: D1, githubId: string, login: string, providerLogin: string) {
   const form = await request.formData().catch(() => null);
   if (!form) return createRoomPage(login, undefined, { message: "Enter the room details and try again.", status: 400 });
   const field = (name: keyof RoomDraft) => formText(form, name);
@@ -131,7 +144,7 @@ async function createRoom(request: Request, db: D1, githubId: string, login: str
   return redirect("/rooms/" + encodeURIComponent(draft.room));
 }
 
-async function handleBoard(request: Request, url: URL, db: D1, room: string, githubId: string, login: string) {
+async function handleBoard(request: Request, url: URL, db: D1, room: string, githubId: string, login: string, providerLogin: string) {
   const filter = url.searchParams.get("project");
   const project = filter === "all" ? null : filter;
   const filters = { q: url.searchParams.get("q") ?? "", status: url.searchParams.get("status") ?? "",
@@ -269,7 +282,7 @@ async function handleBoard(request: Request, url: URL, db: D1, room: string, git
   return fail("Choose a board action.", 400);
 }
 
-async function handleArchive(request: Request, url: URL, db: D1, room: string, githubId: string, login: string) {
+async function handleArchive(request: Request, url: URL, db: D1, room: string, githubId: string, login: string, providerLogin: string) {
   const query = url.searchParams.get("q")?.trim() ?? "";
   if (query.length > 200) {
     return webMessage("Search is too long", "Search archived stories with up to 200 characters.", 400, login);
@@ -295,7 +308,7 @@ async function handleArchive(request: Request, url: URL, db: D1, room: string, g
   return roomArchivePage(login, archive, query, { message: "Choose an archive action.", status: 400 });
 }
 
-async function handleRoomSettings(request: Request, db: D1, roomId: string, githubId: string, login: string) {
+async function handleRoomSettings(request: Request, db: D1, roomId: string, githubId: string, login: string, providerLogin: string) {
   const room = await ownerRoomSettings(db, githubId, roomId);
   if (!room) return webMessage("Room settings unavailable", "Only the room owner can edit the name and handle.", 404, login);
   if (request.method === "GET") return roomSettingsPage(login, room);
@@ -322,28 +335,35 @@ async function handleRoomSettings(request: Request, db: D1, roomId: string, gith
   return redirect(`/rooms/${encodeURIComponent(draft.handle.toLowerCase())}`);
 }
 
-async function handleRoomMembers(request: Request, url: URL, db: D1, roomId: string, githubId: string, login: string,
+async function handleRoomMembers(request: Request, url: URL, db: D1, roomId: string, githubId: string, login: string, providerLogin: string,
   env: OAuthEnv, fetcher: typeof fetch) {
   const roster = await roomMembershipRoster(db, githubId, roomId);
   if (!roster) return webMessage("Room not found", "This room view may be unavailable to your account.", 404, login);
-  const links = await roomInviteLinks(db, roomId);
-  if (request.method === "GET") return roomMembersPage(login, roster, undefined, links);
+  const canInvite = roster.room.role === "owner" || roster.room.grants?.split(",").includes("members");
+  const [links, targetLabels, direct] = canInvite ? await Promise.all([roomInviteLinks(db, roomId, githubId), targetedInviteLabels(db, env, roomId, githubId), sentDirectInvites(db, roomId, githubId)])
+    : [[] as Awaited<ReturnType<typeof roomInviteLinks>>, new Map<string, string>(), [] as Awaited<ReturnType<typeof sentDirectInvites>>];
+  if (request.method === "GET") return roomMembersPage(login, roster, undefined, links, targetLabels, direct);
   const form = await request.formData().catch(() => null);
   const fail = (message: string, status: number, github = "") =>
-    roomMembersPage(login, roster, { message, status, github }, links);
+    roomMembersPage(login, roster, { message, status, github }, links, targetLabels, direct);
   if (!form) return fail("Enter the invitation details and try again.", 400);
   const action = formText(form, "action");
   const github = formText(form, "github");
   const errorStatus = (error: LoungeError) =>
     error.code === "conflict" ? 409 : error.code === "not_found" ? 404 : error.code === "forbidden" ? 403 : 400;
   const account = { accountId: githubId, login, actor: accountActor(githubId, "web") };
-  if (action === "create_link") {
+  if (["create_link", "invite_email", "invite_username", "resend_targeted", "resend_link"].includes(action)) {
+    if (!canInvite) return fail("Inviting requires the members permission", 403);
     try {
-      const created = await execute(db, "room_invite_link_create", { room: roomId }, account, undefined, "web") as
-        { invitation: string; path: string; expires_at: string };
+      const targeted = action === "resend_targeted" || action === "resend_link" ? { resend: formText(form, "invitation") }
+        : action === "invite_email" || action === "invite_username" ? { target: await resolveInviteTarget(db, env,
+          roomId, action === "invite_email" ? "email" : "username", formText(form, "target")) } : undefined;
+      const created = await execute(db, "room_invite_link_create", { room: roomId }, account, undefined, "web", targeted) as
+        { invitation: string; path: string; expires_at: string; targeted?: boolean };
       const linkPage = inviteLinkCreatedPage(login, {
         room: roster.room.name, url: url.origin + created.path, expiresAt: created.expires_at,
         back: `/rooms/${encodeURIComponent(roster.room.handle)}/members`,
+        targeted: created.targeted ?? Boolean(targeted && "target" in targeted),
       });
       // The one-time URL is in the DOM; keep the token-bearing page no-referrer.
       linkPage.headers.set("Referrer-Policy", "no-referrer");
@@ -358,6 +378,19 @@ async function handleRoomMembers(request: Request, url: URL, db: D1, roomId: str
     if (!invitation) return fail("Choose an invitation link to revoke.", 400);
     try {
       await execute(db, "room_invite_link_revoke", { room: roomId, invitation }, account, undefined, "web");
+    } catch (error) {
+      if (!(error instanceof LoungeError)) throw error;
+      return fail(error.message, errorStatus(error));
+    }
+    return redirect(`/rooms/${encodeURIComponent(roster.room.handle)}/members`);
+  }
+  if (action === "resend_direct" || action === "revoke_direct") {
+    if (!canInvite) return fail("Inviting requires the members permission", 403);
+    const invitation = formText(form, "invitation");
+    if (!invitation) return fail("Choose a pending invitation.", 400);
+    try {
+      await execute(db, action === "resend_direct" ? "room_invite_resend" : "room_invite_revoke",
+        { room: roomId, github: "invitee" }, account, undefined, "web", undefined, invitation);
     } catch (error) {
       if (!(error instanceof LoungeError)) throw error;
       return fail(error.message, errorStatus(error));
@@ -392,7 +425,7 @@ async function handleRoomMembers(request: Request, url: URL, db: D1, roomId: str
   };
   try {
     await execute(db, method, { room: roomId, github },
-      { accountId: githubId, login, actor: accountActor(githubId, "web") }, findGitHubUser, "web");
+      account, findGitHubUser, "web");
   } catch (error) {
     if (!(error instanceof LoungeError)) throw error;
     const status = error.code === "conflict" ? 409 : error.code === "not_found" ? 404 : error.code === "forbidden" ? 403 : 400;
@@ -401,7 +434,7 @@ async function handleRoomMembers(request: Request, url: URL, db: D1, roomId: str
   return redirect(`/rooms/${encodeURIComponent(roster.room.handle)}/members`);
 }
 
-async function handleRoomKnowledge(request: Request, url: URL, db: D1, room: string, githubId: string, login: string) {
+async function handleRoomKnowledge(request: Request, url: URL, db: D1, room: string, githubId: string, login: string, providerLogin: string) {
   const actor = accountActor(githubId, "web");
   const query = url.searchParams.get("q")?.trim() ?? "";
   const entry = url.searchParams.get("entry") || null;
@@ -437,8 +470,9 @@ async function handleRoomKnowledge(request: Request, url: URL, db: D1, room: str
 
 const publicPolicyPaths = new Set(["/privacy", "/terms"]);
 
-// Recipient flow for a one-time invitation link. GET never mutates; the
-// token-bearing pages are no-store (page default) and no-referrer.
+// Recipient flow for a one-time invitation link. GET never mutates. The
+// sign-in and error pages are no-referrer; the confirmation form sends only
+// the origin so same-origin POSTs pass the CSRF gate without leaking the link.
 async function handleInvite(request: Request, db: D1, token: string, user: Record<string, unknown> | null,
   providers: readonly BrowserProvider[]) {
   const action = `/invite/${token}`;
@@ -455,17 +489,27 @@ async function handleInvite(request: Request, db: D1, token: string, user: Recor
     }
     return noReferrer(inviteSignInPage(providers, action));
   }
-  const login = String(user.github_login);
-  const account = { accountId: String(user.github_id), login };
+  const account = { accountId: String(user.github_id), login: String(user.github_login) };
+  const login = await accountUsername(db, account.accountId) ?? account.login;
+  const preview = await previewRoomInviteLink(db, token, account.accountId);
+  if (preview?.state === "wrong_account") {
+    if (request.method === "POST") await redeemRoomInviteLink(db, token, account);
+    return noReferrer(webMessage("Invitation for a different account",
+      "Sign out and sign in with the account this invitation was sent to, then open the link again.", 403, login));
+  }
   if (request.method === "POST") {
     const redemption = await redeemRoomInviteLink(db, token, account);
     if (!redemption) return unavailable(login);
     return redirect(`/rooms/${encodeURIComponent(redemption.room.handle)}${redemption.outcome === "joined" ? "?joined=1" : ""}`);
   }
-  const preview = await previewRoomInviteLink(db, token, account.accountId);
   if (!preview) return unavailable(login);
   if (preview.state === "member") return redirect(`/rooms/${encodeURIComponent(preview.room.handle)}`);
-  return noReferrer(inviteAcceptPage(login, preview.room.name, action));
+  const confirmation = inviteAcceptPage(login, preview.room.name, action, preview.targeted);
+  // Fetch's Origin-header algorithm serializes a non-CORS form POST's
+  // origin as null under no-referrer, even for a same-origin form. With
+  // strict-origin the browser sends the origin but never the token path.
+  confirmation.headers.set("Referrer-Policy", "strict-origin");
+  return confirmation;
 }
 
 // Verified-email linking confirmation. The pending request holds one proof
@@ -481,6 +525,21 @@ async function handleLinkConfirmation(request: Request, db: D1, token: string, s
   const session = sessionHash ? await db.prepare(
     "SELECT github_id, github_login FROM web_sessions WHERE token_hash = ? AND expires_at > ?",
   ).bind(sessionHash, now()).first() as { github_id: string; github_login: string } | null : null;
+  const login = session ? await accountUsername(db, session.github_id) ?? session.github_login : null;
+  if (pending.merge) {
+    const preview = await readMergePreview(db, token, sessionHash);
+    if (request.method === "GET") {
+      if (!session || !preview) return linkStartPage([pending.provider === "github" ? "google" : "github"], token, null, returnTo, true);
+      return mergeConfirmPage(login, token, preview, returnTo);
+    }
+    if (!session || !preview) return webMessage("Confirm both accounts first", "Sign in with the other verified method to continue.", 409);
+    const form = await request.formData().catch(() => null);
+    const revision = form?.get("merge_revision");
+    if (typeof revision !== "string" || await confirmSameEmailMerge(db, token, sessionHash, revision) !== "merged") {
+      return webMessage("Account merge could not be completed", "The account proofs or room permissions changed. Reopen the confirmation and check the current details.", 409, login);
+    }
+    return redirect(returnTo ?? "/account?linked=1");
+  }
   if (request.method === "POST") {
     if (!session) {
       return webMessage("Sign in to continue",
@@ -489,16 +548,15 @@ async function handleLinkConfirmation(request: Request, db: D1, token: string, s
     if (session.github_id !== pending.accountId) {
       return webMessage("This linking request belongs to a different account",
         "The browser session belongs to another Lounge account than the one being linked. For safety, sign in with the matching method and confirm from there.",
-        409, session.github_login);
+        409, login);
     }
     const outcome = await attachPendingIdentity(db, token);
     if (outcome.status === "not_found") return expired();
     if (outcome.status === "already_linked") {
       return webMessage("Already linked",
-        "That sign-in method is already attached to a Lounge account.", 409, session.github_login);
+        "That sign-in method is already attached to a Lounge account.", 409, login);
     }
-    // `returnTo` is only ever a same-origin /authorize restart for an MCP
-    // connection that was waiting on this confirmation.
+    // Resume the validated MCP connection or exact invitation path.
     return redirect(returnTo ?? "/account?linked=1");
   }
   if (!session) {
@@ -512,15 +570,15 @@ async function handleLinkConfirmation(request: Request, db: D1, token: string, s
   if (session.github_id !== pending.accountId) {
     return webMessage("This linking request belongs to a different account",
       "The browser session belongs to another Lounge account than the one being linked. For safety, sign in with the matching method and confirm from there.",
-      409, session.github_login);
+      409, login);
   }
-  return linkConfirmPage(session.github_login, pending.provider, pending.accountId, pending.login, token, returnTo);
+  return linkConfirmPage(login, pending.provider, pending.accountId, pending.login, token, returnTo);
 }
 
 // The username belongs to the authenticated canonical account. The page
 // also shows connected sign-in methods without exposing email fingerprints.
 async function handleAccountPage(request: Request, url: URL, db: D1, accountId: string, login: string,
-  providers: readonly BrowserProvider[]) {
+  providers: readonly BrowserProvider[], env: OAuthEnv, session: string | null) {
   let feedback: { status: number; message: string; draft: string } | undefined;
   if (request.method === "POST") {
     const form = await request.formData().catch(() => null);
@@ -530,9 +588,10 @@ async function handleAccountPage(request: Request, url: URL, db: D1, accountId: 
     if ("username" in result) return redirect("/account?saved=1");
     feedback = { status: result.status, message: result.message, draft: draft.slice(0, 30) };
   }
-  const [identities, username] = await Promise.all([linkedIdentities(db, accountId), accountUsername(db, accountId)]);
-  return accountPage(login, { accountId, login, providers }, identities, url.searchParams.get("linked") === "1",
-    username, url.searchParams.get("saved") === "1", feedback);
+  const [identities, username, email] = await Promise.all([linkedIdentities(db, accountId), accountUsername(db, accountId),
+    readAccountEmail(db, env, cookieValue(request, accountEmailCookie), session, accountId)]);
+  return accountPage(login, providers, identities, url.searchParams.get("linked") === "1",
+    username, url.searchParams.get("saved") === "1", feedback, email);
 }
 
 export function isWebRequest(url: URL) {
@@ -564,6 +623,12 @@ export async function handleWeb(
   if (publicPolicyPaths.has(path)) return policyPage(path === "/privacy" ? "privacy" : "terms");
   if (!enabled && path !== "/") return webMessage("Web sign-in is unavailable", "Try again later or return to the Lounge homepage.", 503);
   if (request.method === "POST" && !sameOriginPost(request, url)) {
+    if (inviteMatch) {
+      const response = webMessage("Invitation could not be accepted",
+        "Open the invitation link again in the same browser and choose Join. If the problem continues, ask the room owner for help.", 403);
+      response.headers.set("Referrer-Policy", "no-referrer");
+      return correlated(response);
+    }
     return new Response(null, { status: 403 });
   }
   const db = env.DB;
@@ -619,51 +684,58 @@ export async function handleWeb(
       if (!code || url.searchParams.has("error")) return redirect("/rooms", cookies);
       const callback = url.origin + browserCallbackPath(callbackProvider);
       const identity = await browserIdentity(callbackProvider, fetcher, env, callback, code, verifier);
-      // The provider email lives only in `identity`; the resolver fingerprints
-      // it in memory and returns account-level facts.
+      // The resolver fingerprints the provider email in memory. Only a
+      // successful browser session may retain an encrypted copy for settings.
       const currentSession = sessionHash ? await db.prepare(
         "SELECT github_id, github_login FROM web_sessions WHERE token_hash = ? AND expires_at > ?",
       ).bind(sessionHash, now()).first() as { github_id: string; github_login: string } | null : null;
+      const currentLogin = currentSession ? await accountUsername(db, currentSession.github_id) ?? currentSession.github_login : null;
       const resolved = await resolveHostedIdentity(db, env, providerIdentity(identity));
       if (resolved.status === "email_unverified") {
         return webMessage("Sign-in needs a verified email",
           `${providerLabel(callbackProvider)} did not confirm a verified primary email, so Lounge cannot create a new account for it. ` +
           "Existing accounts can still sign in as before; check the approved scopes for Lounge in your provider profile settings and try again.",
-          403, currentSession?.github_login ?? null);
+          403, currentLogin);
       }
       if (resolved.status === "email_conflict" ||
-          (resolved.status === "link_required" && currentSession && currentSession.github_id !== resolved.accountId)) {
+          (resolved.status === "link_required" && !resolved.merge && currentSession && currentSession.github_id !== resolved.accountId)) {
         return webMessage("This sign-in matches a different Lounge account",
           "The verified email on this sign-in already belongs to another Lounge account. For safety, Lounge will not link or merge accounts by itself. " +
           "Sign in with the matching method, or contact the maintainer if both accounts are yours.",
-          409, currentSession?.github_login ?? null);
+          409, currentLogin);
       }
       if (resolved.status === "link_required") {
+        const returnTo = linkReturn(pending.return_path);
+        if (resolved.merge) return linkStartPage(providers.filter(candidate => candidate !== callbackProvider), resolved.linkToken, null, returnTo, true);
         if (currentSession) {
           // Proof of both sides: the fresh provider callback above matched
           // the verified email, and the browser holds an active session for
           // the target account. The single-use form below attaches it and
           // resumes the MCP /authorize restart if the sign-in carried one.
-          return linkConfirmPage(currentSession.github_login, callbackProvider,
-            resolved.accountId, resolved.login, resolved.linkToken, authorizeRestart(pending.return_path));
+          return linkConfirmPage(currentLogin, callbackProvider,
+            resolved.accountId, resolved.login, resolved.linkToken, returnTo);
         }
         // No session: the matching email is one proof; the user now proves
         // the existing account by signing in with its method.
         return linkStartPage(providers.filter(candidate => candidate !== callbackProvider),
-          resolved.linkToken, currentSession?.github_login ?? null);
+          resolved.linkToken, currentLogin, returnTo);
       }
       const token = random();
+      const sealedEmail = await sealAccountEmail(env, identity.email, token, resolved.accountId);
+      const newSessionHash = await hash(token);
       await db.batch([
         db.prepare("DELETE FROM web_sessions WHERE expires_at <= ? OR token_hash = ?").bind(now(), sessionHash),
         db.prepare("INSERT INTO web_sessions VALUES (?, ?, ?, ?)").bind(
-          await hash(token), resolved.accountId, resolved.login, now() + sessionLifetime),
+          newSessionHash, resolved.accountId, resolved.login, now() + sessionLifetime),
       ]);
-      return redirect(pending.return_path, [...cookies, setCookie(sessionCookie, token, sessionLifetime)]);
+      await bindMergeProof(db, pending.return_path, resolved.accountId, newSessionHash, await emailFingerprint(env, identity.email), callbackProvider);
+      return redirect(pending.return_path, [...cookies, setCookie(sessionCookie, token, sessionLifetime),
+        setCookie(accountEmailCookie, sealedEmail, sealedEmail ? sessionLifetime : 0)]);
     }
 
     if (signOut) {
       if (sessionHash) await db.prepare("DELETE FROM web_sessions WHERE token_hash = ?").bind(sessionHash).all();
-      return redirect("/rooms", [setCookie(sessionCookie, "", 0)]);
+      return redirect("/rooms", [setCookie(sessionCookie, "", 0), setCookie(accountEmailCookie, "", 0)]);
     }
 
     const lookupUser = () => sessionHash && db.prepare(
@@ -680,6 +752,7 @@ export async function handleWeb(
     } else {
       user = await lookupUser();
     }
+    if (typeof user?.github_id === "string") user.github_id = await canonicalMergedAccount(db, user.github_id);
     if (path === "/") {
       const rooms = await publicRooms(db, "recent").catch(() => {
         console.error("Could not load public rooms for the homepage");
@@ -687,25 +760,28 @@ export async function handleWeb(
       });
       return homepage(enabled, rooms, user ? {
         login: String(user.github_login), accountId: String(user.github_id), provider: accountProvider(String(user.github_id)),
+        username: await accountUsername(db, String(user.github_id)).catch(() => null),
       } : null, providers);
     }
-    if (path === "/docs") return docsPage(user ? String(user.github_login) : null, await docsGuide());
+    if (path === "/docs") return docsPage(user ? await accountUsername(db, String(user.github_id)) ?? String(user.github_login) : null, await docsGuide());
     if (inviteMatch) return await handleInvite(request, db, inviteMatch[1], user, providers);
     if (linkMatch) return await handleLinkConfirmation(request, db, linkMatch[1], sessionHash,
-      authorizeRestart(url.searchParams.get("return")));
+      linkReturn(url.searchParams.get("return")));
     if (path === "/account") {
       if (!user) return request.method === "POST"
         ? webMessage("Sign in to continue", "Your session may have expired. Go to My rooms and sign in again.", 401)
         : roomsPage(null, [], [], "/account", providers);
-      return await handleAccountPage(request, url, db, String(user.github_id), String(user.github_login), providers);
+      return await handleAccountPage(request, url, db, String(user.github_id), String(user.github_login), providers, env, session);
     }
     if (!slug && !newRoom && path !== "/rooms") return webMessage("Room not found", "Check the room address and try again.", 404);
     if (!user) return request.method === "POST"
       ? webMessage("Sign in to continue", "Your session may have expired. Go to My rooms and sign in again.", 401)
       : roomsPage(null, [], [], slug || newRoom ? path : undefined, providers);
-    const login = String(user.github_login);
     const githubId = String(user.github_id);
-    if (newRoom) return request.method === "POST" ? await createRoom(request, db, githubId, login) : createRoomPage(login);
+    const providerLogin = String(user.github_login);
+    const username = await accountUsername(db, githubId);
+    const login = username ?? providerLogin;
+    if (newRoom) return request.method === "POST" ? await createRoom(request, db, githubId, login, providerLogin) : createRoomPage(login);
     if (!slug) {
       const listInvitations = async () => {
         const diagnostics = createInvitationDiagnostics("room_invitations", requestId, "web", {}, invitationLog);
@@ -718,12 +794,12 @@ export async function handleWeb(
           throw error;
         }
       };
-      const [rooms, invitations, username] = await Promise.all([memberRooms(db, githubId), listInvitations(), accountUsername(db, githubId)]);
+      const [rooms, invitations] = await Promise.all([memberRooms(db, githubId), listInvitations()]);
       return correlated(roomsPage(login, rooms, invitations, undefined, providers, username));
     }
     const room = await findRoomHandle(db, slug);
     if (!view && !taskId && request.method === "POST" && url.searchParams.get("accept-invitation") === "1") {
-      const result = room ? await acceptPendingRoomInvitation(db, room.id, githubId, login) : "unavailable";
+      const result = room ? await acceptPendingRoomInvitation(db, room.id, githubId, providerLogin) : "unavailable";
       if (room && result === "joined") return redirect(`/rooms/${encodeURIComponent(room.handle)}?joined=1`);
       if (result === "already_joined") return webMessage("You’ve already joined this room", "Open it from My rooms.", 200, login);
       return webMessage("Invitation unavailable", `You’re signed in as @${login}. This invitation may have been revoked, expired, or sent to a different account. Check your sign-in or ask the room owner for a new invitation.`, 404, login);
@@ -920,7 +996,7 @@ export async function handleWeb(
     if (view === "archive") return await handleArchive(request, url, db, room.id, githubId, login);
     if (view === "knowledge") return await handleRoomKnowledge(request, url, db, room.id, githubId, login);
     if (view === "settings") return await handleRoomSettings(request, db, room.id, githubId, login);
-    if (view === "members") return await handleRoomMembers(request, url, db, room.id, githubId, login, env, fetcher);
+    if (view === "members") return await handleRoomMembers(request, url, db, room.id, githubId, login, providerLogin, env, fetcher);
     const cursor = Number(url.searchParams.get("before"));
     const before = Number.isSafeInteger(cursor) && cursor > 0 ? cursor : null;
     const detail = await memberRoomDetail(db, githubId, room.id, before);

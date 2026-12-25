@@ -1,5 +1,6 @@
 import { LoungeError } from "../../packages/protocol";
 import { providerIdentity, resolveHostedIdentity } from "./accounts";
+import { actorForProviderSignIn, resolveMergedCredential } from "./account-merge";
 import { verifiedPrimaryEmail } from "./github-browser";
 import type { D1 } from "./store";
 
@@ -13,7 +14,7 @@ export interface AuthEnv {
   // fingerprints stay null and email matching is disabled (legacy behavior).
   ACCOUNT_LINK_EMAIL_HMAC_KEY?: string;
 }
-export type Identity = { actor: string; accountId: string; login: string; provider?: "github" | "google" };
+export type Identity = { actor: string; accountId: string; login: string; provider?: "github" | "google"; originalActor?: string };
 type Fetcher = typeof fetch;
 
 export function accountActorPrefix(accountId: string) {
@@ -58,13 +59,13 @@ export async function authenticate(env: AuthEnv, request: Request): Promise<Iden
   const row = await env.DB.prepare("SELECT github_id, github_login, actor FROM lounge_tokens WHERE token_hash = ? AND expires_at > ?")
     .bind(await hash(token), now()).first();
   if (typeof row?.github_id !== "string") return null;
-  return { accountId: row.github_id, login: String(row.github_login), actor: String(row.actor) };
+  return resolveMergedCredential(env.DB, { accountId: row.github_id, login: String(row.github_login), actor: String(row.actor) });
 }
 
 export function actingAs(identity: Identity | "demo", input: unknown) {
   if (identity === "demo" || !input || typeof input !== "object" || Array.isArray(input)) return input;
   const supplied = (input as Record<string, unknown>).actor;
-  if (supplied !== undefined && supplied !== identity.actor) {
+  if (supplied !== undefined && supplied !== identity.actor && supplied !== identity.originalActor) {
     throw new LoungeError("forbidden", "This token cannot act as another participant");
   }
   return { ...input, actor: identity.actor };
@@ -197,7 +198,7 @@ export async function authRoute(
         "This GitHub account matches the verified email of a different existing Lounge account. Sign in with the matching method or contact the maintainer.");
     }
     const token = "lounge_" + hex(crypto.getRandomValues(new Uint8Array(32)));
-    const actor = accountActor(resolved.accountId, String(consumed.label));
+    const actor = await actorForProviderSignIn(env.DB, resolved.accountId, String(user.id), String(consumed.label));
     const expires_at = now() + lifetime;
     await env.DB.batch([
       env.DB.prepare("DELETE FROM lounge_tokens WHERE expires_at <= ?").bind(now()),

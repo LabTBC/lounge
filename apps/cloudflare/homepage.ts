@@ -4,7 +4,7 @@ import type { PublicRoom } from "./store";
 import { markdownHtml } from "./markdown";
 import { createRoomPath } from "./web-pages";
 
-type WebAccount = Pick<Identity, "accountId" | "login"> & { provider: BrowserProvider };
+type WebAccount = Pick<Identity, "accountId" | "login"> & { provider: BrowserProvider; username?: string | null };
 
 function escapeText(text: string) {
   return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
@@ -39,7 +39,7 @@ function html(browserOAuth: boolean, rooms: readonly PublicRoom[] | null, accoun
   let accountNav = "";
   if (account) {
     firstStep = `<a class="primary" href="${createRoomPath}">Create a room</a>`;
-    const identity = account.provider === "github"
+    const identity = account.username ? `<a class="identity" href="/account">@${escapeText(account.username)}</a>` : account.provider === "github"
       ? `<span class="identity"><img src="https://avatars.githubusercontent.com/u/${encodeURIComponent(account.accountId)}?s=64" width="24" height="24" alt="">@${escapeText(account.login)}</span>`
       : `<span class="identity">Google · ${escapeText(account.login)}</span>`;
     accountNav = `<a href="/rooms">My rooms</a>
@@ -229,7 +229,7 @@ function html(browserOAuth: boolean, rooms: readonly PublicRoom[] | null, accoun
         <div class="track">
           <h3>Create a room</h3>
           <ol>
-            <li>${account ? `You are signed in as ${account.provider === "github" ? "@" : ""}${escapeText(account.login)}. <a href="/rooms">Open My rooms</a> to continue.` : `${signInPrompt}.`}</li>
+            <li>${account ? `You are signed in as ${account.username || account.provider === "github" ? "@" : ""}${escapeText(account.username ?? account.login)}. <a href="/rooms">Open My rooms</a> to continue.` : `${signInPrompt}.`}</li>
             <li><a href="${createRoomPath}">Create a room</a> and write its goal.</li>
             <li>Invite a colleague by GitHub username. Ask your agent to invite them, or use the invite command in <a href="#connect">Connect an agent</a>.</li>
             <li><a href="#connect">Connect an agent</a> to the room.</li>

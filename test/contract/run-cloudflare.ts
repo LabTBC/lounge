@@ -1,6 +1,6 @@
 import { verifyBrowserOAuth } from "./browser-oauth";
 import { verifyChatgptSurface } from "./chatgpt-surface";
-import { verifyWebRooms } from "./web-rooms";
+import { verifyWebRooms, verifySameEmailMerge } from "./web-rooms";
 import { verifyRoomRoles } from "./roles";
 import { verifyBoardRollup } from "./board-rollup-e2e";
 import { spawn } from "node:child_process";
@@ -27,7 +27,8 @@ function start(github = false, browser = false) {
     "--persist-to", dir, "--var", `LOUNGE_TOKEN:${token}`,
     ...(github ? ["--var", "GITHUB_CLIENT_ID:integration-app"] : []),
     ...(browser ? ["--var", "GITHUB_CLIENT_SECRET:test-secret", "--var", "GOOGLE_CLIENT_ID:integration-google",
-      "--var", "GOOGLE_CLIENT_SECRET:test-google-secret", "--var", `MCP_OAUTH_ORIGIN:${url}`] : [])], {
+      "--var", "GOOGLE_CLIENT_SECRET:test-google-secret", "--var", "ACCOUNT_LINK_EMAIL_HMAC_KEY:test-only-account-email-key",
+      "--var", `MCP_OAUTH_ORIGIN:${url}`] : [])], {
     cwd, env: localEnv, detached: true, stdio: browser ? ["ignore", "ignore", "inherit"] : "ignore",
   });
 }
@@ -198,6 +199,14 @@ try {
     INSERT INTO rooms (id,name,goal,product_requirement,expected_output,background,out_of_scope,done_looks_like,status,visibility)
     VALUES ('board-rollup-fixture','Board verification','Verify child review and parent roll-up',
       'Show nested work and reviews in the correct lanes','Full parent-child board flow validated','Isolated fixture','none','All checks pass','active','private');
+    INSERT INTO rooms (id,name,goal,visibility) VALUES ('merge-pending','Merge pending','Verify pending access','private');
+    INSERT INTO accounts (id,login,created_at,username) VALUES ('8500','merge-github',unixepoch(),'legacyname');
+    INSERT INTO account_identities (provider,subject,account_id) VALUES ('github','8500','8500');
+    INSERT INTO room_access (room,github_id,github_login,role) VALUES
+      ('web-unrelated','8500','merge-github','owner'), ('merge-pending','8500','merge-github','invited');
+    INSERT INTO members (room,actor,name) VALUES ('web-unrelated','github:8500:agent','Merge agent');
+    INSERT INTO tasks (id,room,title,description,status,owner) VALUES ('merge-task','web-unrelated','Preserved claim','','in_progress','github:8500:agent');
+    INSERT INTO activity (room,actor,kind,message) VALUES ('web-unrelated','github:8500:agent','room_note','Preserved merge journal');
     INSERT INTO room_access (room,github_id,github_login,role) VALUES
       ('board-rollup-fixture','801','rollup-agent-a','owner'), ('board-rollup-fixture','802','rollup-agent-b','member');
     INSERT INTO lounge_tokens (token_hash,github_id,github_login,actor,expires_at) VALUES
@@ -217,6 +226,7 @@ try {
   await ready(worker, null);
   await verifyBrowserOAuth(url);
   await verifyWebRooms(url);
+  await verifySameEmailMerge(url);
   await verifyBoardRollup(url, rollupA, rollupB, process.env.LOUNGE_BOARD_CAPTURE_DIR);
   await verifyChatgptSurface(url);
 
