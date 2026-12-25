@@ -75,8 +75,10 @@ function createD1Fixture(throughTags = true) {
   for (const migration of migrations) db.exec(readFileSync(join("apps/cloudflare/migrations", migration), "utf8"));
   if (throughTags) {
     db.exec(readFileSync(join("apps/cloudflare/migrations", "0019_task_tags.sql"), "utf8"));
+    db.exec(readFileSync(join("apps/cloudflare/migrations", "0020_account_usernames.sql"), "utf8"));
     db.exec(readFileSync(join("apps/cloudflare/migrations", "0022_targeted_invites.sql"), "utf8"));
     db.exec(readFileSync(join("apps/cloudflare/migrations", "0023_sent_invitations.sql"), "utf8"));
+    db.exec(readFileSync(join("apps/cloudflare/migrations", "0024_same_email_merge.sql"), "utf8"));
   }
   function prepare(sql: string) {
     return {

@@ -46,6 +46,7 @@ export async function verifyWebRooms(origin: string) {
   assert.equal(signedIn.status, 303);
   assert.equal(signedIn.headers.get("Location"), "/rooms/web-owned");
   const cookie = sessionCookie(signedIn, "__Host-lounge-session");
+  const githubEmailCookie = sessionCookie(signedIn, "__Host-lounge-account-email");
   assert.equal((await callWith(callback, pending)).status, 400);
 
   const googleAuthorize = await call("/auth/web/google?next=%2Frooms");
@@ -61,23 +62,29 @@ export async function verifyWebRooms(origin: string) {
   assert.equal(googleSignedIn.status, 303);
   assert.equal(googleSignedIn.headers.get("Location"), "/rooms");
   const googleCookie = sessionCookie(googleSignedIn, "__Host-lounge-session");
+  const googleEmailCookie = sessionCookie(googleSignedIn, "__Host-lounge-account-email");
   const googleDashboard = await callWith("/rooms", googleCookie);
   assert.equal(googleDashboard.status, 200);
   const googleDashboardText = await googleDashboard.text();
   assert.match(googleDashboardText, /google-test/);
   assert.doesNotMatch(googleDashboardText, /google-oauth@example\.test/);
 
-  // The account page lists the linked sign-in methods without any email.
-  // These sign-ins are not linked (their verified emails differ), so
-  // the Google account shows only its own identity row.
-  const account = await callWith("/account", googleCookie);
+  // The two provider fixtures have different verified emails. Each sees its
+  // own address and connected method, with no email in the other account.
+  const account = await callWith("/account", `${googleCookie}; ${googleEmailCookie}`);
   assert.equal(account.status, 200);
   const accountText = await account.text();
-  assert.match(accountText, /My sign-in methods/);
+  assert.match(accountText, /Account settings/);
+  assert.match(accountText, /google-oauth@example\.test/);
   assert.match(accountText, /<strong>Google<\/strong>/);
   assert.doesNotMatch(accountText, /<strong>GitHub<\/strong>/);
-  assert.doesNotMatch(accountText, /example\.test/);
+  assert.doesNotMatch(accountText, /oauth-test@example\.test/);
   assert.match(accountText, /Choose your Lounge username/);
+  const githubAccount = await callWith("/account", `${cookie}; ${githubEmailCookie}`);
+  assert.match(await githubAccount.text(), /oauth-test@example\.test/);
+  const mismatched = await callWith("/account", `${cookie}; ${googleEmailCookie}`);
+  assert.doesNotMatch(await mismatched.text(), /example\.test/);
+  assert.match(await (await callWith("/account", googleCookie)).text(), /Verified email is unavailable/);
   const claimUsername = await call("/account", {
     method: "POST", headers: { Cookie: googleCookie, Origin: origin },
     body: new URLSearchParams({ username: "GoogleTest123" }),
@@ -1058,4 +1065,45 @@ export async function verifyWebRooms(origin: string) {
   assert.equal(signedOut.status, 303);
   assert.match(await (await callWith("/rooms", cookie)).text(), /href="\/auth\/web\/sign-in">Sign in<\/a>/);
   console.log("Web rooms passed: sign-in, invitations, membership roster, room creation and renaming, board projects and tasks, nested ticket tree, and sign-out.");
+}
+
+// Exercise the actual D1 trigger transaction through the browser callbacks.
+export async function verifySameEmailMerge(origin: string) {
+  const call = (path: string, cookie = "", fields?: Record<string, string>) => fetch(origin + path, {
+    redirect: "manual", headers: { Cookie: cookie, Origin: origin },
+    ...(fields ? { method: "POST", body: new URLSearchParams(fields) } : {}),
+  });
+  const signIn = async (provider: string, next = "/rooms") => {
+    const start = await call(`/auth/web/${provider}?next=${encodeURIComponent(next)}`);
+    const state = new URL(start.headers.get("Location")!).searchParams.get("state")!;
+    return call(`/auth/${provider}/callback?` + new URLSearchParams({ state, code: `merge-${provider}-code` }),
+      sessionCookie(start, "__Host-lounge-web-login"));
+  };
+  const target = await signIn("google");
+  const oldSession = sessionCookie(target, "__Host-lounge-session");
+  assert.equal((await call("/account", oldSession, { username: "mergedname" })).status, 303);
+  const request = await signIn("github");
+  const token = /%2Fauth%2Flink%2F([A-Za-z0-9_-]{43})/.exec(await request.text())?.[1];
+  assert.ok(token);
+  const path = `/auth/link/${token}`;
+  const proof = await signIn("google", path);
+  const freshSession = sessionCookie(proof, "__Host-lounge-session");
+  const preview = await (await call(path, freshSession)).text();
+  assert.match(preview, /@legacyname will be released/);
+  const revision = /name="merge_revision" value="([^"]+)"/.exec(preview)?.[1]?.replace(/&#(\d+);/g, (_, code) => String.fromCharCode(Number(code)));
+  assert.ok(revision);
+  assert.equal((await call(path, oldSession, { merge_revision: revision })).status, 409);
+  assert.equal((await call(path, freshSession, { merge_revision: revision })).status, 303);
+  assert.equal((await call(path, freshSession, { merge_revision: revision })).status, 404);
+  for (const provider of ["github", "google"]) {
+    const signed = await signIn(provider);
+    const cookie = sessionCookie(signed, "__Host-lounge-session");
+    const rooms = await (await call("/rooms", cookie)).text();
+    assert.match(rooms, /@mergedname/);
+    assert.match(rooms, /web-unrelated/);
+    assert.match(rooms, /merge-pending\?accept-invitation=1/);
+    assert.match(await (await call("/rooms/web-unrelated", cookie)).text(), /Preserved merge journal/);
+    assert.match(await (await call("/rooms/web-unrelated/board", cookie)).text(), /Preserved claim/);
+  }
+  console.log("Same-email merge passed on D1 with both providers, preserved work and replay protection.");
 }

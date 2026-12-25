@@ -3,7 +3,8 @@ import {
   authorizationErrorRedirect, insufficientScope, type AuthRequest, type ConsentDescription,
 } from "@cloudflare/workers-oauth-provider";
 import { providerIdentity, resolveHostedIdentity } from "./accounts";
-import { accountActor, type AuthEnv, type Identity } from "./auth";
+import { actorForProviderSignIn, resolveMergedCredential } from "./account-merge";
+import { type AuthEnv, type Identity } from "./auth";
 import { browserAuthorizeUrl, browserCallbackPath, browserIdentity, browserProviderForCallbackPath,
   browserProviderLabel, browserProviders, isBrowserSignInError, type BrowserProvider } from "./browser-identity";
 
@@ -130,7 +131,9 @@ export function createBrowserOAuth(
   });
   const validate = (env: OAuthEnv) => async (audience: string, token: string) => {
     const validation = await issuer.validateToken<Identity>(audience, token, env);
-    return validation ? { ...validation, props: identityFromProps(validation.props) } : null;
+    if (!validation) return null;
+    const identity = await resolveMergedCredential(env.DB, identityFromProps(validation.props));
+    return identity ? { ...validation, props: identity } : null;
   };
   const mcp = new OAuthResourceServer<OAuthEnv, Identity>({
     resourceMetadata: { resource, authorization_servers: [origin], resource_name: "Lounge" },
@@ -225,7 +228,7 @@ export function createBrowserOAuth(
         }
         const client = await oauth.describeConsent(upstream.request).catch(() => null);
         const identity: Identity = {
-          actor: accountActor(resolved.accountId, agentLabel(client?.clientName)),
+          actor: await actorForProviderSignIn(env.DB, resolved.accountId, user.accountId, agentLabel(client?.clientName)),
           accountId: resolved.accountId, login: resolved.login, provider: callbackProvider,
         };
         // The provider encodes `userId:grantId:secret` in its authorization

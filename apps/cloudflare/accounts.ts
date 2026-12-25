@@ -1,13 +1,13 @@
 import type { D1 } from "./store";
 
 // Canonical hosted-account resolution, verified-email linking, and the
-// single-use link confirmation flow. The plaintext email returned by a
-// provider is used only inside this module to compute a versioned HMAC
-// fingerprint; it is never persisted, returned, journaled, or logged.
+// single-use link confirmation flow. Inside this module the plaintext email
+// returned by a provider is used to compute a versioned HMAC fingerprint.
+// The resolver never persists, returns, journals or logs it.
 
 export type Provider = "github" | "google";
-// Branded transient email: crossing a serialization or storage boundary with
-// this value is a defect, so call sites can spot it by type.
+// Branded transient email: only the resolver and the authenticated browser
+// account settings flow may handle this value. Never put it in server storage.
 export type VerifiedEmail = { readonly kind: "verified-email"; readonly value: string };
 
 export type ProviderIdentityInput = {
@@ -21,7 +21,7 @@ export type Resolution =
   | { status: "known"; accountId: string; login: string }
   | { status: "provisioned"; accountId: string; login: string }
   | { status: "email_unverified"; reason: "missing" }
-  | { status: "link_required"; accountId: string; login: string; linkToken: string }
+  | { status: "link_required"; accountId: string; login: string; linkToken: string; merge?: boolean }
   | { status: "email_conflict"; accountId: string; login: string };
 
 export type LinkOutcome =
@@ -67,7 +67,7 @@ export function normalizeVerifiedEmail(email: string): string | null {
   return /^[^\s@]{1,64}@[^\s@]{1,255}\.[^\s@]{2,}$/.test(normalized) && normalized.length <= 320 ? normalized : null;
 }
 
-function fingerprintKey(env: AccountLinkEnv) {
+export function fingerprintKey(env: AccountLinkEnv) {
   const key = env.ACCOUNT_LINK_EMAIL_HMAC_KEY;
   return typeof key === "string" && key.length >= minimumHmacKeyLength ? key : null;
 }
@@ -145,7 +145,7 @@ async function recordIdentityEmailKey(db: D1, accountId: string, provider: Provi
 //   verified-email fingerprint owned by a different canonical account: that
 //   duplicate-account state (e.g. a legacy account without a fingerprint
 //   alongside a newer account that provisioned the same verified email)
-//   stops for manual review instead of silently keeping both usable;
+//   requires confirmation from both providers when eligible, otherwise manual review;
 // - an unknown identity without a verified email is refused (a declined
 //   scope must never strand a linkless account);
 // - an unknown identity whose email fingerprint matches exactly one account
@@ -157,16 +157,17 @@ async function recordIdentityEmailKey(db: D1, accountId: string, provider: Provi
 // Opens the single-use linking confirmation for an identity whose verified
 // email matches exactly one canonical account.
 async function enterLinkFlow(db: D1, identity: ProviderIdentityInput, fingerprint: string,
-  target: { account_id: string; login: string | null }): Promise<Resolution> {
+  target: { account_id: string; login: string | null }, mergeSource?: { accountId: string; emailKey: string | null }): Promise<Resolution> {
   const current = now();
   const token = randomLinkToken();
   await db.batch([
     db.prepare("DELETE FROM account_link_requests WHERE expires_at <= ?").bind(current),
-    db.prepare(`INSERT INTO account_link_requests (id, account_id, provider, subject, login, email_key, created_at, expires_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`)
-      .bind(await tokenHash(token), target.account_id, identity.provider, identity.subject, identity.login, fingerprint, current, current + linkRequestLifetime),
+    db.prepare(`INSERT INTO account_link_requests (id, account_id, provider, subject, login, email_key, created_at, expires_at, merge_source_id, merge_source_email_key)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`)
+      .bind(await tokenHash(token), target.account_id, identity.provider, identity.subject, identity.login, fingerprint, current, current + linkRequestLifetime,
+        mergeSource?.accountId ?? null, mergeSource?.emailKey ?? null),
   ]);
-  return { status: "link_required", accountId: target.account_id, login: target.login ?? identity.login, linkToken: token };
+  return { status: "link_required", accountId: target.account_id, login: target.login ?? identity.login, linkToken: token, ...(mergeSource ? { merge: true } : {}) };
 }
 
 const fingerprintOwner = (db: D1, fingerprint: string) =>
@@ -174,15 +175,21 @@ const fingerprintOwner = (db: D1, fingerprint: string) =>
     JOIN accounts a ON a.id = k.account_id WHERE k.email_key = ?`).bind(fingerprint)
     .first() as Promise<{ account_id: string; login: string | null } | null>;
 
-// The explicit manual-review outcome for a verified-email fingerprint owned
+// A verified-email fingerprint owned
 // by a different canonical account: two canonical accounts for one verified
-// email are never merged, linked, or silently kept both usable. Null when no
+// email require fresh proof and explicit confirmation. Null when no
 // other account owns the fingerprint (e.g. a lost race rolled back).
 async function emailConflictFor(db: D1, fingerprint: string, accountId: string,
-  fallbackLogin: string): Promise<Resolution | null> {
+  identity: ProviderIdentityInput): Promise<Resolution | null> {
   const owner = await fingerprintOwner(db, fingerprint);
   if (owner && owner.account_id !== accountId) {
-    return { status: "email_conflict", accountId: owner.account_id, login: owner.login ?? fallbackLogin };
+    const eligible = await db.prepare(`SELECT s.email_key FROM account_identities s WHERE s.account_id = ? AND s.provider = ? AND s.subject = ?
+      AND (SELECT count(*) FROM account_identities WHERE account_id = s.account_id) = 1
+      AND (SELECT count(*) FROM account_identities WHERE account_id = ?) = 1
+      AND EXISTS (SELECT 1 FROM account_identities WHERE account_id = ? AND provider <> s.provider AND email_key = ?)`)
+      .bind(accountId, identity.provider, identity.subject, owner.account_id, owner.account_id, fingerprint).first();
+    if (eligible) return enterLinkFlow(db, identity, fingerprint, owner, { accountId, emailKey: eligible.email_key as string | null });
+    return { status: "email_conflict", accountId: owner.account_id, login: owner.login ?? identity.login };
   }
   return null;
 }
@@ -196,7 +203,7 @@ export async function resolveHostedIdentity(db: D1, env: AccountLinkEnv, identit
     if (fingerprint) {
       // Detect the cross-account proof before any write, so the blocked
       // sign-in leaves no trace and never mints a link request.
-      const conflict = await emailConflictFor(db, fingerprint, known.account_id, identity.login);
+      const conflict = await emailConflictFor(db, fingerprint, known.account_id, identity);
       if (conflict) return conflict;
     }
     await db.batch([
@@ -209,7 +216,7 @@ export async function resolveHostedIdentity(db: D1, env: AccountLinkEnv, identit
       // above and this recording; a new owner is the same explicit conflict.
       const recorded = await recordIdentityEmailKey(db, known.account_id, identity.provider, identity.subject, fingerprint);
       if (recorded === "conflict") {
-        const conflict = await emailConflictFor(db, fingerprint, known.account_id, identity.login);
+        const conflict = await emailConflictFor(db, fingerprint, known.account_id, identity);
         if (conflict) return conflict;
       }
     }
@@ -271,7 +278,7 @@ export async function resolveHostedIdentity(db: D1, env: AccountLinkEnv, identit
     if (fingerprint) {
       const recorded = await recordIdentityEmailKey(db, accountId, identity.provider, identity.subject, fingerprint);
       if (recorded === "conflict") {
-        const conflict = await emailConflictFor(db, fingerprint, accountId, identity.login);
+        const conflict = await emailConflictFor(db, fingerprint, accountId, identity);
         if (conflict) return conflict;
       }
     }
@@ -286,7 +293,7 @@ export async function resolveHostedIdentity(db: D1, env: AccountLinkEnv, identit
 export async function attachPendingIdentity(db: D1, token: string): Promise<LinkOutcome> {
   if (!linkTokenPattern.test(token)) return { status: "not_found" };
   const consumed = await db.prepare(`UPDATE account_link_requests SET consumed_at = unixepoch()
-    WHERE id = ? AND consumed_at IS NULL AND expires_at > unixepoch()
+    WHERE id = ? AND consumed_at IS NULL AND expires_at > unixepoch() AND merge_source_id IS NULL
     RETURNING account_id, provider, subject, email_key`).bind(await tokenHash(token)).first() as
     { account_id: string; provider: Provider; subject: string; email_key: string } | null;
   if (!consumed) return { status: "not_found" };
@@ -339,30 +346,29 @@ export async function attachPendingIdentity(db: D1, token: string): Promise<Link
 }
 
 export type PendingLinkRequest = {
-  accountId: string; provider: Provider; login: string | null; expired: boolean; consumed: boolean;
+  accountId: string; provider: Provider; login: string | null; expired: boolean; consumed: boolean; merge: boolean;
 };
 
 export async function findPendingLinkRequest(db: D1, token: string): Promise<PendingLinkRequest | null> {
   if (!linkTokenPattern.test(token)) return null;
-  const row = await db.prepare(`SELECT account_id, provider, login, expires_at, consumed_at
+  const row = await db.prepare(`SELECT account_id, provider, login, expires_at, consumed_at, merge_source_id
     FROM account_link_requests WHERE id = ?`).bind(await tokenHash(token)).first() as
-    { account_id: string; provider: Provider; login: string | null; expires_at: number; consumed_at: number | null } | null;
+    { account_id: string; provider: Provider; login: string | null; expires_at: number; consumed_at: number | null; merge_source_id: string | null } | null;
   if (!row) return null;
   return { accountId: row.account_id, provider: row.provider, login: row.login,
-    expired: row.consumed_at !== null || row.expires_at <= now(), consumed: row.consumed_at !== null };
+    expired: row.consumed_at !== null || row.expires_at <= now(), consumed: row.consumed_at !== null, merge: row.merge_source_id !== null };
 }
 
-export type LinkedIdentity = { provider: Provider; label: string; linkedAt: string | null };
+export type LinkedIdentity = { provider: Provider; linkedAt: string | null };
 
 // Account page data: linked sign-in methods only. Never fingerprints, never
 // emails.
 export async function linkedIdentities(db: D1, accountId: string): Promise<LinkedIdentity[]> {
   const { results } = await db.prepare(
-    `SELECT provider, account_id, linked_at FROM account_identities WHERE account_id = ? ORDER BY provider, subject`)
+    `SELECT provider, linked_at FROM account_identities WHERE account_id = ? ORDER BY provider, subject`)
     .bind(accountId).all();
   return results.map(row => ({
     provider: row.provider as Provider,
-    label: row.provider === "google" ? String(row.account_id) : "",
     linkedAt: typeof row.linked_at === "number" ? new Date(row.linked_at * 1000).toISOString().slice(0, 10) : null,
   }));
 }

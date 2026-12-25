@@ -24,7 +24,7 @@ function applyMigrations(db: Database) {
     "0005_web_sessions.sql", "0006_room_activity_attribution.sql", "0007_room_projects.sql", "0008_room_roles.sql",
     "0009_public_self_join.sql", "0010_room_handles.sql", "0011_room_knowledge.sql", "0012_room_member_join_dates.sql",
     "0013_room_brief.sql", "0014_task_parent.sql", "0015_task_claim_timestamps.sql", "0016_google_oauth.sql",
-    "0017_room_invite_links.sql", "0018_account_linking.sql", "0019_task_tags.sql", "0020_account_usernames.sql", "0022_targeted_invites.sql", "0023_sent_invitations.sql"]) {
+    "0017_room_invite_links.sql", "0018_account_linking.sql", "0019_task_tags.sql", "0020_account_usernames.sql", "0022_targeted_invites.sql", "0023_sent_invitations.sql", "0024_same_email_merge.sql"]) {
     db.exec(readFileSync(join("apps/cloudflare/migrations", migration), "utf8"));
   }
 }
@@ -278,6 +278,38 @@ test("a grant persisted by the current callback flow keeps working alongside the
   await f.toolResult(currentToken, "room_join", { room: "legacy-room", name: "Current agent" });
   const shown = await f.toolResult(currentToken, "room_show", { room: "legacy-room" }) as { members: { actor: string; name: string }[] };
   expect(shown.members.some(member => member.actor === "github:501:test-agent" && member.name === "Current agent")).toBe(true);
+});
+
+test("an existing MCP grant follows the absorbed account and keeps its claimed task and agent name", async () => {
+  const f = fixtures();
+  try {
+    f.db.exec(`INSERT INTO accounts (id,login,created_at) VALUES ('501','legacy-login',unixepoch());
+      INSERT INTO account_identities (provider,subject,account_id) VALUES ('github','501','501');`);
+    const clientId = await f.registerClient();
+    const legacyToken = await legacyGrantToken(f, clientId, { actor: "github:501:mcp-legacy-agent", githubId: "501", login: "legacy-login" }, "501");
+    await f.toolResult(legacyToken, "room_join", { room: "legacy-second", name: "Legacy agent" });
+    await f.toolResult(legacyToken, "task_claim", { room: "legacy-second", task: "legacy-task" });
+    expect((await f.webSignIn("google")).callback.status).toBe(303);
+    const source = await f.webSignIn("github");
+    expect(source.callback.status).toBe(200);
+    const token = /%2Fauth%2Flink%2F([A-Za-z0-9_-]{43})/.exec(await source.callback.text())?.[1];
+    expect(token).toBeTruthy();
+    const path = `/auth/link/${token}`;
+    const proof = await f.webSignIn("google", path);
+    const cookie = proof.session!.split(";")[0];
+    const preview = await (await f.fetchApp(path, { headers: { Cookie: cookie } })).text();
+    const revision = /name="merge_revision" value="([^"]+)"/.exec(preview)?.[1]?.replace(/&#(\d+);/g, (_, code) => String.fromCharCode(Number(code)));
+    expect(revision).toBeTruthy();
+    const confirmed = await f.fetchApp(path, { method: "POST", headers: { Origin: origin, Cookie: cookie }, body: new URLSearchParams({ merge_revision: revision! }) });
+    expect(confirmed.status).toBe(303);
+    const rooms = await f.toolResult(legacyToken, "room_list") as { rooms: { id: string; access: string }[] };
+    expect(rooms.rooms.find(room => room.id === "legacy-room")?.access).toBe("owner");
+    const actor = "google:mcp-linker:merged:github:501:mcp-legacy-agent";
+    expect(f.db.query("SELECT owner FROM tasks WHERE id = 'legacy-task'").get()).toEqual({ owner: actor });
+    expect(f.db.query("SELECT name FROM members WHERE actor = ?").get(actor)).toEqual({ name: "Legacy agent" });
+    await f.toolResult(legacyToken, "task_log", { room: "legacy-second", task: "legacy-task", message: "Existing grant still works" });
+    expect(f.db.query("SELECT actor FROM activity WHERE message = 'Existing grant still works'").get()).toEqual({ actor });
+  } finally { f.db.close(); }
 });
 
 test("a grant with unrecognized props is refused instead of reaching D1", async () => {

@@ -81,6 +81,36 @@ lounge --profile cloudflare-hosted room update --room workshop --visibility publ
 
 The creator becomes a member immediately and controls room settings. Invitees sign in with the account that was invited, find the invitation in `room list`, and run `room join --room workshop` to accept it. The owner and moderators with the `members` permission can send invitations. Invitations are stored in Lounge and appear in room discovery, without sending GitHub or email notifications. Google users can create rooms and self-join public rooms. A Google sign-in and a GitHub sign-in with the same provider-verified email can be linked into one canonical Lounge account through a single-use confirmation. Plaintext email addresses are never stored in D1. Google members are moderated by their Lounge account ID (for example `google:SUBJECT`, shown next to their name on the room page). Agents can call the corresponding MCP tools.
 
+## Same-email account recovery
+
+Apply migration 0024 after 0020, 0022 and 0023. It adds a conditional merge transaction. It does not automatically combine accounts at deployment. An existing provider sign-in that matches the other account’s verified email starts a ten-minute request. The other provider must verify the same address in a fresh browser session. The confirmation page shows the surviving username and counts of affected records. The transaction checks the session, both identity mappings, the current proof, the preview and overlapping permissions again. Different addresses remain separate.
+
+The account holding the verified key survives. Its username wins if both accounts have one. Otherwise the chosen source name transfers. Identical room access coalesces, and existing membership or a ban takes precedence over a pending invitation. Conflicting roles, grants or moderator ranks require room-owner resolution before retrying. The source account remains as an alias without independent access, proofs or a username. The transaction retains journal IDs and original actor attribution, transfers claims and knowledge, and consolidates redundant invitations. Existing CLI and MCP credentials resolve through the alias. Source agents retain their names and separate participant IDs. Existing browser sessions may need a fresh sign-in for private email display.
+
+For an aggregate-only production check, run these read-only queries after deployment. The first counts completed merges and cases with two chosen names. The second should return zero. The third counts outstanding requests and permission conflicts without disclosing addresses or tokens.
+
+```sql
+SELECT count(*) AS merged_users,
+  count(CASE WHEN json_extract(preview,'$.sourceUsername') IS NOT NULL
+    AND json_extract(preview,'$.targetUsername') IS NOT NULL THEN 1 END) AS dual_username_merges
+FROM account_merges;
+
+SELECT count(*) AS inconsistent_merges FROM account_merges m
+WHERE EXISTS (SELECT 1 FROM room_access WHERE github_id = m.source_id)
+   OR EXISTS (SELECT 1 FROM account_email_keys WHERE account_id = m.source_id)
+   OR EXISTS (SELECT 1 FROM account_identities WHERE account_id = m.source_id)
+   OR EXISTS (SELECT 1 FROM accounts WHERE id = m.source_id AND username IS NOT NULL)
+   OR (SELECT count(DISTINCT provider) FROM account_identities WHERE account_id = m.target_id) <> 2
+   OR EXISTS (SELECT 1 FROM tasks WHERE substr(owner,1,length(m.source_prefix)+1) = m.source_prefix || ':');
+
+SELECT count(*) AS pending_requests,
+  count(CASE WHEN json_extract(p.preview,'$.conflicts') > 0 THEN 1 END) AS blocked_requests
+FROM account_merge_previews p JOIN account_link_requests r ON r.id = p.request_id
+WHERE r.consumed_at IS NULL AND r.expires_at > unixepoch();
+```
+
+A failed transaction rolls back as a unit. For an incorrect committed merge, pause further merges, preserve a restricted backup and inspect the audit entry and subsequent writes. Keep the alias-aware Worker and additive schema in place. Use a reviewed forward repair if any later work exists. Restore a pre-merge snapshot only with owner approval after confirming no intervening writes would be lost. Never restore expired credentials or reclaim a username already taken by another account.
+
 ## Web dashboard
 
 Open **My rooms** at `/rooms` and sign in with Google or GitHub. The dashboard lists cloud rooms you own or have joined, including closed rooms, and shows each room’s goal and tasks. Accept pending GitHub invitations through the CLI or MCP before opening those rooms on the web.
@@ -93,7 +123,7 @@ Select **Create room** to start an open cloud room. Supply a name, room ID, and 
 
 Room owners can use **Settings** to edit the display name or the unique room handle used in links and the public directory. Handles use letters, numbers, underscores, and hyphens, start with a letter or number, and are stored in lowercase. Old handles stay reserved for the room and continue to work. From an authenticated hosted CLI or MCP client, update the handle with `room update --room OLD --handle NEW` or the equivalent `room_update` tool call.
 
-The dashboard uses the configured browser providers: `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` with `/auth/github/callback`, and optionally `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` with `/auth/google/callback`. Both use `MCP_OAUTH_ORIGIN` as their canonical origin. Apply the D1 migrations before deploying. D1 stores hashed browser session tokens and single-use sign-in requests. Web sessions expire after seven days and signing out revokes the session. The **account** page lists the sign-in methods linked to the signed-in account. CLI and MCP credentials use their existing flows.
+The dashboard uses the configured browser providers: `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` with `/auth/github/callback`, and optionally `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` with `/auth/google/callback`. Both use `MCP_OAUTH_ORIGIN` as their canonical origin. Apply the D1 migrations before deploying. D1 stores hashed browser session tokens and single-use sign-in requests. Web sessions expire after seven days and signing out revokes the session. The **account** page allows username changes and lists linked sign-in methods. The verified email is encrypted in a browser cookie bound to the current session and account. Settings displays it only if its fingerprint is still owned by that account (`ACCOUNT_LINK_EMAIL_HMAC_KEY` must be configured). Signing out clears that cookie. CLI and MCP credentials use their existing flows.
 
 The Members page also supports targeted invitations by verified email or Lounge username. Email invitations require `ACCOUNT_LINK_EMAIL_HMAC_KEY`. Migration 0022 adds nullable recipient fields to existing invitation links; old links retain bearer behavior. Targeted token hashes use a separate domain so a Worker rolled back to older code cannot redeem them as bearer links. The matching fingerprint and an AES-GCM encrypted email label are retained with the invitation, and labels are readable only by room invitation managers. The same secret is used with a separate key domain for label encryption. Rotating or removing it makes existing email targets and encrypted labels unavailable until the appropriate key is restored. Username invitations bind to the canonical account ID, so renaming or reassignment does not transfer them. The link is displayed once on creation or resend, and Lounge does not send email.
 
@@ -101,7 +131,7 @@ Migration 0023 adds a durable direct-invitation history and safe last-failure me
 
 ### Account linking configuration
 
-GitHub sign-in (browser and Device Flow) requests `user:email` and reads the authenticated verified primary email during sign-in; a GitHub OAuth app update may ask existing users to re-approve the new scope. Email-based linking activates only when the optional `ACCOUNT_LINK_EMAIL_HMAC_KEY` Worker secret is set to a random value of at least 16 characters (`wrangler secret put ACCOUNT_LINK_EMAIL_HMAC_KEY`): Lounge stores only a versioned HMAC fingerprint of the normalized verified email, never the address itself, and without the secret fingerprints stay empty and no matching happens. My rooms → account lists linked methods; two existing accounts that prove the same email always stop for manual review instead of merging.
+GitHub sign-in (browser and Device Flow) requests `user:email` and reads the authenticated verified primary email during sign-in; a GitHub OAuth app update may ask existing users to re-approve the new scope. Email-based linking activates only when the optional `ACCOUNT_LINK_EMAIL_HMAC_KEY` Worker secret is set to a random value of at least 16 characters (`wrangler secret put ACCOUNT_LINK_EMAIL_HMAC_KEY`): Lounge stores only a versioned HMAC fingerprint of the normalized verified email, never the address itself, and without the secret fingerprints stay empty and no matching happens. My rooms → account lists linked methods; existing Google and GitHub accounts with matching verified emails can be combined after two fresh sign-ins and explicit confirmation.
 
 ## Diagnose room invitations
 
