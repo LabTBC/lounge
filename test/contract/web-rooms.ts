@@ -828,7 +828,7 @@ export async function verifyWebRooms(origin: string) {
   const googleJoinedHtml = await (await callWith("/rooms/planning_room?joined=1", googleInviteSession)).text();
   assert.match(googleJoinedHtml, /Your brief for this room[\s\S]*Get the build ready/);
   assert.match(googleJoinedHtml, /Invitation link accepted/);
-  assert.match(await linkListed(), /4 joined[\s\S]*@google-test/);
+  assert.match(await linkListed(), /4 joined[\s\S]*@googletest123/);
 
   // Single-use: another eligible account is refused and the status is Used.
   assert.equal((await call(inviteUrl, { method: "POST", headers: { Origin: origin, Cookie: visitor } })).status, 404);

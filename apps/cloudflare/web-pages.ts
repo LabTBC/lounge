@@ -8,9 +8,9 @@ export const createRoomPath = "/rooms/new/";
 
 // GitHub accounts render as @username. Google accounts show their display
 // login plus the Lounge account ID moderators can target.
-const accountLabel = (person: { github_id: string; github_login: string | null }) =>
-  person.github_login
-    ? `@${esc(person.github_login)}${person.github_id.startsWith("google:") ? ` <code class="participant-id">${esc(person.github_id)}</code>` : ""}`
+const accountLabel = (person: { github_id: string; github_login: string | null; username?: string | null }) =>
+  person.username || person.github_login
+    ? `@${esc(person.username ?? person.github_login ?? "")}${person.github_id.startsWith("google:") ? ` <code class="participant-id">${esc(person.github_id)}</code>` : ""}`
     : `Account ${esc(person.github_id)}`;
 export type RoomDraft = {
   name: string; room: string; goal: string; "product-requirement": string; "expected-output": string;
