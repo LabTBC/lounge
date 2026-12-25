@@ -17,7 +17,7 @@ async function pkceChallenge(verifier: string) {
 }
 
 // The room-visible login is a stable label derived from the profile name.
-// The verified email is only a sign-in gate: it is never persisted or shown.
+// The verified email is used for matching and private account settings only.
 function googleLogin(name: unknown, subject: string) {
   const slug = typeof name === "string"
     ? name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 39).replace(/-+$/g, "")

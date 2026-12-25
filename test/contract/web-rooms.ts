@@ -46,6 +46,7 @@ export async function verifyWebRooms(origin: string) {
   assert.equal(signedIn.status, 303);
   assert.equal(signedIn.headers.get("Location"), "/rooms/web-owned");
   const cookie = sessionCookie(signedIn, "__Host-lounge-session");
+  const githubEmailCookie = sessionCookie(signedIn, "__Host-lounge-account-email");
   assert.equal((await callWith(callback, pending)).status, 400);
 
   const googleAuthorize = await call("/auth/web/google?next=%2Frooms");
@@ -61,23 +62,29 @@ export async function verifyWebRooms(origin: string) {
   assert.equal(googleSignedIn.status, 303);
   assert.equal(googleSignedIn.headers.get("Location"), "/rooms");
   const googleCookie = sessionCookie(googleSignedIn, "__Host-lounge-session");
+  const googleEmailCookie = sessionCookie(googleSignedIn, "__Host-lounge-account-email");
   const googleDashboard = await callWith("/rooms", googleCookie);
   assert.equal(googleDashboard.status, 200);
   const googleDashboardText = await googleDashboard.text();
   assert.match(googleDashboardText, /google-test/);
   assert.doesNotMatch(googleDashboardText, /google-oauth@example\.test/);
 
-  // The account page lists the linked sign-in methods without any email.
-  // These sign-ins are not linked (no HMAC secret in this deployment), so
-  // the Google account shows only its own identity row.
-  const account = await callWith("/account", googleCookie);
+  // The two provider fixtures have different verified emails. Each sees its
+  // own address and connected method, with no email in the other account.
+  const account = await callWith("/account", `${googleCookie}; ${googleEmailCookie}`);
   assert.equal(account.status, 200);
   const accountText = await account.text();
-  assert.match(accountText, /My sign-in methods/);
+  assert.match(accountText, /Account settings/);
+  assert.match(accountText, /google-oauth@example\.test/);
   assert.match(accountText, /<strong>Google<\/strong>/);
   assert.doesNotMatch(accountText, /<strong>GitHub<\/strong>/);
-  assert.doesNotMatch(accountText, /example\.test/);
+  assert.doesNotMatch(accountText, /oauth-test@example\.test/);
   assert.match(accountText, /Choose your Lounge username/);
+  const githubAccount = await callWith("/account", `${cookie}; ${githubEmailCookie}`);
+  assert.match(await githubAccount.text(), /oauth-test@example\.test/);
+  const mismatched = await callWith("/account", `${cookie}; ${googleEmailCookie}`);
+  assert.doesNotMatch(await mismatched.text(), /example\.test/);
+  assert.match(await (await callWith("/account", googleCookie)).text(), /Verified email is unavailable/);
   const claimUsername = await call("/account", {
     method: "POST", headers: { Cookie: googleCookie, Origin: origin },
     body: new URLSearchParams({ username: "GoogleTest123" }),
@@ -197,20 +204,30 @@ export async function verifyWebRooms(origin: string) {
   assert.match(rosterHtml, /@teammate[\s\S]*Contributor/);
   assert.doesNotMatch(rosterHtml, />Member</);
   assert.match(rosterHtml, /Roles and permissions[\s\S]*Change the room handle[\s\S]*Invite a member, remove or ban a member[\s\S]*Grant or revoke moderator grants/);
-  assert.match(rosterHtml, /Open invitations[\s\S]*2 pending[\s\S]*@pending-invitee[\s\S]*>Pending[\s\S]*@second-invitee[\s\S]*>Pending/);
+  const sentRow = (html: string, label: string) => {
+    const row = [...html.matchAll(/<li class="row" data-invitation-id="[^"]+">[\s\S]*?<\/li>/g)].map(match => match[0])
+      .find(row => row.includes(`<strong>${label}</strong>`));
+    assert.ok(row, `Expected sent invitation ${label}`);
+    return row;
+  };
+  assert.match(rosterHtml, /Sent invitations[\s\S]*2 pending/);
+  assert.match(sentRow(rosterHtml, "@pending-invitee"), />Pending</);
+  assert.match(sentRow(rosterHtml, "@second-invitee"), />Pending</);
   assert.match(rosterHtml, /GitHub username[\s\S]*Invite/);
   assert.match(rosterHtml, /Resend[\s\S]*Revoke/);
   assert.doesNotMatch(rosterHtml, /Verification agent|joined-room-invitee/);
   const modRoster = await callWith("/rooms/web-member/members", cookie);
   assert.equal(modRoster.status, 200);
-  assert.match(await modRoster.text(), /Moderator[\s\S]*@joined-room-invitee/);
+  const modRosterHtml = await modRoster.text();
+  assert.match(modRosterHtml, /Moderator/);
+  assert.doesNotMatch(modRosterHtml, /@joined-room-invitee|Sent invitations/);
   const postRoster = (body: URLSearchParams) => call(rosterPath, {
     method: "POST", headers: { Origin: origin, Cookie: cookie }, body,
   });
   const resend = await postRoster(new URLSearchParams({ action: "resend", github: "second-invitee" }));
   assert.equal(resend.status, 303);
   assert.equal(resend.headers.get("Location"), rosterPath);
-  assert.match(await (await callWith(rosterPath, cookie)).text(), /2 pending[\s\S]*@second-invitee[\s\S]*>Pending</);
+  assert.match(sentRow(await (await callWith(rosterPath, cookie)).text(), "@second-invitee"), /Last sent by @oauth-test[\s\S]*>Pending</);
   const inviteMember = await postRoster(new URLSearchParams({ action: "invite", github: "teammate" }));
   assert.equal(inviteMember.status, 303);
   const revokeMember = await postRoster(new URLSearchParams({ action: "revoke", github: "teammate" }));
@@ -219,8 +236,9 @@ export async function verifyWebRooms(origin: string) {
   const revoke = await postRoster(new URLSearchParams({ action: "revoke", github: "second-invitee" }));
   assert.equal(revoke.status, 303);
   const revokedRoster = await (await callWith(rosterPath, cookie)).text();
-  assert.match(revokedRoster, /1 pending[\s\S]*@pending-invitee[\s\S]*>Pending/);
-  assert.doesNotMatch(revokedRoster, /@second-invitee/);
+  assert.match(revokedRoster, /1 pending/);
+  assert.match(sentRow(revokedRoster, "@pending-invitee"), />Pending</);
+  assert.match(sentRow(revokedRoster, "@second-invitee"), />Revoked</);
   const secondInvitee = "__Host-lounge-session=" + "d".repeat(64);
   assert.equal((await call("/rooms/web-owned", {
     method: "POST", headers: { Origin: origin, Cookie: secondInvitee }, body: new URLSearchParams({ action: "join" }),
@@ -232,7 +250,8 @@ export async function verifyWebRooms(origin: string) {
   })).status, 303);
   const joinedRoster = await (await callWith(rosterPath, cookie)).text();
   assert.match(joinedRoster, /3 joined[\s\S]*@pending-invitee[\s\S]*Joined <time datetime="\d{4}-\d{2}-\d{2}T/);
-  assert.match(joinedRoster, /0 pending[\s\S]*No pending invitations/);
+  assert.match(joinedRoster, /0 pending/);
+  assert.match(sentRow(joinedRoster, "@pending-invitee"), /Accepted by @pending-invitee[\s\S]*>Accepted</);
   assert.equal((await callWith(rosterPath, invitee)).status, 404);
   assert.doesNotMatch(await (await callWith("/rooms/web-owned", invitee)).text(), /href="\/rooms\/web-owned\/members"/);
   assert.equal((await call(rosterPath, { method: "POST", headers: { Origin: origin, Cookie: cookie } })).status, 400);
@@ -769,8 +788,8 @@ export async function verifyWebRooms(origin: string) {
   const bannedVisitor = "__Host-lounge-session=" + "e".repeat(64);
   const linkListed = async () => await (await callWith(rosterPath, cookie)).text();
   const seededLinks = await linkListed();
-  assert.match(seededLinks, /Invite links[\s\S]*Expired/);
-  assert.match(seededLinks, /Invite links[\s\S]*Revoked/);
+  assert.match(seededLinks, /Sent invitations[\s\S]*Expired/);
+  assert.match(seededLinks, /Sent invitations[\s\S]*Revoked/);
   for (const deadToken of ["E".repeat(43), "R".repeat(43)]) {
     assert.match(await (await callWith(`/invite/${deadToken}`, visitor)).text(), /no longer be used/);
     assert.equal((await call(`/invite/${deadToken}`, { method: "POST", headers: { Origin: origin, Cookie: visitor } })).status, 404);
@@ -786,12 +805,13 @@ export async function verifyWebRooms(origin: string) {
   assert.match(createdLinkHtml, /Copy the full link now/);
   const inviteUrl = `/invite/${inviteToken}`;
   const freshRoster = await linkListed();
-  assert.match(freshRoster, /Invite links[\s\S]*Active/);
+  assert.match(freshRoster, /Sent invitations[\s\S]*Pending/);
   assert.doesNotMatch(freshRoster, new RegExp(inviteToken));
 
   // A banned account never reaches the acceptance page and never consumes.
   assert.match(await (await callWith(inviteUrl, bannedVisitor)).text(), /no longer be used/);
   assert.equal((await call(inviteUrl, { method: "POST", headers: { Origin: origin, Cookie: bannedVisitor } })).status, 404);
+  assert.match(await linkListed(), /The account could not join because it is banned\.[\s\S]*>Failed</);
 
   // Existing members are redirected to the room without consuming the link.
   // The room handle at this point in the scenario is planning_room.
@@ -818,7 +838,7 @@ export async function verifyWebRooms(origin: string) {
   assert.equal(inviteGoogleReturn.headers.get("Location"), inviteUrl);
   const googleInviteSession = sessionCookie(inviteGoogleReturn, "__Host-lounge-session");
   const inviteAccept = await callWith(inviteUrl, googleInviteSession);
-  assert.equal(inviteAccept.headers.get("Referrer-Policy"), "no-referrer");
+  assert.equal(inviteAccept.headers.get("Referrer-Policy"), "strict-origin");
   const inviteAcceptHtml = await inviteAccept.text();
   assert.match(inviteAcceptHtml, /been invited to Renamed project room/);
   assert.doesNotMatch(inviteAcceptHtml, /Get the build ready|Confirm/);
@@ -830,9 +850,9 @@ export async function verifyWebRooms(origin: string) {
   assert.match(googleJoinedHtml, /Invitation link accepted/);
   assert.match(await linkListed(), /4 joined[\s\S]*@google-test/);
 
-  // Single-use: another eligible account is refused and the status is Used.
+  // Single-use: another eligible account is refused and the status is Accepted.
   assert.equal((await call(inviteUrl, { method: "POST", headers: { Origin: origin, Cookie: visitor } })).status, 404);
-  assert.match(await linkListed(), /Used/);
+  assert.match(await linkListed(), /Accepted by @googletest123/);
 
   // Two concurrent eligible accounts race: exactly one joins, and the GitHub
   // winner proves the same provider-neutral link works for GitHub accounts.
@@ -871,6 +891,60 @@ export async function verifyWebRooms(origin: string) {
   assert.equal((await call(`/invite/${thirdToken}`, { method: "POST", headers: { Origin: origin, Cookie: bannedVisitor } })).status, 404);
   assert.equal((await call(`/invite/${thirdToken}`, { method: "POST", headers: { Origin: origin, Cookie: visitor } })).status, 303);
   assert.equal((await call(inviteUrl, { method: "POST", headers: { Origin: origin } })).status, 401);
+
+  // Targeted invitations use the same D1 lifecycle, with recipient proof
+  // enforced even when an attacker holds the link. Concurrent duplicate
+  // requests result in exactly one live invitation.
+  const targetedRoster = "/rooms/web-created-private/members";
+  const sendTarget = (action: string, fields: Record<string, string>) => call(targetedRoster, {
+    method: "POST", headers: { Origin: origin, Cookie: cookie }, body: new URLSearchParams({ action, ...fields }),
+  });
+  assert.match(await (await callWith(targetedRoster, cookie)).text(), /No invitations sent yet/);
+  assert.equal((await sendTarget("invite", { github: "sent-fixture" })).status, 303);
+  const directRow = sentRow(await (await callWith(targetedRoster, cookie)).text(), "@sent-fixture");
+  assert.match(directRow, /Last sent by @oauth-test[\s\S]*>Pending</);
+  const directId = /data-invitation-id="([0-9a-f]{32})"/.exec(directRow)?.[1];
+  assert.ok(directId);
+  assert.equal((await sendTarget("resend_direct", { invitation: directId })).status, 303);
+  assert.equal((await sendTarget("revoke_direct", { invitation: directId })).status, 303);
+  assert.match(sentRow(await (await callWith(targetedRoster, cookie)).text(), "@sent-fixture"), />Revoked</);
+  const [emailFirst, emailSecond] = await Promise.all([
+    sendTarget("invite_email", { target: "google-oauth@example.test" }),
+    sendTarget("invite_email", { target: "GOOGLE-OAUTH@example.test" }),
+  ]);
+  assert.deepEqual([emailFirst.status, emailSecond.status].sort(), [200, 409]);
+  const emailResponse = emailFirst.status === 200 ? emailFirst : emailSecond;
+  const emailPath = /value="[^\"]*(\/invite\/[A-Za-z0-9_-]{43})"/.exec(await emailResponse.text())?.[1];
+  assert.ok(emailPath);
+  const targetedView = await (await callWith(targetedRoster, cookie)).text();
+  assert.match(targetedView, /google-oauth@example\.test/);
+  assert.doesNotMatch(targetedView, new RegExp(emailPath));
+  const wrongTarget = await callWith(emailPath, visitor);
+  assert.equal(wrongTarget.status, 403);
+  assert.match(await wrongTarget.text(), /different account/);
+  assert.equal((await call(emailPath, { method: "POST", headers: { Origin: origin, Cookie: visitor } })).status, 403);
+  assert.match(sentRow(await (await callWith(targetedRoster, cookie)).text(), "google-oauth@example.test"), /did not match the invitation[\s\S]*>Failed</);
+  const targetedId = /name="invitation" value="([0-9a-f-]{36})"/.exec(targetedView)?.[1];
+  assert.ok(targetedId);
+  assert.equal((await sendTarget("invite_username", { target: "googletest123" })).status, 409);
+  const resent = await sendTarget("resend_targeted", { invitation: targetedId });
+  assert.equal(resent.status, 200);
+  assert.match(sentRow(await (await callWith(targetedRoster, cookie)).text(), "google-oauth@example.test"), />Pending</);
+  const resentPath = /value="[^\"]*(\/invite\/[A-Za-z0-9_-]{43})"/.exec(await resent.text())?.[1];
+  assert.ok(resentPath && resentPath !== emailPath);
+  assert.equal((await callWith(emailPath, googleCookie)).status, 404);
+  assert.equal((await sendTarget("revoke_link", { invitation: targetedId })).status, 303);
+  assert.equal((await callWith(resentPath, googleCookie)).status, 404);
+  const targetedUsername = await sendTarget("invite_username", { target: "googletest123" });
+  assert.equal(targetedUsername.status, 200);
+  assert.match(await (await callWith("/rooms", googleCookie)).text(), /web-created-private\?accept-invitation=1/);
+  const targetedJoin = await call("/rooms/web-created-private?accept-invitation=1", {
+    method: "POST", headers: { Origin: origin, Cookie: googleCookie },
+  });
+  assert.equal(targetedJoin.status, 303);
+  assert.equal(targetedJoin.headers.get("Location"), "/rooms/web-created-private?joined=1");
+  assert.match(await (await callWith(targetedRoster, cookie)).text(), /Lounge username @googletest123[\s\S]*Accepted/);
+  assert.equal((await sendTarget("invite_email", { target: "google-oauth@example.test" })).status, 409);
 
   // A flat queue must expose review work under both an open work parent and
   // an in-progress container, then permit each child to be reviewed independently.
@@ -991,4 +1065,45 @@ export async function verifyWebRooms(origin: string) {
   assert.equal(signedOut.status, 303);
   assert.match(await (await callWith("/rooms", cookie)).text(), /href="\/auth\/web\/sign-in">Sign in<\/a>/);
   console.log("Web rooms passed: sign-in, invitations, membership roster, room creation and renaming, board projects and tasks, nested ticket tree, and sign-out.");
+}
+
+// Exercise the actual D1 trigger transaction through the browser callbacks.
+export async function verifySameEmailMerge(origin: string) {
+  const call = (path: string, cookie = "", fields?: Record<string, string>) => fetch(origin + path, {
+    redirect: "manual", headers: { Cookie: cookie, Origin: origin },
+    ...(fields ? { method: "POST", body: new URLSearchParams(fields) } : {}),
+  });
+  const signIn = async (provider: string, next = "/rooms") => {
+    const start = await call(`/auth/web/${provider}?next=${encodeURIComponent(next)}`);
+    const state = new URL(start.headers.get("Location")!).searchParams.get("state")!;
+    return call(`/auth/${provider}/callback?` + new URLSearchParams({ state, code: `merge-${provider}-code` }),
+      sessionCookie(start, "__Host-lounge-web-login"));
+  };
+  const target = await signIn("google");
+  const oldSession = sessionCookie(target, "__Host-lounge-session");
+  assert.equal((await call("/account", oldSession, { username: "mergedname" })).status, 303);
+  const request = await signIn("github");
+  const token = /%2Fauth%2Flink%2F([A-Za-z0-9_-]{43})/.exec(await request.text())?.[1];
+  assert.ok(token);
+  const path = `/auth/link/${token}`;
+  const proof = await signIn("google", path);
+  const freshSession = sessionCookie(proof, "__Host-lounge-session");
+  const preview = await (await call(path, freshSession)).text();
+  assert.match(preview, /@legacyname will be released/);
+  const revision = /name="merge_revision" value="([^"]+)"/.exec(preview)?.[1]?.replace(/&#(\d+);/g, (_, code) => String.fromCharCode(Number(code)));
+  assert.ok(revision);
+  assert.equal((await call(path, oldSession, { merge_revision: revision })).status, 409);
+  assert.equal((await call(path, freshSession, { merge_revision: revision })).status, 303);
+  assert.equal((await call(path, freshSession, { merge_revision: revision })).status, 404);
+  for (const provider of ["github", "google"]) {
+    const signed = await signIn(provider);
+    const cookie = sessionCookie(signed, "__Host-lounge-session");
+    const rooms = await (await call("/rooms", cookie)).text();
+    assert.match(rooms, /@mergedname/);
+    assert.match(rooms, /web-unrelated/);
+    assert.match(rooms, /merge-pending\?accept-invitation=1/);
+    assert.match(await (await call("/rooms/web-unrelated", cookie)).text(), /Preserved merge journal/);
+    assert.match(await (await call("/rooms/web-unrelated/board", cookie)).text(), /Preserved claim/);
+  }
+  console.log("Same-email merge passed on D1 with both providers, preserved work and replay protection.");
 }

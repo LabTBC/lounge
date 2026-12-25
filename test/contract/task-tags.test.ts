@@ -71,9 +71,15 @@ function createD1Fixture(throughTags = true) {
   const migrations = ["0001_demo.sql", "0002_workflow.sql", "0003_auth.sql", "0004_room_access.sql",
     "0005_web_sessions.sql", "0006_room_activity_attribution.sql", "0007_room_projects.sql", "0008_room_roles.sql",
     "0009_public_self_join.sql", "0010_room_handles.sql", "0011_room_knowledge.sql", "0013_room_brief.sql",
-    "0014_task_parent.sql", "0015_task_claim_timestamps.sql", "0016_google_oauth.sql", "0018_account_linking.sql"];
+    "0014_task_parent.sql", "0015_task_claim_timestamps.sql", "0016_google_oauth.sql", "0017_room_invite_links.sql", "0018_account_linking.sql"];
   for (const migration of migrations) db.exec(readFileSync(join("apps/cloudflare/migrations", migration), "utf8"));
-  if (throughTags) db.exec(readFileSync(join("apps/cloudflare/migrations", "0019_task_tags.sql"), "utf8"));
+  if (throughTags) {
+    db.exec(readFileSync(join("apps/cloudflare/migrations", "0019_task_tags.sql"), "utf8"));
+    db.exec(readFileSync(join("apps/cloudflare/migrations", "0020_account_usernames.sql"), "utf8"));
+    db.exec(readFileSync(join("apps/cloudflare/migrations", "0022_targeted_invites.sql"), "utf8"));
+    db.exec(readFileSync(join("apps/cloudflare/migrations", "0023_sent_invitations.sql"), "utf8"));
+    db.exec(readFileSync(join("apps/cloudflare/migrations", "0024_same_email_merge.sql"), "utf8"));
+  }
   function prepare(sql: string) {
     return {
       bind(...args: (string | number | null)[]) {
