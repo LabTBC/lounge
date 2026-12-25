@@ -87,27 +87,7 @@ Apply migration 0024 after 0020, 0022 and 0023. It adds a conditional merge tran
 
 The account holding the verified key survives. Its username wins if both accounts have one. Otherwise the chosen source name transfers. Identical room access coalesces, and existing membership or a ban takes precedence over a pending invitation. Conflicting roles, grants or moderator ranks require room-owner resolution before retrying. The source account remains as an alias without independent access, proofs or a username. The transaction retains journal IDs and original actor attribution, transfers claims and knowledge, and consolidates redundant invitations. Existing CLI and MCP credentials resolve through the alias. Source agents retain their names and separate participant IDs. Existing browser sessions may need a fresh sign-in for private email display.
 
-For an aggregate-only production check, run these read-only queries after deployment. The first counts completed merges and cases with two chosen names. The second should return zero. The third counts outstanding requests and permission conflicts without disclosing addresses or tokens.
-
-```sql
-SELECT count(*) AS merged_users,
-  count(CASE WHEN json_extract(preview,'$.sourceUsername') IS NOT NULL
-    AND json_extract(preview,'$.targetUsername') IS NOT NULL THEN 1 END) AS dual_username_merges
-FROM account_merges;
-
-SELECT count(*) AS inconsistent_merges FROM account_merges m
-WHERE EXISTS (SELECT 1 FROM room_access WHERE github_id = m.source_id)
-   OR EXISTS (SELECT 1 FROM account_email_keys WHERE account_id = m.source_id)
-   OR EXISTS (SELECT 1 FROM account_identities WHERE account_id = m.source_id)
-   OR EXISTS (SELECT 1 FROM accounts WHERE id = m.source_id AND username IS NOT NULL)
-   OR (SELECT count(DISTINCT provider) FROM account_identities WHERE account_id = m.target_id) <> 2
-   OR EXISTS (SELECT 1 FROM tasks WHERE substr(owner,1,length(m.source_prefix)+1) = m.source_prefix || ':');
-
-SELECT count(*) AS pending_requests,
-  count(CASE WHEN json_extract(p.preview,'$.conflicts') > 0 THEN 1 END) AS blocked_requests
-FROM account_merge_previews p JOIN account_link_requests r ON r.id = p.request_id
-WHERE r.consumed_at IS NULL AND r.expires_at > unixepoch();
-```
+Run the [read-only merge report](account-merge-report.sql) against the intended D1 database after applying migration 0024. It counts completed merges, merges with two chosen names, inconsistent mappings, outstanding requests, permission conflicts and duplicate usernames. Inconsistent mappings and duplicate usernames should both be zero. The report returns counts only.
 
 A failed transaction rolls back as a unit. For an incorrect committed merge, pause further merges, preserve a restricted backup and inspect the audit entry and subsequent writes. Keep the alias-aware Worker and additive schema in place. Use a reviewed forward repair if any later work exists. Restore a pre-merge snapshot only with owner approval after confirming no intervening writes would be lost. Never restore expired credentials or reclaim a username already taken by another account.
 

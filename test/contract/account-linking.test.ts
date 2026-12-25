@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { emailFingerprint, normalizeVerifiedEmail } from "../../apps/cloudflare/accounts";
 import { hash } from "../../apps/cloudflare/auth";
+import { confirmSameEmailMerge } from "../../apps/cloudflare/account-merge";
 import type { D1 } from "../../apps/cloudflare/store";
 import { createWorker } from "../../apps/cloudflare/worker";
 
@@ -305,6 +306,9 @@ test("targeted username invites follow the canonical account through renaming; r
     const other = f.cookieHeader([(await f.signIn("github")).session!]);
     expect((await post("/account", other, { username: "namedinvitee" })).status).toBe(303);
     expect((await get(replacement!, other)).status).toBe(403);
+    const renamedRoster = await (await get(roster, owner)).text();
+    expect(renamedRoster).toContain("Lounge username @newnamed");
+    expect(renamedRoster).not.toContain("Lounge username @namedinvitee");
     expect((await post(roster, owner, { action: "revoke_link", invitation: row.id })).status).toBe(303);
     expect((await get(replacement!, named)).status).toBe(404);
     expect(await (await get("/rooms", named)).text()).not.toContain("/rooms/link-room?accept-invitation=1");
@@ -429,6 +433,24 @@ test("a known identity keeps signing in without email access; a new identity is 
   }
 });
 
+test("different verified addresses retain distinct users and independent names", async () => {
+  const f = fixtures();
+  try {
+    const github = await f.signIn("github");
+    f.googleProfile = { sub: "different-user", email: "other@link.test", email_verified: true, name: "Other" };
+    const google = await f.signIn("google");
+    for (const [flow, username] of [[github, "firstuser"], [google, "seconduser"]] as const) {
+      const Cookie = f.cookieHeader([flow.session!]);
+      expect((await f.web("/account", { method: "POST", headers: { Cookie, Origin: origin }, body: new URLSearchParams({ username }) })).status).toBe(303);
+      const rooms = await (await f.web("/rooms", { headers: { Cookie } })).text();
+      expect(rooms).toContain("@" + username);
+      expect(rooms.includes("/rooms/link-room")).toBe(username === "firstuser");
+    }
+    expect(f.db.query("SELECT count(DISTINCT account_id) AS n FROM account_email_keys").get()).toEqual({ n: 2 });
+    expect(f.db.query("SELECT count(*) AS n FROM account_merges").get()).toEqual({ n: 0 });
+  } finally { f.db.close(); }
+});
+
 test("username claims are validated, exclusive and immediately reusable after a change", async () => {
   const f = fixtures();
   try {
@@ -460,6 +482,7 @@ test("username claims are validated, exclusive and immediately reusable after a 
     const attempts = await Promise.all([submit(firstCookie, "racer"), submit(secondCookie, "racer")]);
     expect(attempts.map(response => response.status).sort()).toEqual([303, 409]);
     expect(f.db.query("SELECT COUNT(*) AS n FROM accounts WHERE username = 'racer'").get()).toEqual({ n: 1 });
+    expect(f.db.query("SELECT count(*) AS collisions FROM (SELECT username FROM accounts WHERE username IS NOT NULL GROUP BY username HAVING count(*) > 1)").get()).toEqual({ collisions: 0 });
   } finally {
     f.db.close();
   }
@@ -525,6 +548,15 @@ test("same verified email links Google to the existing GitHub account after sing
     expect(googleRoomsText).toContain("/rooms/link-room");
     expect(googleRoomsText).toContain("Moderator");
     expect(googleRoomsText).not.toContain(sharedEmail);
+    const boardPath = "/rooms/link-room/board";
+    const boardPost = (fields: Record<string, string>) => f.web(boardPath, {
+      method: "POST", headers: { Cookie: googleCookie, Origin: origin }, body: new URLSearchParams(fields),
+    });
+    expect((await boardPost({ action: "create_task", title: "Username display test" })).status).toBe(303);
+    const displayTask = f.db.query("SELECT id FROM tasks WHERE title = 'Username display test'").get() as { id: string };
+    expect((await boardPost({ action: "task_claim", task: displayTask.id })).status).toBe(303);
+    f.db.exec("INSERT INTO members (room, actor, name) VALUES ('link-room', 'github:700:dot', 'Research Dot')");
+    f.db.exec("INSERT INTO tasks (id, room, title, description, status, owner) VALUES ('dot-display', 'link-room', 'Dot display', '', 'in_progress', 'github:700:dot')");
     const googleSettings = await (await f.web("/account", { headers: { Cookie: googleCookie } })).text();
     expect(googleSettings).toContain("@pioneer123");
     expect(googleSettings).toContain(sharedEmail);
@@ -545,6 +577,23 @@ test("same verified email links Google to the existing GitHub account after sing
     expect(githubSettings).toContain(sharedEmail);
     expect(githubSettings).toContain("<strong>Google</strong>");
     expect(githubSettings).toContain("<strong>GitHub</strong>");
+    for (const cookie of [githubCookie, googleCookie]) {
+      for (const path of ["/", "/rooms", "/rooms/link-room", "/rooms/link-room/members", boardPath,
+        `/rooms/link-room/tasks/${displayTask.id}`, "/account"]) {
+        const page = await f.web(path, { headers: { Cookie: cookie } });
+        expect(page.status).toBe(200);
+        const html = await page.text();
+        expect(html).toContain("@newpioneer");
+        expect(html).not.toContain("@pioneer123");
+      }
+    }
+    const boardHtml = await (await f.web(boardPath, { headers: { Cookie: githubCookie } })).text();
+    expect(boardHtml).toContain("Research Dot (@newpioneer)");
+    const roomHtml = await (await f.web("/rooms/link-room", { headers: { Cookie: githubCookie } })).text();
+    expect(roomHtml).toContain("@newpioneer");
+    expect(roomHtml).not.toContain("@github-user-700");
+    expect(roomHtml).not.toContain("@google-linker");
+    expect(f.db.query("SELECT owner FROM tasks WHERE id = ?").get(displayTask.id)).toEqual({ owner: "github:700:web" });
     f.githubUserId = 800;
     const other = await f.signIn("github");
     const otherCookie = f.cookieHeader([other.session!, other.emailCookie!]);
@@ -561,6 +610,9 @@ test("same verified email links Google to the existing GitHub account after sing
       expect(failure).toContain(sharedEmail);
       expect(f.db.query("SELECT username FROM accounts WHERE id = '700'").get()).toEqual({ username: "newpioneer" });
     }
+    const updatedInvites = await (await f.web("/rooms/link-room/members", { headers: { Cookie: githubCookie } })).text();
+    expect(updatedInvites).toContain("<strong>@pioneer123</strong>");
+    expect(updatedInvites).toContain("<strong>@newpioneer</strong>");
     // Moderator grants ride on the canonical account: the linked identity
     // can open the members roster of the room where 700 holds `members`.
     const roster = await f.web("/rooms/mod-room/members", { headers: { Cookie: googleCookie } });
@@ -1142,6 +1194,12 @@ test("rollout collision merges both proven accounts, preserving membership, clai
     const revision = mergeRevision(previewHtml);
     expect((await post(path, proofCookie, { merge_revision: revision }, "https://other.example")).status).toBe(403);
     expect((await post(path, earlyCookie, { merge_revision: revision })).status).toBe(409);
+    const reports = readFileSync("apps/cloudflare/account-merge-report.sql", "utf8").split(";").filter(sql => sql.trim());
+    const counts = () => reports.map(sql => f.db.query(sql).get());
+    expect(counts()).toEqual([
+      { merged_users: 0, dual_username_merges: 0 }, { inconsistent_merges: 0 },
+      { pending_requests: 2, blocked_requests: 0 }, { username_collisions: 0 },
+    ]);
     // Force a late transaction failure. No username, membership, identity or
     // task ownership may move until the entire transaction can commit.
     f.db.exec("CREATE TRIGGER merge_test_failure BEFORE UPDATE OF owner ON tasks WHEN OLD.id = '" + task + "' BEGIN SELECT RAISE(ABORT,'test merge rollback'); END;");
@@ -1153,6 +1211,15 @@ test("rollout collision merges both proven accounts, preserving membership, clai
     const completed = await post(path, proofCookie, { merge_revision: revision });
     expect(completed.status).toBe(303);
     expect(completed.headers.get("Location")).toBe("/account?linked=1");
+    const snapshot = f.wholeDatabaseText();
+    const sessionHash = await hash(proofCookie.split("=")[1]);
+    expect(await confirmSameEmailMerge(f.env.DB as D1, token!, sessionHash, revision)).toBe("merged");
+    expect(f.wholeDatabaseText()).toBe(snapshot);
+    expect(counts()).toEqual([
+      { merged_users: 1, dual_username_merges: 1 }, { inconsistent_merges: 0 },
+      { pending_requests: 0, blocked_requests: 0 }, { username_collisions: 0 },
+    ]);
+    expect(f.db.query("PRAGMA foreign_key_check").all()).toEqual([]);
     expect(f.db.query("SELECT source_id,target_id FROM account_merges").all()).toEqual([{ source_id: "700", target_id: "google:google-early" }]);
     expect(f.db.query("SELECT COUNT(*) AS n FROM account_identities WHERE account_id = 'google:google-early'").get()).toEqual({ n: 2 });
     expect(f.db.query("SELECT COUNT(*) AS n FROM room_access WHERE github_id = '700'").get()).toEqual({ n: 0 });

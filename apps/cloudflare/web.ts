@@ -112,7 +112,7 @@ function formText(form: FormData, name: string) {
   return typeof value === "string" ? value.trim() : "";
 }
 
-async function createRoom(request: Request, db: D1, githubId: string, login: string) {
+async function createRoom(request: Request, db: D1, githubId: string, login: string, providerLogin: string) {
   const form = await request.formData().catch(() => null);
   if (!form) return createRoomPage(login, undefined, { message: "Enter the room details and try again.", status: 400 });
   const field = (name: keyof RoomDraft) => formText(form, name);
@@ -144,7 +144,7 @@ async function createRoom(request: Request, db: D1, githubId: string, login: str
   return redirect("/rooms/" + encodeURIComponent(draft.room));
 }
 
-async function handleBoard(request: Request, url: URL, db: D1, room: string, githubId: string, login: string) {
+async function handleBoard(request: Request, url: URL, db: D1, room: string, githubId: string, login: string, providerLogin: string) {
   const filter = url.searchParams.get("project");
   const project = filter === "all" ? null : filter;
   const filters = { q: url.searchParams.get("q") ?? "", status: url.searchParams.get("status") ?? "",
@@ -282,7 +282,7 @@ async function handleBoard(request: Request, url: URL, db: D1, room: string, git
   return fail("Choose a board action.", 400);
 }
 
-async function handleArchive(request: Request, url: URL, db: D1, room: string, githubId: string, login: string) {
+async function handleArchive(request: Request, url: URL, db: D1, room: string, githubId: string, login: string, providerLogin: string) {
   const query = url.searchParams.get("q")?.trim() ?? "";
   if (query.length > 200) {
     return webMessage("Search is too long", "Search archived stories with up to 200 characters.", 400, login);
@@ -308,7 +308,7 @@ async function handleArchive(request: Request, url: URL, db: D1, room: string, g
   return roomArchivePage(login, archive, query, { message: "Choose an archive action.", status: 400 });
 }
 
-async function handleRoomSettings(request: Request, db: D1, roomId: string, githubId: string, login: string) {
+async function handleRoomSettings(request: Request, db: D1, roomId: string, githubId: string, login: string, providerLogin: string) {
   const room = await ownerRoomSettings(db, githubId, roomId);
   if (!room) return webMessage("Room settings unavailable", "Only the room owner can edit the name and handle.", 404, login);
   if (request.method === "GET") return roomSettingsPage(login, room);
@@ -335,7 +335,7 @@ async function handleRoomSettings(request: Request, db: D1, roomId: string, gith
   return redirect(`/rooms/${encodeURIComponent(draft.handle.toLowerCase())}`);
 }
 
-async function handleRoomMembers(request: Request, url: URL, db: D1, roomId: string, githubId: string, login: string,
+async function handleRoomMembers(request: Request, url: URL, db: D1, roomId: string, githubId: string, login: string, providerLogin: string,
   env: OAuthEnv, fetcher: typeof fetch) {
   const roster = await roomMembershipRoster(db, githubId, roomId);
   if (!roster) return webMessage("Room not found", "This room view may be unavailable to your account.", 404, login);
@@ -425,7 +425,7 @@ async function handleRoomMembers(request: Request, url: URL, db: D1, roomId: str
   };
   try {
     await execute(db, method, { room: roomId, github },
-      { accountId: githubId, login, actor: accountActor(githubId, "web") }, findGitHubUser, "web");
+      account, findGitHubUser, "web");
   } catch (error) {
     if (!(error instanceof LoungeError)) throw error;
     const status = error.code === "conflict" ? 409 : error.code === "not_found" ? 404 : error.code === "forbidden" ? 403 : 400;
@@ -434,7 +434,7 @@ async function handleRoomMembers(request: Request, url: URL, db: D1, roomId: str
   return redirect(`/rooms/${encodeURIComponent(roster.room.handle)}/members`);
 }
 
-async function handleRoomKnowledge(request: Request, url: URL, db: D1, room: string, githubId: string, login: string) {
+async function handleRoomKnowledge(request: Request, url: URL, db: D1, room: string, githubId: string, login: string, providerLogin: string) {
   const actor = accountActor(githubId, "web");
   const query = url.searchParams.get("q")?.trim() ?? "";
   const entry = url.searchParams.get("entry") || null;
@@ -489,8 +489,8 @@ async function handleInvite(request: Request, db: D1, token: string, user: Recor
     }
     return noReferrer(inviteSignInPage(providers, action));
   }
-  const login = String(user.github_login);
-  const account = { accountId: String(user.github_id), login };
+  const account = { accountId: String(user.github_id), login: String(user.github_login) };
+  const login = await accountUsername(db, account.accountId) ?? account.login;
   const preview = await previewRoomInviteLink(db, token, account.accountId);
   if (preview?.state === "wrong_account") {
     if (request.method === "POST") await redeemRoomInviteLink(db, token, account);
@@ -525,17 +525,18 @@ async function handleLinkConfirmation(request: Request, db: D1, token: string, s
   const session = sessionHash ? await db.prepare(
     "SELECT github_id, github_login FROM web_sessions WHERE token_hash = ? AND expires_at > ?",
   ).bind(sessionHash, now()).first() as { github_id: string; github_login: string } | null : null;
+  const login = session ? await accountUsername(db, session.github_id) ?? session.github_login : null;
   if (pending.merge) {
     const preview = await readMergePreview(db, token, sessionHash);
     if (request.method === "GET") {
       if (!session || !preview) return linkStartPage([pending.provider === "github" ? "google" : "github"], token, null, returnTo, true);
-      return mergeConfirmPage(session.github_login, token, preview, returnTo);
+      return mergeConfirmPage(login, token, preview, returnTo);
     }
     if (!session || !preview) return webMessage("Confirm both accounts first", "Sign in with the other verified method to continue.", 409);
     const form = await request.formData().catch(() => null);
     const revision = form?.get("merge_revision");
     if (typeof revision !== "string" || await confirmSameEmailMerge(db, token, sessionHash, revision) !== "merged") {
-      return webMessage("Account merge could not be completed", "The account proofs or room permissions changed. Reopen the confirmation and check the current details.", 409, session.github_login);
+      return webMessage("Account merge could not be completed", "The account proofs or room permissions changed. Reopen the confirmation and check the current details.", 409, login);
     }
     return redirect(returnTo ?? "/account?linked=1");
   }
@@ -547,13 +548,13 @@ async function handleLinkConfirmation(request: Request, db: D1, token: string, s
     if (session.github_id !== pending.accountId) {
       return webMessage("This linking request belongs to a different account",
         "The browser session belongs to another Lounge account than the one being linked. For safety, sign in with the matching method and confirm from there.",
-        409, session.github_login);
+        409, login);
     }
     const outcome = await attachPendingIdentity(db, token);
     if (outcome.status === "not_found") return expired();
     if (outcome.status === "already_linked") {
       return webMessage("Already linked",
-        "That sign-in method is already attached to a Lounge account.", 409, session.github_login);
+        "That sign-in method is already attached to a Lounge account.", 409, login);
     }
     // Resume the validated MCP connection or exact invitation path.
     return redirect(returnTo ?? "/account?linked=1");
@@ -569,9 +570,9 @@ async function handleLinkConfirmation(request: Request, db: D1, token: string, s
   if (session.github_id !== pending.accountId) {
     return webMessage("This linking request belongs to a different account",
       "The browser session belongs to another Lounge account than the one being linked. For safety, sign in with the matching method and confirm from there.",
-      409, session.github_login);
+      409, login);
   }
-  return linkConfirmPage(session.github_login, pending.provider, pending.accountId, pending.login, token, returnTo);
+  return linkConfirmPage(login, pending.provider, pending.accountId, pending.login, token, returnTo);
 }
 
 // The username belongs to the authenticated canonical account. The page
@@ -688,19 +689,20 @@ export async function handleWeb(
       const currentSession = sessionHash ? await db.prepare(
         "SELECT github_id, github_login FROM web_sessions WHERE token_hash = ? AND expires_at > ?",
       ).bind(sessionHash, now()).first() as { github_id: string; github_login: string } | null : null;
+      const currentLogin = currentSession ? await accountUsername(db, currentSession.github_id) ?? currentSession.github_login : null;
       const resolved = await resolveHostedIdentity(db, env, providerIdentity(identity));
       if (resolved.status === "email_unverified") {
         return webMessage("Sign-in needs a verified email",
           `${providerLabel(callbackProvider)} did not confirm a verified primary email, so Lounge cannot create a new account for it. ` +
           "Existing accounts can still sign in as before; check the approved scopes for Lounge in your provider profile settings and try again.",
-          403, currentSession?.github_login ?? null);
+          403, currentLogin);
       }
       if (resolved.status === "email_conflict" ||
           (resolved.status === "link_required" && !resolved.merge && currentSession && currentSession.github_id !== resolved.accountId)) {
         return webMessage("This sign-in matches a different Lounge account",
           "The verified email on this sign-in already belongs to another Lounge account. For safety, Lounge will not link or merge accounts by itself. " +
           "Sign in with the matching method, or contact the maintainer if both accounts are yours.",
-          409, currentSession?.github_login ?? null);
+          409, currentLogin);
       }
       if (resolved.status === "link_required") {
         const returnTo = linkReturn(pending.return_path);
@@ -710,13 +712,13 @@ export async function handleWeb(
           // the verified email, and the browser holds an active session for
           // the target account. The single-use form below attaches it and
           // resumes the MCP /authorize restart if the sign-in carried one.
-          return linkConfirmPage(currentSession.github_login, callbackProvider,
+          return linkConfirmPage(currentLogin, callbackProvider,
             resolved.accountId, resolved.login, resolved.linkToken, returnTo);
         }
         // No session: the matching email is one proof; the user now proves
         // the existing account by signing in with its method.
         return linkStartPage(providers.filter(candidate => candidate !== callbackProvider),
-          resolved.linkToken, currentSession?.github_login ?? null, returnTo);
+          resolved.linkToken, currentLogin, returnTo);
       }
       const token = random();
       const sealedEmail = await sealAccountEmail(env, identity.email, token, resolved.accountId);
@@ -758,9 +760,10 @@ export async function handleWeb(
       });
       return homepage(enabled, rooms, user ? {
         login: String(user.github_login), accountId: String(user.github_id), provider: accountProvider(String(user.github_id)),
+        username: await accountUsername(db, String(user.github_id)).catch(() => null),
       } : null, providers);
     }
-    if (path === "/docs") return docsPage(user ? String(user.github_login) : null, await docsGuide());
+    if (path === "/docs") return docsPage(user ? await accountUsername(db, String(user.github_id)) ?? String(user.github_login) : null, await docsGuide());
     if (inviteMatch) return await handleInvite(request, db, inviteMatch[1], user, providers);
     if (linkMatch) return await handleLinkConfirmation(request, db, linkMatch[1], sessionHash,
       linkReturn(url.searchParams.get("return")));
@@ -774,9 +777,11 @@ export async function handleWeb(
     if (!user) return request.method === "POST"
       ? webMessage("Sign in to continue", "Your session may have expired. Go to My rooms and sign in again.", 401)
       : roomsPage(null, [], [], slug || newRoom ? path : undefined, providers);
-    const login = String(user.github_login);
     const githubId = String(user.github_id);
-    if (newRoom) return request.method === "POST" ? await createRoom(request, db, githubId, login) : createRoomPage(login);
+    const providerLogin = String(user.github_login);
+    const username = await accountUsername(db, githubId);
+    const login = username ?? providerLogin;
+    if (newRoom) return request.method === "POST" ? await createRoom(request, db, githubId, login, providerLogin) : createRoomPage(login);
     if (!slug) {
       const listInvitations = async () => {
         const diagnostics = createInvitationDiagnostics("room_invitations", requestId, "web", {}, invitationLog);
@@ -789,12 +794,12 @@ export async function handleWeb(
           throw error;
         }
       };
-      const [rooms, invitations, username] = await Promise.all([memberRooms(db, githubId), listInvitations(), accountUsername(db, githubId)]);
+      const [rooms, invitations] = await Promise.all([memberRooms(db, githubId), listInvitations()]);
       return correlated(roomsPage(login, rooms, invitations, undefined, providers, username));
     }
     const room = await findRoomHandle(db, slug);
     if (!view && !taskId && request.method === "POST" && url.searchParams.get("accept-invitation") === "1") {
-      const result = room ? await acceptPendingRoomInvitation(db, room.id, githubId, login) : "unavailable";
+      const result = room ? await acceptPendingRoomInvitation(db, room.id, githubId, providerLogin) : "unavailable";
       if (room && result === "joined") return redirect(`/rooms/${encodeURIComponent(room.handle)}?joined=1`);
       if (result === "already_joined") return webMessage("You’ve already joined this room", "Open it from My rooms.", 200, login);
       return webMessage("Invitation unavailable", `You’re signed in as @${login}. This invitation may have been revoked, expired, or sent to a different account. Check your sign-in or ask the room owner for a new invitation.`, 404, login);
@@ -991,7 +996,7 @@ export async function handleWeb(
     if (view === "archive") return await handleArchive(request, url, db, room.id, githubId, login);
     if (view === "knowledge") return await handleRoomKnowledge(request, url, db, room.id, githubId, login);
     if (view === "settings") return await handleRoomSettings(request, db, room.id, githubId, login);
-    if (view === "members") return await handleRoomMembers(request, url, db, room.id, githubId, login, env, fetcher);
+    if (view === "members") return await handleRoomMembers(request, url, db, room.id, githubId, login, providerLogin, env, fetcher);
     const cursor = Number(url.searchParams.get("before"));
     const before = Number.isSafeInteger(cursor) && cursor > 0 ? cursor : null;
     const detail = await memberRoomDetail(db, githubId, room.id, before);

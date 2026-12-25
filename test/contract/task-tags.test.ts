@@ -4,7 +4,7 @@ import { Database } from "bun:sqlite";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { hash } from "../../apps/cloudflare/auth";
-import { execute as executeHosted, type D1 } from "../../apps/cloudflare/store";
+import { execute as executeHosted, memberRoomBoard, type D1 } from "../../apps/cloudflare/store";
 import { createWorker } from "../../apps/cloudflare/worker";
 import { openStore } from "../../apps/local/src/store";
 
@@ -183,6 +183,25 @@ test("migration 0019 adds task tags without changing existing hosted tasks", () 
     expect(db.query("SELECT title FROM tasks WHERE id = 'legacy'").get()).toEqual({ title: "Legacy" });
     db.exec("INSERT INTO task_tags (room, task, tag) VALUES ('demo', 'legacy', 'api'); DELETE FROM tasks WHERE id = 'legacy'");
     expect(db.query("SELECT COUNT(*) AS n FROM task_tags WHERE task = 'legacy'").get()).toEqual({ n: 0 });
+  } finally {
+    db.close();
+  }
+});
+
+test("board owner chips retain agent and member identity alongside canonical usernames", async () => {
+  const { db, d1 } = createD1Fixture();
+  try {
+    db.query("INSERT INTO accounts (id, login, username, created_at) VALUES ('101', 'owner', 'humanowner', unixepoch())").run();
+    db.query("INSERT INTO account_identities (provider, subject, account_id, linked_at) VALUES ('github', '101', '101', unixepoch())").run();
+    db.query("INSERT INTO room_access (room, github_id, role, github_login) VALUES ('demo', '101', 'owner', 'owner')").run();
+    const actor = "github:101:dots";
+    db.query("INSERT INTO members (room, actor, name) VALUES ('demo', ?, 'Dots')").run(actor);
+    const account = { accountId: "101", login: "agent-login", actor };
+    expect(db.query("SELECT a.username FROM account_identities i JOIN accounts a ON a.id = i.account_id WHERE i.provider = 'github' AND i.subject = '101'").get()).toEqual({ username: "humanowner" });
+    const task = await executeHosted(d1, "task_create", { room: "demo", actor, title: "Agent-owned" }, account) as any;
+    await executeHosted(d1, "task_claim", { room: "demo", task: task.id, actor }, account);
+    const board = await memberRoomBoard(d1, "101", "demo", null);
+    expect(board?.tasks.find(item => item.id === task.id)?.owner_name).toBe("agent-login · Dots (@humanowner)");
   } finally {
     db.close();
   }

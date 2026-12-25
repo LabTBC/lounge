@@ -55,15 +55,15 @@ export async function resolveInviteTarget(db: D1, env: AccountLinkEnv, room: str
 }
 
 export async function targetedInviteLabels(db: D1, env: AccountLinkEnv, room: string, manager: string) {
-  const { results } = await db.prepare(`SELECT l.id, l.target_email_key, l.target_account_id, l.target_label
-    FROM room_invite_links l WHERE l.room = ? AND ${targetIsSet}
+  const { results } = await db.prepare(`SELECT l.id, l.target_email_key, l.target_account_id, l.target_label, recipient.username
+    FROM room_invite_links l LEFT JOIN accounts recipient ON recipient.id = l.target_account_id WHERE l.room = ? AND ${targetIsSet}
     AND EXISTS (SELECT 1 FROM room_access a WHERE a.room = l.room AND a.github_id = ?
       AND (a.role = 'owner' OR (a.role = 'member' AND (',' || a.grants || ',') LIKE '%,members,%')))
     ORDER BY l.created_at DESC, l.id DESC`)
     .bind(room, manager).all();
   const key = await labelKey(env);
   const labels = await Promise.all(results.map(async row => {
-    if (!row.target_email_key) return [String(row.id), `Lounge username @${String(row.target_label)}`] as const;
+    if (!row.target_email_key) return [String(row.id), row.username ? `Lounge username @${String(row.username)}` : "Lounge username invitation"] as const;
     let label = "Email invitation";
     if (key) {
       try {
