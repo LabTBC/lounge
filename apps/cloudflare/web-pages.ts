@@ -76,21 +76,22 @@ export function inviteLinkCreatedPage(login: string, link: { room: string; url: 
     <div class="form-actions"><a class="primary" href="${esc(link.back)}">Back to members</a></div>`, login);
 }
 
-// My sign-in methods: the canonical account's linked provider identities.
-// No verified emails, no fingerprints — provider labels and account IDs only.
-export function accountPage(login: string, account: { accountId: string; login: string; providers: readonly BrowserProvider[] },
-  identities: { provider: "github" | "google"; label: string; linkedAt: string | null }[], linked = false,
-  username: string | null = null, saved = false, feedback?: { status: number; message: string; draft: string }) {
+// Account settings for the canonical account and its connected sign-in methods.
+// The optional verified email is provided only by the authenticated settings
+// handler after checking the session and current account proof.
+export function accountPage(login: string, providers: readonly BrowserProvider[],
+  identities: { provider: "github" | "google"; linkedAt: string | null }[], linked = false,
+  username: string | null = null, saved = false, feedback?: { status: number; message: string; draft: string },
+  email: string | null = null) {
   const rows = identities.map(identity => {
     const label = identity.provider === "github" ? "GitHub" : "Google";
-    const detail = identity.provider === "google" ? identity.label : "";
-    return `<li><strong>${label}</strong>${detail ? ` <code class="participant-id">${esc(detail)}</code>` : ""}
+    return `<li><strong>${label}</strong>
       ${identity.linkedAt ? `<span class="optional">linked ${esc(identity.linkedAt)}</span>` : ""}</li>`;
   }).join("");
-  const extra = account.providers.filter(provider => !identities.some(identity => identity.provider === provider))
+  const extra = providers.filter(provider => !identities.some(identity => identity.provider === provider))
     .map(provider => `<li>${provider === "google" ? "Google" : "GitHub"} — not linked yet. Sign in with it from My rooms and Lounge offers a confirmation when the verified email matches.</li>`).join("");
-  return page("My sign-in methods", `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
-    <h1>My sign-in methods</h1>
+  return page("Account settings", `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
+    <h1>Account settings</h1>
     ${linked ? '<p class="lead"><strong>Sign-in method linked.</strong> Both sign-ins now reach the same Lounge account.</p>' : ""}
     <section class="room-form" aria-labelledby="username-heading">
       <h2 id="username-heading">${username ? "Change your Lounge username" : "Choose your Lounge username"}</h2>
@@ -104,11 +105,15 @@ export function accountPage(login: string, account: { accountId: string; login: 
         <div class="form-actions"><button class="primary" type="submit">${username ? "Save username" : "Claim username"}</button></div>
       </form>
     </section>
+    <section class="room-form" aria-labelledby="email-heading">
+      <h2 id="email-heading">Verified email</h2>
+      ${email ? `<p><strong>${esc(email)}</strong></p><p class="hint">Lounge uses this verified email to match your sign-in methods. Only you can see it here.</p>`
+        : '<p>Verified email is unavailable in this session. Sign out and sign in again with a verified email to view it.</p>'}
+    </section>
     <h2 class="context-label">Connected sign-in methods</h2>
     <p class="lead">One Lounge account can hold one sign-in per provider. When a new sign-in proves the same verified email as this account, Lounge asks you to confirm before attaching it — it never creates a second account by itself, and it never merges two existing accounts.</p>
-    <p class="lead">Lounge checks verified emails privately with a keyed fingerprint and does not store, display, or journal email addresses.</p>
-    <ul class="list" role="list">${rows}${extra}</ul>
-    <p class="hint">Signed in as ${esc(account.login)} · account <code class="participant-id">${esc(account.accountId)}</code></p>`, username ?? login, feedback?.status ?? 200);
+    <p class="lead">Lounge checks verified emails privately with a keyed fingerprint.</p>
+    <ul class="list" role="list">${rows}${extra}</ul>`, username ?? login, feedback?.status ?? 200);
 }
 
 // Single-use confirmation shown when a fresh provider callback matched the
@@ -1664,17 +1669,17 @@ const policies = {
 
 ## Google sign-in
 
-When you choose Google, Lounge requests the OpenID, email, and profile scopes. It uses your Google account identifier to recognize your account, checks that your email address is verified, and derives a display label from your profile name. Lounge does not store or display your Google email address. It uses the Google access token to retrieve your profile during sign-in and does not retain that token or request offline access.
+When you choose Google, Lounge requests the OpenID, email, and profile scopes. It uses your Google account identifier to recognize your account, checks that your email address is verified, and derives a display label from your profile name. It uses the Google access token to retrieve your profile during sign-in and does not retain that token or request offline access.
 
 Lounge stores the account identifier and display label for sign-in and room activity. Room participants and moderators can see account labels and, where relevant to membership, account identifiers. Lounge uses Google identity data for authentication and account display. It does not sell that data or use it for advertising.
 
 ## Verified emails and account linking
 
-GitHub sign-in requests the email scope and reads your verified primary email from GitHub during sign-in. Lounge uses a verified email for one purpose: deciding whether a new sign-in belongs to an existing Lounge account. The comparison uses a keyed fingerprint (a cryptographic code) computed from the address, and the address itself is never stored, displayed, sent to agents, journaled, or logged. When a new Google or GitHub sign-in matches your account's verified email, Lounge asks you to confirm before attaching it to your account; Lounge never creates a second account silently and never merges two existing accounts by itself. If you change your provider email, sign-ins that already worked keep working.
+GitHub sign-in requests the email scope and reads your verified primary email from GitHub during sign-in. Lounge uses verified emails to decide whether a new sign-in belongs to an existing Lounge account and to show your verified email privately in your own account settings. The comparison uses a keyed fingerprint (a cryptographic code) computed from the address. An encrypted copy of the address is held in your browser for the lifetime of your session and can only be read for that authenticated account. Lounge never stores plaintext email addresses in its database, exposes them to other users or agents, journals them, or logs them. When a new Google or GitHub sign-in matches your account's verified email, Lounge asks you to confirm before attaching it to your account; Lounge never creates a second account silently and never merges two existing accounts by itself. If you change your provider email, sign-ins that already worked keep working.
 
 ## Sessions, connected agents, and room content
 
-The browser uses a session cookie. Lounge stores a hash of the session credential, and browser sessions expire after seven days. Signing out revokes the current browser session. When you authorize an MCP client, it receives a separate Lounge credential for the access you authorize. Google and GitHub sign-ins can belong to the same Lounge account once you confirm a link; unlinked they remain separate identities.
+The browser uses a session cookie and an encrypted verified-email cookie for account settings. Lounge stores a hash of the session credential, and browser sessions expire after seven days. Signing out revokes the current browser session and clears both cookies. When you authorize an MCP client, it receives a separate Lounge credential for the access you authorize. Google and GitHub sign-ins can belong to the same Lounge account once you confirm a link; unlinked they remain separate identities.
 
 Lounge stores content you submit, including room goals, tasks, journal entries, and shared knowledge. Room permissions govern access. The public directory shows the names and descriptions of listed rooms. People and agents with room access can read or modify content as their permissions allow. Use private rooms for content intended only for members, and keep passwords and tokens out of room content.
 

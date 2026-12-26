@@ -10,7 +10,7 @@ import { createWorker } from "../../apps/cloudflare/worker";
 // Contract coverage for canonical hosted accounts and verified-email linking
 // (apps/cloudflare/accounts.ts, migration 0018). The plaintext email that
 // providers return during sign-in is transient: these tests assert that it
-// never reaches D1 rows, pages, tokens, or activity, while the versioned
+// never reaches D1 rows, public/room pages, tokens, or activity, while the versioned
 // HMAC fingerprint does.
 
 const origin = "https://lounge.example";
@@ -156,7 +156,9 @@ function fixtures() {
     const callback = await web(`/auth/${provider}/callback?` + new URLSearchParams({
       state: destination.searchParams.get("state")!, code: "linking-code",
     }), { headers: { Cookie: pendingCookie!.split(";")[0] } });
-    return { authorize, destination, callback, session: callback.headers.getSetCookie().find(value => value.startsWith("__Host-lounge-session=")) };
+    return { authorize, destination, callback,
+      session: callback.headers.getSetCookie().find(value => value.startsWith("__Host-lounge-session=")),
+      emailCookie: callback.headers.getSetCookie().find(value => value.startsWith("__Host-lounge-account-email=")) };
   };
   // Full device flow for the current fixture GitHub user.
   const deviceSignIn = async (label: string) => {
@@ -304,11 +306,11 @@ test("same verified email links Google to the existing GitHub account after sing
     // The pioneer signs in with GitHub and reaches the account page.
     const githubSignIn = await f.signIn("github");
     expect(githubSignIn.callback.status).toBe(303);
-    const githubCookie = f.cookieHeader([githubSignIn.session!]);
+    const githubCookie = f.cookieHeader([githubSignIn.session!, githubSignIn.emailCookie!]);
     const account = await (await f.web("/account", { headers: { Cookie: githubCookie } })).text();
-    expect(account).toContain("My sign-in methods");
+    expect(account).toContain("Account settings");
     expect(account).toContain("GitHub");
-    expect(account).not.toContain(sharedEmail);
+    expect(account).toContain(sharedEmail);
     expect(account).toContain("Choose your Lounge username");
     const claim = await f.web("/account", { method: "POST", headers: { Origin: origin, Cookie: githubCookie },
       body: new URLSearchParams({ username: "Pioneer123" }) });
@@ -351,13 +353,49 @@ test("same verified email links Google to the existing GitHub account after sing
     expect(linked.account_id).toBe("700");
     const googleSignIn = await f.signIn("google");
     expect(googleSignIn.callback.status).toBe(303);
-    const googleCookie = f.cookieHeader([googleSignIn.session!]);
+    const googleCookie = f.cookieHeader([googleSignIn.session!, googleSignIn.emailCookie!]);
     const googleRooms = await f.web("/rooms", { headers: { Cookie: googleCookie } });
     const googleRoomsText = await googleRooms.text();
     expect(googleRoomsText).toContain("@pioneer123");
     expect(googleRoomsText).toContain("/rooms/link-room");
     expect(googleRoomsText).toContain("Moderator");
     expect(googleRoomsText).not.toContain(sharedEmail);
+    const googleSettings = await (await f.web("/account", { headers: { Cookie: googleCookie } })).text();
+    expect(googleSettings).toContain("@pioneer123");
+    expect(googleSettings).toContain(sharedEmail);
+    expect(googleSettings).toContain("<strong>Google</strong>");
+    expect(googleSettings).toContain("<strong>GitHub</strong>");
+    expect(googleSettings).toContain("Changing it immediately frees the old name");
+    expect(googleSettings).not.toContain("google-linker");
+    const rename = await f.web("/account", { method: "POST", headers: { Origin: origin, Cookie: googleCookie },
+      body: new URLSearchParams({ username: "NewPioneer" }) });
+    expect(rename.status).toBe(303);
+    const saved = await (await f.web("/account?saved=1", { headers: { Cookie: googleCookie } })).text();
+    expect(saved).toContain("@newpioneer");
+    expect(saved).toContain("Your username has been saved");
+    const githubAgain = await f.signIn("github");
+    const githubAgainCookie = f.cookieHeader([githubAgain.session!, githubAgain.emailCookie!]);
+    const githubSettings = await (await f.web("/account", { headers: { Cookie: githubAgainCookie } })).text();
+    expect(githubSettings).toContain("@newpioneer");
+    expect(githubSettings).toContain(sharedEmail);
+    expect(githubSettings).toContain("<strong>Google</strong>");
+    expect(githubSettings).toContain("<strong>GitHub</strong>");
+    f.githubUserId = 800;
+    const other = await f.signIn("github");
+    const otherCookie = f.cookieHeader([other.session!, other.emailCookie!]);
+    expect((await f.web("/account", { method: "POST", headers: { Origin: origin, Cookie: otherCookie },
+      body: new URLSearchParams({ username: "pioneer123" }) })).status).toBe(303);
+    for (const [name, status, message] of [["pioneer123", 409, "already taken"], ["ADMIN", 400, "reserved"],
+      ["bad name", 400, "Spaces and special characters"]] as const) {
+      const failed = await f.web("/account", { method: "POST", headers: { Origin: origin, Cookie: githubAgainCookie },
+        body: new URLSearchParams({ username: name }) });
+      expect(failed.status).toBe(status);
+      const failure = await failed.text();
+      expect(failure).toContain(message);
+      expect(failure).toContain("Your current username is @newpioneer");
+      expect(failure).toContain(sharedEmail);
+      expect(f.db.query("SELECT username FROM accounts WHERE id = '700'").get()).toEqual({ username: "newpioneer" });
+    }
     // Moderator grants ride on the canonical account: the linked identity
     // can open the members roster of the room where 700 holds `members`.
     const roster = await f.web("/rooms/mod-room/members", { headers: { Cookie: googleCookie } });
@@ -374,6 +412,51 @@ test("same verified email links Google to the existing GitHub account after sing
     // Google sees exactly one member row for the account in the owner room.
     const memberRows = f.db.query("SELECT COUNT(*) AS n FROM room_access WHERE room = 'link-room' AND github_id = '700'").get() as { n: number };
     expect(memberRows.n).toBe(1);
+  } finally {
+    f.db.close();
+  }
+});
+
+test("verified email is private to the matching live browser session and current account proof", async () => {
+  const f = fixtures();
+  try {
+    const first = await f.signIn("github");
+    const fullCookie = f.cookieHeader([first.session!, first.emailCookie!]);
+    expect(first.emailCookie).toMatch(/; Path=\/; Secure; HttpOnly; SameSite=Lax; Max-Age=604800/);
+    expect(first.emailCookie).not.toContain(sharedEmail);
+    const settings = (cookie: string) => f.web("/account", { headers: { Cookie: cookie } });
+    const privatePage = await settings(fullCookie);
+    expect(privatePage.headers.get("Cache-Control")).toBe("no-store");
+    expect(await privatePage.text()).toContain(sharedEmail);
+    const fingerprint = await f.fingerprintOf(sharedEmail);
+    expect(await (await settings(fullCookie)).text()).not.toContain(fingerprint!);
+    expect(await (await settings(f.cookieHeader([first.session!]))).text()).toContain("Verified email is unavailable");
+    expect(await (await settings(f.cookieHeader([first.emailCookie!]))).text()).not.toContain(sharedEmail);
+    const changedCookie = first.emailCookie!.replace(/(account-email=)[A-Za-z0-9_-]/, (_, prefix) =>
+      prefix + (first.emailCookie!.split("=")[1].startsWith("A") ? "B" : "A"));
+    expect(await (await settings(f.cookieHeader([first.session!, changedCookie]))).text()).not.toContain(sharedEmail);
+    f.githubUserId = 800;
+    const other = await f.signIn("github");
+    expect(await (await settings(f.cookieHeader([other.session!, first.emailCookie!]))).text()).not.toContain(sharedEmail);
+    for (const path of ["/", "/rooms", "/rooms/link-room", "/rooms/link-room/members", "/docs", "/privacy"]) {
+      expect(await (await f.web(path, { headers: { Cookie: fullCookie } })).text()).not.toContain(sharedEmail);
+    }
+    f.githubUserId = 700;
+    f.githubEmail = "updated@link.test";
+    const refreshed = await f.signIn("github");
+    expect(await (await settings(fullCookie)).text()).not.toContain(sharedEmail);
+    const refreshedCookie = f.cookieHeader([refreshed.session!, refreshed.emailCookie!]);
+    expect(await (await settings(refreshedCookie)).text()).toContain("updated@link.test");
+    f.emailBehavior = "unverified";
+    const unverified = await f.signIn("github");
+    expect(unverified.emailCookie).toMatch(/Max-Age=0/);
+    expect(await (await settings(f.cookieHeader([unverified.session!, refreshed.emailCookie!]))).text()).not.toContain("updated@link.test");
+    const signOut = await f.web("/auth/web/sign-out", { method: "POST", headers: { Origin: origin, Cookie: refreshedCookie } });
+    expect(signOut.status).toBe(303);
+    expect(signOut.headers.getSetCookie().find(value => value.startsWith("__Host-lounge-account-email="))).toMatch(/Max-Age=0/);
+    expect(await (await settings(refreshedCookie)).text()).not.toContain("updated@link.test");
+    expect(f.wholeDatabaseText()).not.toContain(sharedEmail);
+    expect(f.wholeDatabaseText()).not.toContain("updated@link.test");
   } finally {
     f.db.close();
   }
@@ -453,6 +536,13 @@ test("a direct GitHub-username invitation survives when a Google-first account l
     const githubLinked = await f.signIn("github");
     const githubDashboard = await f.web("/rooms", { headers: { Cookie: f.cookieHeader([githubLinked.session!]) } });
     expect(await githubDashboard.text()).toContain("@invitee123");
+    for (const flow of [googleFirst, githubLinked]) {
+      const settings = await (await f.web("/account", { headers: { Cookie: f.cookieHeader([flow.session!, flow.emailCookie!]) } })).text();
+      expect(settings).toContain("@invitee123");
+      expect(settings).toContain("user850@link.test");
+      expect(settings).toContain("<strong>Google</strong>");
+      expect(settings).toContain("<strong>GitHub</strong>");
+    }
     // The username invitation is now visible and claimable for the account.
     const rooms = await (await f.web("/rooms", { headers: { Cookie: f.cookieHeader([proof.session!]) } })).text();
     expect(rooms).toContain("/rooms/link-room");
