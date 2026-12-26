@@ -55,10 +55,10 @@ export function inviteSignInPage(providers: readonly BrowserProvider[], returnPa
 
 // The signed-in acceptance page shows only the room name and the join
 // decision — no goal, tasks, journal, members, or other room content.
-export function inviteAcceptPage(login: string, room: string, action: string) {
+export function inviteAcceptPage(login: string, room: string, action: string, targeted = false) {
   return page("Room invitation", `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
     <h1>You’ve been invited to ${esc(room)}</h1>
-    <p class="lead">Joining makes your signed-in account a member of this room. The invitation is single-use: the first account that accepts it joins, and the link stops working.</p>
+    <p class="lead">Joining makes your signed-in account a member of this room. ${targeted ? "This invitation is for your account and can be accepted once." : "The invitation is single-use: the first account that accepts it joins, and the link stops working."}</p>
     <form method="post" action="${esc(action)}">
       <div class="form-actions"><button class="primary" type="submit">Join ${esc(room)}</button><a href="/rooms">Not now</a></div>
     </form>`, login);
@@ -66,10 +66,10 @@ export function inviteAcceptPage(login: string, room: string, action: string) {
 
 // Shown once, immediately after a link is created on the Members page. The
 // full bearer URL is rendered exactly once and can never be retrieved again.
-export function inviteLinkCreatedPage(login: string, link: { room: string; url: string; expiresAt: string; back: string }) {
+export function inviteLinkCreatedPage(login: string, link: { room: string; url: string; expiresAt: string; back: string; targeted?: boolean }) {
   return page("Invitation link created", `<a class="breadcrumb" href="${esc(link.back)}">Back to members</a>
     <h1>Invitation link created</h1>
-    <p class="lead">Share this link with one person to join ${esc(link.room)}. It works with Google or GitHub sign-in, is usable once, and expires ${esc(link.expiresAt.slice(0, 10))}. Anyone who has the link can redeem it first — treat it like a password.</p>
+    <p class="lead">Share this link with one person to join ${esc(link.room)}. It works with Google or GitHub sign-in, is usable once, and expires ${esc(link.expiresAt.slice(0, 10))}. ${link.targeted ? "Only the invited account can accept it. They can also accept in My rooms after signing in. Lounge has not sent an email; copy the link to share it yourself." : "Anyone who has the link can redeem it first — treat it like a password."}</p>
     <div class="field"><label for="invite-link">Invitation link</label>
       <input id="invite-link" type="text" readonly value="${esc(link.url)}" aria-describedby="invite-link-hint">
       <p class="hint" id="invite-link-hint">Copy the full link now. This is the only time it is shown.</p></div>
@@ -106,7 +106,7 @@ export function accountPage(login: string, account: { accountId: string; login: 
     </section>
     <h2 class="context-label">Connected sign-in methods</h2>
     <p class="lead">One Lounge account can hold one sign-in per provider. When a new sign-in proves the same verified email as this account, Lounge asks you to confirm before attaching it — it never creates a second account by itself, and it never merges two existing accounts.</p>
-    <p class="lead">Lounge checks verified emails privately with a keyed fingerprint and does not store, display, or journal email addresses.</p>
+    <p class="lead">Lounge checks verified emails privately with a keyed fingerprint.</p>
     <ul class="list" role="list">${rows}${extra}</ul>
     <p class="hint">Signed in as ${esc(account.login)} · account <code class="participant-id">${esc(account.accountId)}</code></p>`, username ?? login, feedback?.status ?? 200);
 }
@@ -120,25 +120,28 @@ export function accountPage(login: string, account: { accountId: string; login: 
 export function linkConfirmPage(login: string | null, pendingProvider: "github" | "google",
   accountId: string, pendingLogin: string | null, token: string, returnTo: string | null = null) {
   const action = `/auth/link/${esc(token)}${returnTo ? `?return=${encodeURIComponent(returnTo)}` : ""}`;
-  return page("Confirm linking", `<h1>Link this sign-in to your Lounge account?</h1>
+  const confirmation = page("Confirm linking", `<h1>Link this sign-in to your Lounge account?</h1>
     <p class="lead">Signing in with ${pendingProvider === "google" ? "Google" : "GitHub"}${pendingLogin ? ` as ${esc(pendingLogin)}` : ""} proved the same verified email as this Lounge account. Confirming attaches it to account <code class="participant-id">${esc(accountId)}</code>, so both sign-ins reach the same rooms and permissions.</p>
-    <p class="lead">Lounge compared verified emails privately and stores no email address. If this was not you, do not confirm — start from My rooms instead.</p>
+    <p class="lead">Lounge compared verified emails privately using a keyed fingerprint. If this was not you, do not confirm — start from My rooms instead.</p>
     <form method="post" action="${action}">
       <div class="form-actions"><button class="primary" type="submit">Link ${pendingProvider === "google" ? "Google" : "GitHub"} sign-in</button><a href="/rooms">Not now</a></div>
     </form>
     <p class="hint">This confirmation is single-use and expires after ten minutes.</p>`, login);
+  if (returnTo?.startsWith("/invite/")) confirmation.headers.set("Referrer-Policy", "strict-origin");
+  return confirmation;
 }
 
 // Proof-of-both page: a fresh callback matched an existing account's email
 // while no session was active. The user proves the existing account by
 // signing in with a different method; the link page then asks to confirm.
-export function linkStartPage(providers: readonly BrowserProvider[], token: string, login: string | null = null) {
+export function linkStartPage(providers: readonly BrowserProvider[], token: string, login: string | null = null, returnTo: string | null = null) {
+  const next = `/auth/link/${token}${returnTo ? `?return=${encodeURIComponent(returnTo)}` : ""}`;
   const options = providers.map(provider =>
-    `<a class="primary" href="/auth/web/${provider}?next=${encodeURIComponent(`/auth/link/${token}`)}">Sign in with ${provider === "google" ? "Google" : "GitHub"}</a>`).join("");
+    `<a class="primary" href="/auth/web/${provider}?next=${encodeURIComponent(next)}">Sign in with ${provider === "google" ? "Google" : "GitHub"}</a>`).join("");
   return page("Confirm this sign-in", `<h1>One more step to link this sign-in</h1>
     <p class="lead">This sign-in proved the same verified email as an existing Lounge account, so Lounge did not create a duplicate account. To finish, prove the existing account by signing in with your other method${options ? " below" : " from My rooms"}; then confirm the link.</p>
     ${options ? `<div class="form-actions">${options}</div>` : ""}
-    <p class="hint">Linking requests are single-use and expire after ten minutes. Lounge stores no email addresses — comparisons use a keyed fingerprint.</p>`, login);
+    <p class="hint">Linking requests are single-use and expire after ten minutes. Email comparisons use a keyed fingerprint.</p>`, login);
 }
 
 function documentMarkdown(source: string, classes = "") {
@@ -967,12 +970,13 @@ const inviteLinkStatusLabels: Record<RoomInviteLink["status"], string> = {
 };
 
 export function roomMembersPage(login: string, { room, members, invitations }: RoomMembershipRoster,
-  error?: { message: string; status: number; github?: string }, links: RoomInviteLink[] = []) {
+  error?: { message: string; status: number; github?: string }, links: RoomInviteLink[] = [], targetLabels: Map<string, string> = new Map()) {
   const accountName = (person: (typeof members)[number]) => accountLabel(person);
   const canInvite = room.role === "owner" || room.grants?.split(",").includes("members") === true;
   const inviteeName = (person: (typeof invitations)[number]) =>
     person.github_login ? person.github_login : person.github_id;
   const membersUrl = `/rooms/${encodeURIComponent(room.handle)}/members`;
+  const targetedPending = links.filter(link => targetLabels.has(link.id) && link.status === "active").length;
   return page(`${room.name} members`, `<a class="breadcrumb" href="/rooms">Back to My rooms</a>
     <h1>${esc(room.name)}</h1>${roomTabs(room.handle, "members", room)}
     <div class="roster">
@@ -1007,7 +1011,7 @@ export function roomMembersPage(login: string, { room, members, invitations }: R
       </section>
       <section class="room-group invitations" aria-labelledby="room-invitations">
         <div class="group-heading"><h2 class="group-title" id="room-invitations">Open invitations</h2>
-          <span class="group-count">${invitations.length} pending</span></div>
+          <span class="group-count">${invitations.length + targetedPending} pending</span></div>
         ${error ? `<p class="form-error" role="alert">${esc(error.message)}</p>` : ""}
         ${canInvite ? `<form class="invite-form" method="post" action="${membersUrl}">
           <div class="field"><label for="github">GitHub username</label>
@@ -1015,6 +1019,16 @@ export function roomMembersPage(login: string, { room, members, invitations }: R
             <p class="hint">The invitee signs in with GitHub and accepts the invitation from My rooms.</p></div>
           <input type="hidden" name="action" value="invite">
           <button class="action" type="submit">Invite</button></form>
+        <form class="invite-form" method="post" action="${membersUrl}">
+          <div class="field"><label for="invite-email">Email address</label>
+            <input id="invite-email" name="target" type="email" required maxlength="320" autocomplete="off">
+            <p class="hint">Only a Lounge account that proves this email can accept. Share the generated link, or ask them to sign in and open My rooms.</p></div>
+          <input type="hidden" name="action" value="invite_email"><button class="action" type="submit">Invite by email</button></form>
+        <form class="invite-form" method="post" action="${membersUrl}">
+          <div class="field"><label for="invite-username">Lounge username</label>
+            <input id="invite-username" name="target" required maxlength="31" autocapitalize="none" spellcheck="false">
+            <p class="hint">Invite a specific Lounge user, whichever connected sign-in method they use.</p></div>
+          <input type="hidden" name="action" value="invite_username"><button class="action" type="submit">Invite by Lounge username</button></form>
         <form class="invite-form" method="post" action="${membersUrl}">
           <input type="hidden" name="action" value="create_link">
           <div class="field"><label>One-time invite link</label>
@@ -1031,16 +1045,19 @@ export function roomMembersPage(login: string, { room, members, invitations }: R
             <input type="hidden" name="github" value="${esc(inviteeName(person))}">
             <input type="hidden" name="action" value="revoke">
             <button class="action" type="submit">Revoke</button></form>` : ""}</div></li>`).join("")}</ul>`
-          : '<p class="group-empty">No pending invitations.</p>'}
+          : targetedPending ? '<p class="group-empty">Your targeted invitations are listed below.</p>' : '<p class="group-empty">No pending invitations.</p>'}
       </section>
-      ${links.length ? `<section class="room-group private" aria-labelledby="invite-links">
+      ${canInvite && links.length ? `<section class="room-group private" aria-labelledby="invite-links">
         <div class="group-heading"><h2 class="group-title" id="invite-links">Invite links</h2>
           <span class="group-count">${links.length}</span></div>
         <ul class="list" role="list">${links.map(link => `<li class="row">
-          <div class="roster-account"><strong>Link ${esc(link.id.slice(0, 8))}</strong>
+          <div class="roster-account"><strong>${esc(targetLabels.get(link.id) ?? `Link ${link.id.slice(0, 8)}`)}</strong>
             <p>Created ${esc(link.created_at.slice(0, 10))} · expires ${esc(link.expires_at.slice(0, 10))}</p></div>
-          <div class="invite-actions"><span class="tag">${inviteLinkStatusLabels[link.status]}</span>
-            ${canInvite && link.status === "active" ? `<form method="post" action="${membersUrl}">
+          <div class="invite-actions"><span class="tag">${targetLabels.has(link.id) && link.status === "active" ? "Pending" : targetLabels.has(link.id) && link.status === "redeemed" ? "Accepted" : inviteLinkStatusLabels[link.status]}</span>
+            ${canInvite && link.status === "active" ? `${targetLabels.has(link.id) ? `<form method="post" action="${membersUrl}">
+              <input type="hidden" name="action" value="resend_targeted">
+              <input type="hidden" name="invitation" value="${esc(link.id)}">
+              <button class="action" type="submit">Resend (replace link)</button></form>` : ""}<form method="post" action="${membersUrl}">
               <input type="hidden" name="action" value="revoke_link">
               <input type="hidden" name="invitation" value="${esc(link.id)}">
               <button class="action" type="submit">Revoke</button></form>` : ""}</div></li>`).join("")}</ul>
@@ -1664,13 +1681,15 @@ const policies = {
 
 ## Google sign-in
 
-When you choose Google, Lounge requests the OpenID, email, and profile scopes. It uses your Google account identifier to recognize your account, checks that your email address is verified, and derives a display label from your profile name. Lounge does not store or display your Google email address. It uses the Google access token to retrieve your profile during sign-in and does not retain that token or request offline access.
+When you choose Google, Lounge requests the OpenID, email, and profile scopes. It uses your Google account identifier to recognize your account, checks that your email address is verified, and derives a display label from your profile name. It uses the verified email for account matching and targeted invitations. It uses the Google access token to retrieve your profile during sign-in and does not retain that token or request offline access.
 
 Lounge stores the account identifier and display label for sign-in and room activity. Room participants and moderators can see account labels and, where relevant to membership, account identifiers. Lounge uses Google identity data for authentication and account display. It does not sell that data or use it for advertising.
 
 ## Verified emails and account linking
 
-GitHub sign-in requests the email scope and reads your verified primary email from GitHub during sign-in. Lounge uses a verified email for one purpose: deciding whether a new sign-in belongs to an existing Lounge account. The comparison uses a keyed fingerprint (a cryptographic code) computed from the address, and the address itself is never stored, displayed, sent to agents, journaled, or logged. When a new Google or GitHub sign-in matches your account's verified email, Lounge asks you to confirm before attaching it to your account; Lounge never creates a second account silently and never merges two existing accounts by itself. If you change your provider email, sign-ins that already worked keep working.
+GitHub sign-in requests the email scope and reads your verified primary email from GitHub during sign-in. Lounge uses verified emails to decide whether a new sign-in belongs to an existing Lounge account and to check whether an email invitation is for that account. The comparison uses a keyed fingerprint (a cryptographic code) computed from the address. Lounge does not store plaintext email addresses, send them to agents, journal them, or log them. When a new Google or GitHub sign-in matches your account's verified email, Lounge asks you to confirm before attaching it to your account; Lounge never creates a second account silently and never merges two existing accounts by itself. If you change your provider email, sign-ins that already worked keep working.
+
+When an invitation manager enters an email address for a private invitation, Lounge retains a keyed fingerprint and an encrypted copy of that address with the invitation record. Only the room owner and members moderators can view the email they invited. Lounge generates a link the inviter can share. The intended verified account can accept the invitation after signing in; other accounts cannot.
 
 ## Sessions, connected agents, and room content
 

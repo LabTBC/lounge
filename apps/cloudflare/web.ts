@@ -3,6 +3,7 @@ import { accountActor, accountProvider, hash } from "./auth";
 import { attachPendingIdentity, findPendingLinkRequest, linkedIdentities, providerIdentity, providerLabel,
   resolveHostedIdentity } from "./accounts";
 import { accountUsername, claimUsername } from "./usernames";
+import { resolveInviteTarget, targetedInviteLabels } from "./targeted-invites";
 import { browserAuthorizeUrl, browserCallbackPath, browserIdentity, browserProviderForCallbackPath, browserProviders,
   type BrowserProvider } from "./browser-identity";
 import { homepage } from "./homepage";
@@ -33,8 +34,8 @@ const inviteLinkPath = /^\/invite\/([A-Za-z0-9_-]{43})$/;
 // the target account (and only same-origin POSTs pass the global gate).
 const linkPath = /^\/auth\/link\/([A-Za-z0-9_-]{43})$/;
 // MCP linking carries the original /authorize restart inside the link URL:
-// /auth/link/<token>?return=/authorize?... That restart is the only value
-// Lounge ever honors across pages. It is validated here, again when the
+// /auth/link/<token>?return=/authorize?... A direct invitation path may
+// also survive linking. The return is validated here, again when the
 // link page is served, and again before the confirmation POST redirects, so
 // external or malformed values never become redirect targets.
 const linkRestartPath = /^\/auth\/link\/[A-Za-z0-9_-]{43}\?return=/;
@@ -48,8 +49,13 @@ const authorizeRestart = (value: string | null | undefined) => {
       : "";
   return /^\/authorize\?/.test(restart) ? restart : null;
 };
+const linkReturn = (value: string | null | undefined) => {
+  if (!value) return null;
+  const candidate = linkRestartPath.test(value) ? new URLSearchParams(value.slice(value.indexOf("?") + 1)).get("return") : value;
+  return candidate && inviteLinkPath.test(candidate) ? candidate : authorizeRestart(value);
+};
 const returnPathAllowed = (next: string) => roomPath.test(next) || next === createRoomPath || inviteLinkPath.test(next) ||
-  authorizeRestart(next) !== null || next === "/account" || linkPath.test(next);
+  linkReturn(next) !== null || next === "/account" || linkPath.test(next);
 const boardStatuses: readonly BoardStatus[] = ["open", "in_progress", "review", "blocked", "complete"];
 const boardStatus = (value: string) => boardStatuses.find(lane => lane === value) ?? null;
 const random = () => (crypto.randomUUID() + crypto.randomUUID()).replaceAll("-", "");
@@ -326,24 +332,31 @@ async function handleRoomMembers(request: Request, url: URL, db: D1, roomId: str
   env: OAuthEnv, fetcher: typeof fetch) {
   const roster = await roomMembershipRoster(db, githubId, roomId);
   if (!roster) return webMessage("Room not found", "This room view may be unavailable to your account.", 404, login);
-  const links = await roomInviteLinks(db, roomId);
-  if (request.method === "GET") return roomMembersPage(login, roster, undefined, links);
+  const canInvite = roster.room.role === "owner" || roster.room.grants?.split(",").includes("members");
+  const [links, targetLabels] = canInvite ? await Promise.all([roomInviteLinks(db, roomId), targetedInviteLabels(db, env, roomId, githubId)])
+    : [[] as Awaited<ReturnType<typeof roomInviteLinks>>, new Map<string, string>()];
+  if (request.method === "GET") return roomMembersPage(login, roster, undefined, links, targetLabels);
   const form = await request.formData().catch(() => null);
   const fail = (message: string, status: number, github = "") =>
-    roomMembersPage(login, roster, { message, status, github }, links);
+    roomMembersPage(login, roster, { message, status, github }, links, targetLabels);
   if (!form) return fail("Enter the invitation details and try again.", 400);
   const action = formText(form, "action");
   const github = formText(form, "github");
   const errorStatus = (error: LoungeError) =>
     error.code === "conflict" ? 409 : error.code === "not_found" ? 404 : error.code === "forbidden" ? 403 : 400;
   const account = { accountId: githubId, login, actor: accountActor(githubId, "web") };
-  if (action === "create_link") {
+  if (["create_link", "invite_email", "invite_username", "resend_targeted"].includes(action)) {
+    if (!canInvite) return fail("Inviting requires the members permission", 403);
     try {
-      const created = await execute(db, "room_invite_link_create", { room: roomId }, account, undefined, "web") as
+      const targeted = action === "resend_targeted" ? { resend: formText(form, "invitation") }
+        : action === "invite_email" || action === "invite_username" ? { target: await resolveInviteTarget(db, env,
+          roomId, action === "invite_email" ? "email" : "username", formText(form, "target")) } : undefined;
+      const created = await execute(db, "room_invite_link_create", { room: roomId }, account, undefined, "web", targeted) as
         { invitation: string; path: string; expires_at: string };
       const linkPage = inviteLinkCreatedPage(login, {
         room: roster.room.name, url: url.origin + created.path, expiresAt: created.expires_at,
         back: `/rooms/${encodeURIComponent(roster.room.handle)}/members`,
+        targeted: Boolean(targeted),
       });
       // The one-time URL is in the DOM; keep the token-bearing page no-referrer.
       linkPage.headers.set("Referrer-Policy", "no-referrer");
@@ -458,15 +471,17 @@ async function handleInvite(request: Request, db: D1, token: string, user: Recor
   }
   const login = String(user.github_login);
   const account = { accountId: String(user.github_id), login };
+  const preview = await previewRoomInviteLink(db, token, account.accountId);
+  if (preview?.state === "wrong_account") return noReferrer(webMessage("Invitation for a different account",
+    "Sign out and sign in with the account this invitation was sent to, then open the link again.", 403, login));
   if (request.method === "POST") {
     const redemption = await redeemRoomInviteLink(db, token, account);
     if (!redemption) return unavailable(login);
     return redirect(`/rooms/${encodeURIComponent(redemption.room.handle)}${redemption.outcome === "joined" ? "?joined=1" : ""}`);
   }
-  const preview = await previewRoomInviteLink(db, token, account.accountId);
   if (!preview) return unavailable(login);
   if (preview.state === "member") return redirect(`/rooms/${encodeURIComponent(preview.room.handle)}`);
-  const confirmation = inviteAcceptPage(login, preview.room.name, action);
+  const confirmation = inviteAcceptPage(login, preview.room.name, action, preview.targeted);
   // Fetch's Origin-header algorithm serializes a non-CORS form POST's
   // origin as null under no-referrer, even for a same-origin form. With
   // strict-origin the browser sends the origin but never the token path.
@@ -503,8 +518,7 @@ async function handleLinkConfirmation(request: Request, db: D1, token: string, s
       return webMessage("Already linked",
         "That sign-in method is already attached to a Lounge account.", 409, session.github_login);
     }
-    // `returnTo` is only ever a same-origin /authorize restart for an MCP
-    // connection that was waiting on this confirmation.
+    // Resume the validated MCP connection or exact invitation path.
     return redirect(returnTo ?? "/account?linked=1");
   }
   if (!session) {
@@ -651,18 +665,19 @@ export async function handleWeb(
           409, currentSession?.github_login ?? null);
       }
       if (resolved.status === "link_required") {
+        const returnTo = linkReturn(pending.return_path);
         if (currentSession) {
           // Proof of both sides: the fresh provider callback above matched
           // the verified email, and the browser holds an active session for
           // the target account. The single-use form below attaches it and
           // resumes the MCP /authorize restart if the sign-in carried one.
           return linkConfirmPage(currentSession.github_login, callbackProvider,
-            resolved.accountId, resolved.login, resolved.linkToken, authorizeRestart(pending.return_path));
+            resolved.accountId, resolved.login, resolved.linkToken, returnTo);
         }
         // No session: the matching email is one proof; the user now proves
         // the existing account by signing in with its method.
         return linkStartPage(providers.filter(candidate => candidate !== callbackProvider),
-          resolved.linkToken, currentSession?.github_login ?? null);
+          resolved.linkToken, currentSession?.github_login ?? null, returnTo);
       }
       const token = random();
       await db.batch([
@@ -704,7 +719,7 @@ export async function handleWeb(
     if (path === "/docs") return docsPage(user ? String(user.github_login) : null, await docsGuide());
     if (inviteMatch) return await handleInvite(request, db, inviteMatch[1], user, providers);
     if (linkMatch) return await handleLinkConfirmation(request, db, linkMatch[1], sessionHash,
-      authorizeRestart(url.searchParams.get("return")));
+      linkReturn(url.searchParams.get("return")));
     if (path === "/account") {
       if (!user) return request.method === "POST"
         ? webMessage("Sign in to continue", "Your session may have expired. Go to My rooms and sign in again.", 401)

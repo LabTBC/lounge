@@ -68,7 +68,7 @@ export async function verifyWebRooms(origin: string) {
   assert.doesNotMatch(googleDashboardText, /google-oauth@example\.test/);
 
   // The account page lists the linked sign-in methods without any email.
-  // These sign-ins are not linked (no HMAC secret in this deployment), so
+  // These sign-ins are not linked (their verified emails differ), so
   // the Google account shows only its own identity row.
   const account = await callWith("/account", googleCookie);
   assert.equal(account.status, 200);
@@ -871,6 +871,49 @@ export async function verifyWebRooms(origin: string) {
   assert.equal((await call(`/invite/${thirdToken}`, { method: "POST", headers: { Origin: origin, Cookie: bannedVisitor } })).status, 404);
   assert.equal((await call(`/invite/${thirdToken}`, { method: "POST", headers: { Origin: origin, Cookie: visitor } })).status, 303);
   assert.equal((await call(inviteUrl, { method: "POST", headers: { Origin: origin } })).status, 401);
+
+  // Targeted invitations use the same D1 lifecycle, with recipient proof
+  // enforced even when an attacker holds the link. Concurrent duplicate
+  // requests result in exactly one live invitation.
+  const targetedRoster = "/rooms/web-created-private/members";
+  const sendTarget = (action: string, fields: Record<string, string>) => call(targetedRoster, {
+    method: "POST", headers: { Origin: origin, Cookie: cookie }, body: new URLSearchParams({ action, ...fields }),
+  });
+  const [emailFirst, emailSecond] = await Promise.all([
+    sendTarget("invite_email", { target: "google-oauth@example.test" }),
+    sendTarget("invite_email", { target: "GOOGLE-OAUTH@example.test" }),
+  ]);
+  assert.deepEqual([emailFirst.status, emailSecond.status].sort(), [200, 409]);
+  const emailResponse = emailFirst.status === 200 ? emailFirst : emailSecond;
+  const emailPath = /value="[^\"]*(\/invite\/[A-Za-z0-9_-]{43})"/.exec(await emailResponse.text())?.[1];
+  assert.ok(emailPath);
+  const targetedView = await (await callWith(targetedRoster, cookie)).text();
+  assert.match(targetedView, /google-oauth@example\.test/);
+  assert.doesNotMatch(targetedView, new RegExp(emailPath));
+  const wrongTarget = await callWith(emailPath, visitor);
+  assert.equal(wrongTarget.status, 403);
+  assert.match(await wrongTarget.text(), /different account/);
+  assert.equal((await call(emailPath, { method: "POST", headers: { Origin: origin, Cookie: visitor } })).status, 403);
+  const targetedId = /name="invitation" value="([0-9a-f-]{36})"/.exec(targetedView)?.[1];
+  assert.ok(targetedId);
+  assert.equal((await sendTarget("invite_username", { target: "googletest123" })).status, 409);
+  const resent = await sendTarget("resend_targeted", { invitation: targetedId });
+  assert.equal(resent.status, 200);
+  const resentPath = /value="[^\"]*(\/invite\/[A-Za-z0-9_-]{43})"/.exec(await resent.text())?.[1];
+  assert.ok(resentPath && resentPath !== emailPath);
+  assert.equal((await callWith(emailPath, googleCookie)).status, 404);
+  assert.equal((await sendTarget("revoke_link", { invitation: targetedId })).status, 303);
+  assert.equal((await callWith(resentPath, googleCookie)).status, 404);
+  const targetedUsername = await sendTarget("invite_username", { target: "googletest123" });
+  assert.equal(targetedUsername.status, 200);
+  assert.match(await (await callWith("/rooms", googleCookie)).text(), /web-created-private\?accept-invitation=1/);
+  const targetedJoin = await call("/rooms/web-created-private?accept-invitation=1", {
+    method: "POST", headers: { Origin: origin, Cookie: googleCookie },
+  });
+  assert.equal(targetedJoin.status, 303);
+  assert.equal(targetedJoin.headers.get("Location"), "/rooms/web-created-private?joined=1");
+  assert.match(await (await callWith(targetedRoster, cookie)).text(), /Lounge username @googletest123[\s\S]*Accepted/);
+  assert.equal((await sendTarget("invite_email", { target: "google-oauth@example.test" })).status, 409);
 
   // A flat queue must expose review work under both an open work parent and
   // an in-progress container, then permit each child to be reviewed independently.
